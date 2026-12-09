@@ -19,7 +19,8 @@ node scripts/shot.ts --url http://127.0.0.1:5173/ --out <file.png> [--mobile] [-
 ```
 
 Use `E2E_PORT=<port>` when several runs share the machine. Stop servers you started by pid
-(`kill "$(cat file.pid)"`); `pkill` is blocked here.
+(`kill "$(cat file.pid)"`); `pkill` is blocked here. Vite allows one dev server per project folder:
+start a second one with `--bypass-lock` (the Playwright config already does).
 
 Review pages for development live in `dev/` (`/dev/gallery.html` art, `/dev/sounds.html` sound board).
 The dev server serves them as they are. A build includes them only with `DEV_PAGES=1`, which the e2e
@@ -87,6 +88,57 @@ Hard rules:
 - **Feel budget:** inputs answer within 100 ms; a placed plant pops (0.7 -> 1.15 -> 1.0 in 180 ms); a bite
   shakes the screen and takes a visible chunk; pitch climbs along a streak. Honour
   `prefers-reduced-motion`.
+
+## Roadmap
+
+### Phase 1: MVP (`v0.1.0-mvp`)
+
+Three levels (First Furrow, Twin Burrows, Rockery), four plants (Bramblet, Lancegrass, Coilvine, Gumweed),
+four insects (Garden Ant, Rove Beetle, Shield Bug, Aphid), two bonuses (Bug Spray, Fire), a tutorial on
+level 1, saves, desktop and phone layouts, balance gates and an end-to-end suite.
+
+### Phase 2: the full game (`v1.0.0`)
+
+Scope (decided):
+
+- **8 plants:** the MVP four plus Scatterpod (mortar), Hitchburr (burrs: the one plant raw length pays
+  for), Arrowleaf (sniper), Duskbloom (finisher). Attackers have up to three tiers, defined in data.
+- **11 insects:** the MVP four plus Leafcutter Ant (wilts a plant), Hawk Moth (flies a straight previewed
+  line), Nurse Ant (heals), Stink Bug (wilts on death), Field Slug (slime speeds followers), and two
+  bosses, Rhinoceros Beetle and Stem Mother. Abilities are data, not code per species.
+- **5 bonuses:** Bug Spray, Fire, Watering Can (mud), Compost Tea (haste), Bird Whistle (one heavy strike).
+- **20 levels in 4 areas of 5,** each with its own tray, tier cap and one new arrival at most. One new
+  terrain: paving (walkable, not buildable).
+- **Three stars per level:** Win, Crisp (bites left), Dare (one data-defined challenge per level, proven
+  earnable by a bot). Stars are counted, never spent; areas open at star totals.
+- **Endless mode** on cleared maps: a generated level with seeded waves of growing strength.
+- Settings, music, save migration, offline play (PWA), error overlay.
+
+Release finish line. `v1.0.0` is tagged only when every line is true and checked by a command:
+
+1. Every level passes the balance gates, including the no-maze gate, and survived an exploit hunt.
+2. Every level is won through the real shell by its bot build with the same result as the headless game
+   (soak test), on the desktop and the phone profile.
+3. The end-to-end suite passes on Chromium desktop and phone, and a smoke subset on WebKit and Firefox.
+4. A frame on a 4x CPU-throttled phone profile with the largest wave stays under 16 ms at the 95th
+   percentile; no frame after level load is longer than 50 ms.
+5. A v1 save loads into v2 with nothing lost; a corrupt save never breaks the game.
+6. The built game runs offline after the first visit and from any sub-path (`base: './'`).
+7. No console errors or warnings in any test; an uncaught error shows the error overlay, not a dead page.
+8. Keyboard-only play works on desktop; reduced motion is honoured; no rule is signalled by colour alone;
+   every tap target is at least 44 px.
+9. The production JavaScript is under 250 kB gzipped and the repo holds no asset files.
+10. README, LICENSE, CHANGELOG and this file describe the game as shipped.
+
+Cut order when time or quality runs short (first to go first): endless mode, music, Hawk Moth, the fourth
+area (leaving 15 levels), tier-3 perks, Field Slug and Stem Mother. Cut content rather than ship a level
+that fails a gate. `main` stays shippable: tag after each stage (`v0.2.0`, `v0.3.0`, ...).
+
+Stages: (A) contract v2, then sim v2, art, sound and the HUD in parallel; (B) renderer, bots, shell;
+(C) level design by area with a balance lead and an exploit hunter; (D) playtest, performance, offline;
+(E) multi-lens code review with adversarial verification, fixes, docs.
+
+Publishing is not part of either phase: a hosted page or a store listing needs the owner's go-ahead.
 
 ## Originality (hard rule)
 
