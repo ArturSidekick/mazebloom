@@ -56,6 +56,10 @@ export const PALETTE = {
   // rewards
   dew: '#7FD3E6',
   dewLight: '#D6F3FA',
+  // the lawn around the bed: calm and dark, so the bed is the only bright thing on screen
+  lawn: '#2F4D36',
+  lawnLight: '#3B5E41',
+  lawnDark: '#27412E',
 } as const
 
 /** One accent per insect species; the body is always ink. */

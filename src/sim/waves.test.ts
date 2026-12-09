@@ -129,16 +129,15 @@ describe('spawn timing', () => {
     expect(spawns).toEqual([0, 72, 144, 216, 288, 360])
   })
 
-  it("First Furrow's second wave, '10A@1.0' and '6A@0.8+12'", () => {
+  it("First Furrow's second wave, '10A@1.0' and '6A@0.8+8'", () => {
     const world = createWorld(LEVELS[0]!)
     world.wave = 1
     run(world, 3)
     step(world, [CALL])
     const ticks = world.pending.map((p) => p.tick - 3)
-    expect(ticks).toEqual([
-      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => i * 60),
-      ...[0, 1, 2, 3, 4, 5].map((i) => 720 + i * 48),
-    ])
+    // Nine more ants 60 ticks apart; the second group starts after 8 s = 480 ticks, 48 apart. Pending
+    // spawns are kept in tick order, so the groups interleave: 480 twice (group order), 528 before 540.
+    expect(ticks).toEqual([60, 120, 180, 240, 300, 360, 420, 480, 480, 528, 540, 576, 624, 672, 720])
     expect(world.waveRemaining[1]).toBe(16)
   })
 

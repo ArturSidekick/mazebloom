@@ -9,7 +9,7 @@
  * Numbers used throughout (src/data):
  *   ant 27 hp, 1.2 cells/s (0.02 cells per tick), bounty 2, 1 bite
  *   rove 18 hp, 2.6 cells/s, bounty 2          aphid 8 hp, 1.5 cells/s (0.025 per tick), bounty 1
- *   shield 120 hp, 0.8 cells/s (1/75 per tick), bounty 8, 3 bites, armour 3
+ *   shield 120 hp, 0.8 cells/s (1/75 per tick), bounty 8, 3 bites, armour 6
  *   bramblet 10, lancegrass 60 (10 dmg, range 4, every 60 ticks, 3 targets), coilvine 75 (28 dmg, every
  *   84 ticks, 1 target), gumweed 50 (radius 1.5, factor 0.5)
  *   spray: radius 1.75, 360 ticks, 15 dps = 0.25 per tick       fire: 9 cells, 240 ticks, 30 dps = 0.5 per
@@ -696,7 +696,7 @@ describe('conformance: plant attacks (3e)', () => {
     expect(world.plants[0]!.cooldown).toBe(0)
   })
 
-  it('a shield bug takes max(1, 10 - 3) = 7 per lancegrass hit, 3 blocked', () => {
+  it('a shield bug takes max(1, 10 - 6) = 4 per lancegrass hit, 6 blocked', () => {
     // The shield stays in the west arm for 3.5 cells = 262 moves: hits on ticks 0, 60, 120, 180, 240.
     // On tick 240 (241 moves, 3.213 cells) its centre is still in (6,0); on tick 300 it is in (6,1).
     const world = createWorld(ell({ waves: [{ groups: [grp('shield')] }, { groups: [grp('ant')] }] }))
@@ -704,21 +704,24 @@ describe('conformance: plant attacks (3e)', () => {
     tick(world, [place('lancegrass', 7, 0), CALL], log)
     runTo(world, 330, log)
     expect(logged(log, 'hit').map((l) => [l.tick, l.event.damage, l.event.blocked])).toEqual([
-      [0, 7, 3],
-      [60, 7, 3],
-      [120, 7, 3],
-      [180, 7, 3],
-      [240, 7, 3],
+      [0, 4, 6],
+      [60, 4, 6],
+      [120, 4, 6],
+      [180, 4, 6],
+      [240, 4, 6],
     ])
     // Cells holding its centre on those ticks: (3,0) (4,0) (5,0) (5,0) (6,0).
     expect(logged(log, 'attack').map((l) => l.event.reach)).toEqual([4, 3, 2, 2, 1])
-    expect(insect(world, 0).hp).toBe(85)
+    // 120 - 5 * 4.
+    expect(insect(world, 0).hp).toBe(100)
   })
 
-  it('a coilvine deals max(1, 28 - 3) = 25 to a shield bug every 84 ticks and kills it with the 5th lash', () => {
+  it('a coilvine deals max(1, 28 - 6) = 22 to a shield bug every 84 ticks: five lashes leave it on 10 hp', () => {
     // Coilvine (5,1): its ring holds (4,0) (5,0) (6,0) (6,1) (6,2) of the route.
     // The shield's centre enters (4,0) on its 38th move (x = 4.0067), tick 37. Then 121, 205, 289, 373.
-    // On tick 373 (374 moves, 4.987 cells) it is in (6,2), still in the ring: 120 - 5 * 25 < 0.
+    // On tick 373 (374 moves, 4.987 cells) it is in (6,2), still in the ring: 120 - 5 * 22 = 10. The
+    // sixth lash would be due on tick 457, but by then the shield has left the ring and reached the
+    // apple (6 cells = 450 moves): one Coilvine alone does not stop a Shield Bug.
     const world = createWorld(ell({ waves: [{ groups: [grp('shield')] }, { groups: [grp('ant')] }] }))
     const log: Logged[] = []
     tick(world, [place('coilvine', 5, 1), CALL], log)
@@ -731,18 +734,16 @@ describe('conformance: plant attacks (3e)', () => {
       [373, -1, 0, [0]],
     ])
     expect(logged(log, 'hit').map((l) => [l.event.damage, l.event.blocked])).toEqual([
-      [25, 3],
-      [25, 3],
-      [25, 3],
-      [25, 3],
-      [25, 3],
+      [22, 6],
+      [22, 6],
+      [22, 6],
+      [22, 6],
+      [22, 6],
     ])
-    const died = logged(log, 'died')
-    expect(died.map((l) => [l.tick, l.event.kind, l.event.bounty, l.event.source])).toEqual([
-      [373, 'shield', 8, 'plant'],
-    ])
-    // 1000 - 75 + 8 + 12.
-    expect(world.dew).toBe(945)
+    expect(logged(log, 'died')).toEqual([])
+    expect(insect(world, 0).hp).toBe(10)
+    // 1000 - 75, and nothing earned.
+    expect(world.dew).toBe(925)
   })
 
   it('the cooldown runs down whether or not there is a target: 60 ticks after a thrust the plant is ready', () => {
@@ -961,7 +962,7 @@ describe('conformance: plant attacks (3e)', () => {
     expect(logged(log, 'attack').map((l) => [l.tick, l.event.arm, l.event.reach, l.event.targets])).toEqual([
       [119, -1, 0, [1]],
     ])
-    expect(insect(world, 1).hp).toBe(95)
+    expect(insect(world, 1).hp).toBe(98)
     expect(insect(world, 0).hp).toBe(27)
   })
 
@@ -978,7 +979,7 @@ describe('conformance: plant attacks (3e)', () => {
     expect(insect(world, 0).cell).toBe(16)
     expect(insect(world, 1).cell).toBe(18)
     expect(logged(log, 'attack').map((l) => [l.tick, l.event.targets])).toEqual([[119, [1]]])
-    expect(insect(world, 1).hp).toBe(95)
+    expect(insect(world, 1).hp).toBe(98)
   })
 
   it('ring attack: a perfect tie goes to the lower insect id (decision)', () => {
@@ -1148,7 +1149,8 @@ describe('conformance: deaths, wave clears and the jar (3f, 3g)', () => {
     expect(world.jar).toBe(100)
     tick(world, [CALL])
     expect(world.phase).toBe('wave')
-    expect(insect(world, 3).hp).toBe(113)
+    // The Lancegrass has hit it once on the tick it spawned: 120 - (10 - 6).
+    expect(insect(world, 3).hp).toBe(116)
     const events = tick(world, [{ type: 'bonus', bonus: 'spray', x: 5, y: 1 }])
     expect(types(events)).toEqual(['bonusUsed', 'chargeGained'])
     expect(world.charges.spray).toBe(2)
@@ -1732,10 +1734,10 @@ describe('conformance: calling and rushing', () => {
     expect(world.dew).toBe(180)
     expect(logged(log, 'spawned').map((l) => l.tick)).toEqual([0, 60, 120, 180, 240, 300, 360, 420])
 
-    // Tick 421: the rush. Wave 2 is 8 ants from entrance 2 at once and 4 roves 36 ticks apart from
-    // entrance 1 after 8 s (480 ticks).
+    // Tick 421: the rush. Wave 2 is 8 ants from entrance 2 at once and 4 roves 48 ticks apart from
+    // entrance 1 after 10 s (600 ticks).
     expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: 15 })
-    expect(nextWavePreview(world)).toEqual([grp('ant', 8, 1, 0, 1), grp('rove', 4, 0.6, 8, 0)])
+    expect(nextWavePreview(world)).toEqual([grp('ant', 8, 1, 0, 1), grp('rove', 4, 0.8, 10, 0)])
     const rush = tick(world, [CALL], log)
     expect(rush.slice(0, 2)).toEqual([
       { type: 'waveStarted', wave: 1, rush: true, bonus: 15 },
@@ -1749,10 +1751,10 @@ describe('conformance: calling and rushing', () => {
     expect(world.waveRemaining[1]).toBe(12)
     expect(world.pending.filter((p) => p.insect === 'rove').map((p) => [p.tick, p.entrance, p.wave])).toEqual(
       [
-        [901, 0, 1],
-        [937, 0, 1],
-        [973, 0, 1],
-        [1009, 0, 1],
+        [1021, 0, 1],
+        [1069, 0, 1],
+        [1117, 0, 1],
+        [1165, 0, 1],
       ],
     )
     expect(world.pending.filter((p) => p.insect === 'ant').map((p) => p.tick)).toEqual([

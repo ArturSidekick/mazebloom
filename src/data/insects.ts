@@ -27,12 +27,12 @@ export const INSECTS: Record<InsectId, InsectDef> = {
   shield: {
     id: 'shield',
     name: 'Shield Bug',
-    blurb: 'Slow and armoured: shrugs 3 off every hit. Needs heavy blows, spray or fire.',
+    blurb: 'Slow and armoured: shrugs 6 off every hit. Needs heavy blows, spray or fire.',
     hp: 120,
     speed: 0.8,
     bounty: 8,
     bites: 3,
-    armour: 3,
+    armour: 6,
     size: 0.7,
   },
   aphid: {

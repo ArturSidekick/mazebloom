@@ -1,0 +1,46 @@
+/*
+ * The palette as CSS variables. This block mirrors src/render/palette.ts name for name
+ * (strawLight -> --straw-light); tokens.test.ts fails when the two drift apart. It is the only place in
+ * src/ui where a hex colour may be written.
+ */
+:root {
+  --straw: #dcc08e;
+  --straw-light: #e8d2a6;
+  --straw-dark: #c4a56f;
+  --lawn: #2f4d36;
+  --lawn-light: #3b5e41;
+  --lawn-dark: #27412e;
+  --ink: #221b26;
+  --ink-soft: #4a3f4f;
+  --leaf: #2f6b3a;
+  --leaf-light: #4e9a52;
+  --leaf-dark: #1f4a2a;
+  --sprout: #b5d94c;
+  --gum: #e7a93b;
+  --gum-light: #f6d27a;
+  --teal: #1f8a83;
+  --teal-light: #5cc2b8;
+  --cream: #f6ebd0;
+  --cream-dark: #e4d4ae;
+  --apple: #d9382e;
+  --apple-light: #f06a55;
+  --apple-dark: #a3241f;
+  --apple-flesh: #f7e9b8;
+  --danger: #d9382e;
+  --rock: #8e8a93;
+  --rock-light: #b4b0b8;
+  --rock-dark: #625e69;
+  --water: #6fb7c9;
+  --water-light: #a6d9e2;
+  --water-deep: #4a93ab;
+  --wood: #8a5a3c;
+  --wood-light: #a9764f;
+  --wood-dark: #5e3b27;
+  --burrow: #3a2b24;
+  --flame: #ffd35a;
+  --flame-hot: #fff3b8;
+  --ember: #f29d38;
+  --spray: #bfe8df;
+  --dew: #7fd3e6;
+  --dew-light: #d6f3fa;
+}

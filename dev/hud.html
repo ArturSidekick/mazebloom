@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Mazebloom HUD</title>
+    <link rel="stylesheet" href="/src/ui/base.css" />
+  </head>
+  <body>
+    <!--
+      HUD review page for development: the real HUD over a plain straw field.
+      ?state=menu | calm | wave | rush | selection | selection-wall | toast | caption | paused | won | lost
+    -->
+    <div id="app">
+      <canvas id="field" aria-label="Game field"></canvas>
+      <div id="ui"></div>
+    </div>
+    <script type="module" src="/src/ui/fixtures.ts"></script>
+  </body>
+</html>

@@ -102,7 +102,7 @@ describe('Lancegrass', () => {
     expect(walledLog.map((a) => [a.plant, a.arm, a.reach])).toEqual([[0, 0, 3]])
   })
 
-  it('armour takes 3 off each hit: a Shield Bug takes 7', () => {
+  it('armour takes 6 off each hit: a Shield Bug takes 4', () => {
     const world = createWorld(lane(['1S']))
     const log = record(world, [place('lancegrass', 4, 0), CALL], 400)
     const hits = only(
@@ -110,8 +110,8 @@ describe('Lancegrass', () => {
       'hit',
     )
     expect(hits.length).toBeGreaterThan(0)
-    for (const hit of hits) expect(hit).toMatchObject({ insect: 0, damage: 7, blocked: 3 })
-    expect(world.insects[0]!.hp).toBe(120 - 7 * hits.length)
+    for (const hit of hits) expect(hit).toMatchObject({ insect: 0, damage: 4, blocked: 6 })
+    expect(world.insects[0]!.hp).toBe(120 - 4 * hits.length)
   })
 
   it('a hit always deals at least 1', () => {
@@ -176,7 +176,7 @@ describe('Coilvine', () => {
     expect(ant!.x).toBeGreaterThan(bug!.x)
     expect(only(world.events, 'attack')[0]!.targets).toEqual([1])
     expect(only(world.events, 'hit')).toEqual([
-      { type: 'hit', insect: 1, x: bug!.x, y: 1.5, damage: 25, blocked: 3 },
+      { type: 'hit', insect: 1, x: bug!.x, y: 1.5, damage: 22, blocked: 6 },
     ])
   })
 
@@ -188,7 +188,8 @@ describe('Coilvine', () => {
     expect(log[1]!.tick - log[0]!.tick).toBe(84)
     const [first, second] = world.insects
     expect(second!.x).toBeGreaterThan(first!.x)
-    expect([first!.hp, second!.hp]).toEqual([95, 95])
+    // One lash each: 120 - (28 - 6).
+    expect([first!.hp, second!.hp]).toEqual([98, 98])
   })
 
   it('breaks a dead heat by the lower id, and hits one target only', () => {
@@ -196,7 +197,7 @@ describe('Coilvine', () => {
     step(world, [place('coilvine', 4, 0), CALL])
     expect(only(world.events, 'attack')[0]!.targets).toEqual([0])
     expect(only(world.events, 'hit')).toHaveLength(1)
-    expect(world.insects.map((i) => i.hp)).toEqual([95, 120])
+    expect(world.insects.map((i) => i.hp)).toEqual([98, 120])
   })
 })
 

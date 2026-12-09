@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mazebloom renderer scenes</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      #scene {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #info {
+        position: fixed;
+        left: 8px;
+        bottom: 6px;
+        right: 8px;
+        font:
+          12px system-ui,
+          sans-serif;
+        color: #f6ebd0;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      Renderer review page for development: real worlds, the real renderer.
+      ?scene=calm | maze | battle | ghost-ok | ghost-bad | ghost-grow | ghost-spray | ghost-fire |
+             selected | bitten | hints      &freeze=1  &touch=1  &reduced=1  &bench=1
+    -->
+    <canvas id="scene"></canvas>
+    <div id="info"></div>
+    <script type="module" src="/src/render/scenes.ts"></script>
+  </body>
+</html>

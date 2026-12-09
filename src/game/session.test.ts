@@ -1,0 +1,465 @@
+import { describe, expect, it } from 'vitest'
+import { BUILDS } from '../bot/builds.ts'
+import { play } from '../bot/play.ts'
+import { LEVELS } from '../data/levels.ts'
+import { TICK_DT } from '../sim/constants.ts'
+import { plantAtCell } from '../sim/index.ts'
+import type { LevelDef, SimEvent } from '../sim/types.ts'
+import { resultInfo, waveNumber } from './screen.ts'
+import {
+  createSession,
+  DEW_SOUND_DELAY,
+  RESULT_DELAY_SECONDS,
+  TOAST_SECONDS,
+  type Outcome,
+  type Session,
+  type SessionDeps,
+} from './session.ts'
+
+const FIRST = LEVELS[0]!
+const FRAME = TICK_DT
+
+interface Rig {
+  session: Session
+  /** Event types the renderer was handed, batch by batch. */
+  drawn: string[][]
+  /** Event types the audio was handed, batch by batch. */
+  heard: string[][]
+  played: string[]
+  outcomes: Outcome[]
+  resets: number
+  /** Seconds of hit-stop the fake renderer will report next. */
+  stop: { next: number }
+}
+
+function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
+  const drawn: string[][] = []
+  const heard: string[][] = []
+  const played: string[] = []
+  const outcomes: Outcome[] = []
+  const stop = { next: 0 }
+  const out = { resets: 0 }
+  const deps: SessionDeps = {
+    renderer: {
+      reset: () => {
+        out.resets += 1
+      },
+      onEvents: (events: readonly SimEvent[]) => {
+        drawn.push(events.map((e) => e.type))
+      },
+      takeHitStop: () => {
+        const value = stop.next
+        stop.next = 0
+        return value
+      },
+    },
+    audio: {
+      onEvents: (events: readonly SimEvent[]) => {
+        heard.push(events.map((e) => e.type))
+      },
+      play: (id) => {
+        played.push(id)
+      },
+    },
+    onOutcome: (outcome) => {
+      outcomes.push(outcome)
+    },
+  }
+  const session = createSession(level, { seed, tutorial }, deps)
+  return {
+    session,
+    drawn,
+    heard,
+    played,
+    outcomes,
+    stop,
+    get resets() {
+      return out.resets
+    },
+  }
+}
+
+/** Runs real-time frames of one tick each. */
+function frames(session: Session, count: number, reduced = false): void {
+  for (let i = 0; i < count; i++) session.frame(FRAME, reduced)
+}
+
+/** Plays a build script through command() and advance(), the way the end-to-end spec does. */
+function playScript(
+  session: Session,
+  level: LevelDef,
+  calms: (typeof BUILDS)[string]['reasonable']['script']['calms'],
+): void {
+  for (let wave = 0; wave < level.waves.length && !session.outcome; wave++) {
+    for (const purchase of calms[wave] ?? []) session.command(purchase)
+    session.command({ type: 'call' })
+    session.advance(1)
+    while (session.world.phase === 'wave') session.advance(600)
+  }
+}
+
+describe('a session', () => {
+  it('starts a world for the level and resets the renderer', () => {
+    const r = rig()
+    expect(r.resets).toBe(1)
+    expect(r.session.world.level).toBe(FIRST)
+    expect(r.session.world.tick).toBe(0)
+    expect(r.session.seed).toBe(1)
+    expect(r.session.armed).toBeNull()
+    expect(r.session.selected).toBe(-1)
+    expect(r.session.outcome).toBeNull()
+  })
+
+  it('applies queued commands on the next tick and hands the events on, then empties them', () => {
+    const { session, drawn, heard } = rig()
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    expect(session.world.plants).toHaveLength(0)
+    session.frame(FRAME, false)
+    expect(session.world.plants).toHaveLength(1)
+    expect(session.world.tick).toBe(1)
+    expect(drawn).toEqual([['placed']])
+    expect(heard).toEqual([['placed']])
+    expect(session.world.events).toHaveLength(0)
+    // a quiet frame hands nothing on
+    session.frame(FRAME, false)
+    expect(drawn).toHaveLength(1)
+  })
+
+  it('runs as many ticks as the clock says, at any speed', () => {
+    const { session } = rig()
+    session.frame(TICK_DT * 3, false)
+    expect(session.world.tick).toBe(3)
+    session.clock.speed = 3
+    session.frame(TICK_DT, false)
+    expect(session.world.tick).toBe(6)
+  })
+
+  it('a refused command becomes a toast with friendly words, and the audio hears the refusal', () => {
+    const { session, heard } = rig()
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 0 })
+    session.frame(FRAME, false)
+    expect(session.toast).toMatchObject({ text: "Can't plant there", tone: 'warn' })
+    expect(heard).toEqual([['rejected']])
+    const first = session.toast!.id
+    session.command({ type: 'bonus', bonus: 'spray', x: 2, y: 2 })
+    session.frame(FRAME, false)
+    expect(session.toast).toMatchObject({ text: 'Save it for the bugs', tone: 'warn' })
+    expect(session.toast!.id).not.toBe(first)
+  })
+
+  it('the same refusal twice is two toasts', () => {
+    const { session } = rig()
+    session.command({ type: 'sell', x: 1, y: 1 })
+    session.frame(FRAME, false)
+    const first = session.toast!.id
+    session.command({ type: 'sell', x: 1, y: 1 })
+    session.frame(FRAME, false)
+    expect(session.toast!.text).toBe('Nothing to sell there')
+    expect(session.toast!.id).toBe(first + 1)
+  })
+
+  it('a toast leaves after a moment', () => {
+    const { session } = rig()
+    session.say('Hello', 'info')
+    session.frame(TOAST_SECONDS - 0.1, false)
+    expect(session.toast?.text).toBe('Hello')
+    session.frame(0.2, false)
+    expect(session.toast).toBeNull()
+  })
+
+  it('pause freezes the sim, keeps the clock of the picture running and keeps commands waiting', () => {
+    const { session } = rig()
+    session.clock.paused = true
+    session.command({ type: 'call' })
+    frames(session, 30)
+    expect(session.world.tick).toBe(0)
+    expect(session.world.phase).toBe('calm')
+    expect(session.time).toBeCloseTo(30 * FRAME)
+    session.clock.paused = false
+    session.frame(FRAME, false)
+    expect(session.world.phase).toBe('wave')
+  })
+
+  it('holds the sim for a hit-stop, but not under reduced motion', () => {
+    const r = rig()
+    r.session.command({ type: 'call' })
+    r.session.frame(FRAME, false)
+    const tick = r.session.world.tick
+    r.stop.next = 0.1
+    r.session.frame(FRAME, false) // the frame that learns of the stop still runs its ticks
+    expect(r.session.world.tick).toBe(tick + 1)
+    frames(r.session, 5)
+    expect(r.session.world.tick).toBe(tick + 1)
+    frames(r.session, 3)
+    expect(r.session.world.tick).toBeGreaterThan(tick + 1)
+
+    const calm = rig()
+    calm.stop.next = 0.1
+    frames(calm.session, 4, true)
+    expect(calm.session.world.tick).toBe(4)
+    expect(calm.stop.next).toBe(0)
+  })
+
+  it('arming drops the selection; selecting needs a plant that exists', () => {
+    const { session } = rig()
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.frame(FRAME, false)
+    const id = plantAtCell(session.world, 4, 4)!.id
+    session.select(id)
+    expect(session.selected).toBe(id)
+    session.arm({ kind: 'plant', plant: 'lancegrass' })
+    expect(session.selected).toBe(-1)
+    session.select(999)
+    expect(session.selected).toBe(-1)
+  })
+
+  it('a sold or grown plant is no longer selected', () => {
+    const { session } = rig()
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 1 })
+    session.frame(FRAME, false)
+    const wall = plantAtCell(session.world, 4, 4)!.id
+    session.select(wall)
+    session.command({ type: 'grow', x: 4, y: 4, into: 'lancegrass' })
+    session.frame(FRAME, false)
+    expect(plantAtCell(session.world, 4, 4)!.kind).toBe('lancegrass')
+    expect(session.selected).toBe(-1)
+
+    const other = plantAtCell(session.world, 4, 1)!.id
+    session.select(other)
+    session.command({ type: 'sell', x: 4, y: 1 })
+    session.frame(FRAME, false)
+    expect(session.selected).toBe(-1)
+  })
+
+  it('a plant stays in hand after planting; a bonus is put down by its drop, not by a refusal', () => {
+    const { session } = rig()
+    session.arm({ kind: 'plant', plant: 'bramblet' })
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.frame(FRAME, false)
+    expect(session.armed).toEqual({ kind: 'plant', plant: 'bramblet' })
+
+    session.arm({ kind: 'bonus', bonus: 'spray' })
+    session.command({ type: 'bonus', bonus: 'spray', x: 2, y: 4 })
+    session.frame(FRAME, false)
+    expect(session.toast?.text).toBe('Save it for the bugs')
+    expect(session.armed).toEqual({ kind: 'bonus', bonus: 'spray' })
+
+    session.command({ type: 'call' })
+    session.command({ type: 'bonus', bonus: 'spray', x: 2, y: 4 })
+    session.frame(FRAME, false)
+    expect(session.world.charges.spray).toBe(1)
+    expect(session.armed).toBeNull()
+  })
+
+  it('plays the dew sound when the drop lands, at most one per 80 ms', () => {
+    const { session, played } = rig()
+    session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.command({ type: 'call' })
+    let killedAt = -1
+    for (let i = 0; i < 3000 && killedAt < 0; i++) {
+      session.frame(FRAME, true)
+      if (session.world.stats.kills > 0) killedAt = session.time
+    }
+    expect(killedAt).toBeGreaterThan(0)
+    expect(played).toEqual([])
+    while (session.time < killedAt + DEW_SOUND_DELAY - 2 * FRAME) session.frame(FRAME, true)
+    expect(played).toEqual([])
+    frames(session, 4, true)
+    expect(played).toEqual(['dew'])
+
+    // a pack dying within one frame gives one sound, not one each
+    const pack = rig()
+    pack.session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    pack.session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    pack.session.command({ type: 'call' })
+    pack.session.advance(6000)
+    expect(pack.session.world.stats.kills).toBeGreaterThan(3)
+    pack.session.frame(1, true)
+    expect(pack.played.filter((id) => id === 'dew')).toHaveLength(1)
+  })
+
+  it('announces a full jar', () => {
+    const { session } = rig()
+    const calms = BUILDS[FIRST.id]!.reasonable.script.calms
+    const seen = new Set<string>()
+    for (let wave = 0; wave < 3 && !session.outcome; wave++) {
+      for (const purchase of calms[wave] ?? []) session.command(purchase)
+      session.command({ type: 'call' })
+      session.frame(FRAME, true)
+      // a charge has to be missing for the jar to have somewhere to pour
+      if (wave === 0) session.command({ type: 'bonus', bonus: 'spray', x: 1, y: 4 })
+      for (let i = 0; i < 20000 && session.world.phase === 'wave'; i++) {
+        session.frame(FRAME, true)
+        if (session.toast) seen.add(`${session.toast.tone}: ${session.toast.text}`)
+      }
+    }
+    expect(session.world.wave).toBe(3)
+    expect(session.world.charges.spray).toBe(2)
+    expect([...seen]).toEqual(['info: Jar full: Bug Spray +1'])
+  })
+})
+
+describe('advance()', () => {
+  it('steps the sim at once, whatever the pause or the speed', () => {
+    const { session, drawn } = rig()
+    session.clock.paused = true
+    session.command({ type: 'call' })
+    expect(session.advance(90)).toBe(90)
+    expect(session.world.tick).toBe(90)
+    expect(session.world.phase).toBe('wave')
+    expect(session.world.events).toHaveLength(0)
+    expect(drawn.flat()).toContain('waveStarted')
+    expect(drawn.flat()).toContain('spawned')
+    expect(session.advance(0)).toBe(0)
+  })
+
+  it('agrees tick for tick with the frame loop', () => {
+    const a = rig()
+    const b = rig()
+    for (const s of [a.session, b.session]) {
+      s.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+      s.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+      s.command({ type: 'call' })
+    }
+    a.session.advance(900)
+    frames(b.session, 900, true)
+    expect(b.session.world.tick).toBe(900)
+    expect(b.session.world.dew).toBe(a.session.world.dew)
+    expect(b.session.world.stats).toEqual(a.session.world.stats)
+    expect(b.session.world.insects.map((i) => [i.id, i.x, i.y, i.hp])).toEqual(
+      a.session.world.insects.map((i) => [i.id, i.x, i.y, i.hp]),
+    )
+    expect(b.drawn.flat()).toEqual(a.drawn.flat())
+  })
+
+  it('stops when the level is lost, reports once, and shows the result at once', () => {
+    const r = rig()
+    for (let wave = 0; wave < FIRST.waves.length && !r.session.outcome; wave++) {
+      r.session.command({ type: 'call' })
+      r.session.advance(30000)
+    }
+    expect(r.session.world.phase).toBe('lost')
+    expect(r.outcomes).toEqual([{ won: false, bitesLeft: 0 }])
+    expect(r.session.outcome).toEqual({ won: false, bitesLeft: 0 })
+    expect(r.session.resultShown).toBe(true)
+    const tick = r.session.world.tick
+    // nothing more happens, and late commands are dropped without a toast
+    r.session.command({ type: 'call' })
+    expect(r.session.advance(100)).toBe(0)
+    r.session.frame(FRAME, false)
+    expect(r.session.world.tick).toBe(tick)
+    expect(r.session.toast).toBeNull()
+    expect(r.outcomes).toHaveLength(1)
+  })
+
+  for (const level of LEVELS) {
+    it(`the reasonable build wins ${level.name} through command() and advance(), like the bot`, () => {
+      const build = BUILDS[level.id]!.reasonable
+      const r = rig(level, false, 1)
+      playScript(r.session, level, build.script.calms)
+      const bot = play(level, build.script, { seed: 1 })
+      expect(bot.won).toBe(true)
+      expect(r.session.world.phase).toBe('won')
+      expect(r.session.outcome).toEqual({ won: true, bitesLeft: bot.bitesLeft })
+      expect(r.outcomes).toEqual([{ won: true, bitesLeft: bot.bitesLeft }])
+      expect(r.session.world.stats.kills).toBe(bot.kills)
+      expect(r.session.resultShown).toBe(true)
+      // the sim leaves wave = waves.length behind; the screen never shows a wave past the last
+      expect(r.session.world.wave).toBe(level.waves.length)
+      expect(waveNumber(r.session.world)).toBe(level.waves.length)
+      expect(resultInfo(r.session.world, { newBest: true, nextLevelId: 'next' })).toMatchObject({
+        won: true,
+        bitesLeft: bot.bitesLeft,
+        waveNumber: level.waves.length,
+        waveCount: level.waves.length,
+        newBest: true,
+        nextLevelId: 'next',
+      })
+    })
+  }
+})
+
+describe('the end of a level in real time', () => {
+  it('shows the result a moment after the last bite, and disarms', () => {
+    const r = rig()
+    r.session.arm({ kind: 'plant', plant: 'bramblet' })
+    for (let wave = 0; wave < FIRST.waves.length && !r.session.outcome; wave++) {
+      r.session.command({ type: 'call' })
+      r.session.frame(FRAME, true)
+      for (let i = 0; i < 30000 && r.session.world.phase === 'wave'; i++) r.session.frame(FRAME * 3, true)
+    }
+    expect(r.session.outcome?.won).toBe(false)
+    expect(r.session.armed).toBeNull()
+    expect(r.session.resultShown).toBe(false)
+    r.session.frame(RESULT_DELAY_SECONDS / 2, true)
+    expect(r.session.resultShown).toBe(false)
+    r.session.frame(RESULT_DELAY_SECONDS / 2 + 0.01, true)
+    expect(r.session.resultShown).toBe(true)
+    // nothing can be picked up or selected any more
+    r.session.arm({ kind: 'plant', plant: 'bramblet' })
+    expect(r.session.armed).toBeNull()
+  })
+})
+
+describe('the tutorial in a session', () => {
+  it('is there only when asked for, and only on the level that has one', () => {
+    expect(rig(FIRST, false).session.caption()).toBeNull()
+    expect(rig(LEVELS[1]!, true).session.caption()).toBeNull()
+    expect(rig(LEVELS[1]!, true).session.hasTutorial).toBe(false)
+    const { session } = rig(FIRST, true)
+    expect(session.hasTutorial).toBe(true)
+    expect(session.caption()).toEqual({
+      id: 1,
+      text: 'Bugs take the shortest way. Block it.',
+      target: { kind: 'plant', plant: 'bramblet' },
+      canSkip: true,
+    })
+    expect(session.hints()).toEqual([40])
+  })
+
+  it('moves on with the world, through frames and through advance() alike', () => {
+    const { session } = rig(FIRST, true)
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.frame(FRAME, false)
+    expect(session.caption()?.text).toBe('Lancegrass stabs along its row and column.')
+    expect(session.hints()).toEqual([48])
+    session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    session.advance(1)
+    expect(session.caption()).toMatchObject({ text: 'Ready? Call the wave.', target: { kind: 'call' } })
+    expect(session.hints()).toEqual([])
+    session.command({ type: 'call' })
+    session.advance(1)
+    expect(session.caption()).toBeNull()
+    while (session.world.phase === 'wave') session.advance(60)
+    expect(session.caption()?.text).toBe('Walls can grow. Tap it, then Grow.')
+  })
+
+  it('counts the closing remark in real seconds, and in ticks when advanced', () => {
+    const { session } = rig(FIRST, true)
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    for (let wave = 0; wave < 2; wave++) {
+      session.command({ type: 'call' })
+      session.advance(1)
+      while (session.world.phase === 'wave') session.advance(60)
+    }
+    expect(session.world.wave).toBe(2)
+    expect(session.caption()?.text).toBe('Cover the trail. Longer is not always better.')
+    session.advance(120)
+    expect(session.caption()).not.toBeNull()
+    session.advance(300)
+    expect(session.caption()).toBeNull()
+  })
+
+  it('can be skipped', () => {
+    const { session } = rig(FIRST, true)
+    session.skipTutorial()
+    expect(session.caption()).toBeNull()
+    expect(session.hints()).toEqual([])
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.frame(FRAME, false)
+    expect(session.caption()).toBeNull()
+  })
+})

@@ -1173,7 +1173,9 @@ describe('purity: check* and plantCoverage never change the world', () => {
     ],
     [
       'the thick of a fight',
-      () => playUntil(ENDLESS[2]!, 8, busy),
+      // Script 11 is busy with 40 dew in hand, so a legal placement ('place:null') is among the answers.
+      // Script 8 gets there with 9 dew since Rockery's first wave shrank: one short of a Bramblet.
+      () => playUntil(ENDLESS[2]!, 11, busy),
       ['place:insect', 'place:reroutes', 'sell:wave', 'place:null'],
     ],
     [

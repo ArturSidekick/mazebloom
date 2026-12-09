@@ -1,0 +1,1703 @@
+/*
+ * The HUD's look: a board game on a garden table. Cream paper panels, ink text and ink outlines, a wooden
+ * seed tray, leaf green for "go", teal for helpful tools, red only for danger. Controls are chunky, with
+ * a hard offset shadow (never a blur) that they sink into when pressed.
+ *
+ * Colours come from tokens.css only (it mirrors render/palette.ts); tokens.test.ts rejects a hex here.
+ *
+ * Three layouts share this file:
+ *   default                         phones in portrait: top bar, field, tray in two rows
+ *   (max-height: 520px) landscape   low and wide: the tray is a column on the right
+ *   (min-width: 900px), tall        desktops and tablets: the tray is one centred row
+ */
+
+.mb {
+  --bd: 2.5px;
+  --lift: 4px;
+  --focus: var(--ink);
+  --dim: color-mix(in srgb, var(--ink) 62%, transparent);
+  color: var(--ink);
+  font-family:
+    ui-rounded,
+    'SF Pro Rounded',
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  font-size: 15px;
+  line-height: 1.25;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* resets are wrapped in :where() so that they never outweigh a component rule */
+:where(.mb) [hidden] {
+  display: none !important;
+}
+
+:where(.mb) button {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+:where(.mb) canvas,
+:where(.mb) svg {
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
+.mb :focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.mb-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- raised controls ---------- */
+
+.mb-btn,
+.mb-round,
+.mb-card,
+.mb-call,
+.mb-level {
+  position: relative;
+  border: var(--bd) solid var(--ink);
+  border-radius: 14px;
+  background: var(--cream);
+  box-shadow: 0 var(--lift) 0 var(--ink);
+  transition:
+    transform 70ms ease-out,
+    box-shadow 70ms ease-out;
+}
+
+.mb-btn:active:not(:disabled),
+.mb-round:active,
+.mb-card:active,
+.mb-call:active:not(:disabled),
+.mb-level:active:not(.is-locked) {
+  transform: translateY(calc(var(--lift) - 1px));
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.mb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 0 18px;
+  font-size: 16px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.mb-btn--go {
+  background: var(--leaf);
+  color: var(--cream);
+}
+
+.mb-btn:disabled {
+  box-shadow: none;
+  transform: translateY(var(--lift));
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mb-round {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  --lift: 3px;
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.mb-sound .mb-glyph:last-child,
+.mb-sound.is-muted .mb-glyph:first-child,
+.mb-pause .mb-glyph:last-child,
+.mb-pause.is-paused .mb-glyph:first-child {
+  display: none;
+}
+
+.mb-sound.is-muted .mb-glyph:last-child,
+.mb-pause.is-paused .mb-glyph:last-child {
+  display: block;
+}
+
+.mb-sound.is-muted,
+.mb-pause.is-paused {
+  background: var(--cream-dark);
+}
+
+.mb-cost {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+/* ---------- the play layer ---------- */
+
+.mb-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'top' 'stage' 'tray';
+  pointer-events: none;
+}
+
+.mb-stage {
+  grid-area: stage;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  margin-left: env(safe-area-inset-left);
+  pointer-events: none;
+}
+
+/* ---------- top bar ---------- */
+
+.mb-top {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: calc(4px + env(safe-area-inset-top)) calc(6px + env(safe-area-inset-right)) 7px
+    calc(8px + env(safe-area-inset-left));
+  background: var(--cream);
+  border-bottom: var(--bd) solid var(--ink);
+  box-shadow: 0 4px 0 color-mix(in srgb, var(--ink) 20%, transparent);
+  pointer-events: auto;
+}
+
+.mb-top__where {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.mb-top__name {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mb-top__wave {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mb-top__wave b {
+  color: var(--ink);
+  font-weight: 900;
+}
+
+/* on the narrowest phones the two counters stack, so the level name keeps some room */
+.mb-top__stats {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.mb-stat {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 1px;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mb-stat canvas {
+  position: relative;
+  width: 20px;
+  height: 20px;
+}
+
+.mb-stat .mb-num {
+  position: relative;
+}
+
+.mb-stat__flash {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--apple-light);
+  opacity: 0;
+}
+
+.mb-top__controls {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+@media (min-width: 430px) {
+  .mb-top {
+    gap: 8px;
+    padding-left: calc(10px + env(safe-area-inset-left));
+  }
+
+  .mb-top__stats {
+    flex-direction: row;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .mb-stat {
+    padding: 2px 5px 2px 1px;
+    font-size: 15.5px;
+  }
+
+  .mb-stat canvas {
+    width: 24px;
+    height: 24px;
+  }
+
+  .mb-top__controls {
+    gap: 6px;
+  }
+}
+
+/* ---------- tray ---------- */
+
+.mb-tray {
+  --focus: var(--dew-light);
+  grid-area: tray;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: 'plants plants' 'tools call';
+  gap: 8px;
+  /* on wide portrait screens the controls stay in a comfortable 560 px band */
+  padding: 11px max(calc(8px + env(safe-area-inset-right)), calc((100% - 560px) / 2))
+    calc(10px + env(safe-area-inset-bottom))
+    max(calc(8px + env(safe-area-inset-left)), calc((100% - 560px) / 2));
+  background: var(--wood);
+  border-top: var(--bd) solid var(--ink);
+  box-shadow: inset 0 3px 0 var(--wood-light);
+  pointer-events: auto;
+}
+
+.mb-tray__plants {
+  grid-area: plants;
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mb-tray__tools {
+  grid-area: tools;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mb-tray__bonuses {
+  display: flex;
+  gap: 6px;
+}
+
+.mb-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 44px;
+  padding: 4px 3px;
+  /* the shell follows the pressing pointer onto the field: the browser must not claim it for a scroll */
+  touch-action: none !important;
+}
+
+.mb-plant {
+  flex: 1 1 0;
+  max-width: 108px;
+  min-height: 68px;
+}
+
+.mb-card__icon {
+  width: 34px;
+  height: 34px;
+}
+
+.mb-card__name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mb-card.is-dim {
+  background: var(--cream-dark);
+}
+
+.mb-card.is-dim > canvas,
+.mb-card.is-dim > .mb-bonus__icon,
+.mb-card.is-dim > .mb-card__name {
+  opacity: 0.45;
+}
+
+.mb-card.is-dim > .mb-cost,
+.mb-card.is-dim > .mb-pips {
+  opacity: 0.7;
+}
+
+/* picked up: lifted clear of the tray, with a bright ring */
+.mb-card.is-armed {
+  transform: translateY(-9px);
+  box-shadow:
+    0 0 0 3px var(--sprout),
+    0 calc(var(--lift) + 9px) 0 var(--ink);
+  z-index: 1;
+}
+
+.mb-key {
+  position: absolute;
+  top: -7px;
+  left: -6px;
+  display: none;
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--cream);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.mb-key:empty {
+  display: none !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mb-key {
+    display: block;
+  }
+}
+
+.mb-bonus {
+  width: 58px;
+  min-height: 62px;
+  border-radius: 22px;
+  background: var(--teal-light);
+}
+
+.mb-bonus.is-dim {
+  background: color-mix(in srgb, var(--teal-light) 45%, var(--cream-dark));
+}
+
+.mb-bonus.is-armed {
+  box-shadow:
+    0 0 0 3px var(--dew-light),
+    0 calc(var(--lift) + 9px) 0 var(--ink);
+}
+
+.mb-bonus .mb-card__name {
+  display: none;
+}
+
+.mb-bonus__icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+
+.mb-bonus__icon canvas {
+  width: 36px;
+  height: 36px;
+}
+
+/* the dark part is the cooldown still to run; it shrinks clockwise to nothing */
+.mb-sweep {
+  position: absolute;
+  inset: -1px;
+  display: none;
+  border-radius: 50%;
+  background: conic-gradient(transparent calc((100 - var(--cd, 0)) * 1%), var(--dim) 0);
+}
+
+.mb-bonus.is-cooling .mb-sweep {
+  display: block;
+}
+
+.mb-pips {
+  display: flex;
+  gap: 3px;
+  min-height: 9px;
+  margin-top: 2px;
+}
+
+.mb-pip {
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+}
+
+.mb-pip.is-full {
+  background: var(--ink);
+}
+
+.mb-jar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 30px;
+}
+
+.mb-jar__lid {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 8px;
+  border: 2px solid var(--ink);
+  border-radius: 3px;
+  background: var(--gum);
+}
+
+.mb-jar__glass {
+  position: relative;
+  width: 30px;
+  height: 36px;
+  margin-top: -2px;
+  overflow: hidden;
+  border: var(--bd) solid var(--ink);
+  border-radius: 6px 6px 10px 10px;
+  background: var(--cream);
+}
+
+.mb-jar__fill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--fill, 0%);
+  background: var(--teal-light);
+  box-shadow: 0 -2px 0 var(--teal);
+  transition: height 280ms ease-out;
+}
+
+.mb-jar__glass::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 4px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--dew-light);
+  opacity: 0.85;
+}
+
+.mb-call {
+  grid-area: call;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 78px;
+  padding: 5px 6px;
+  border-radius: 18px;
+  background: var(--leaf);
+  color: var(--cream);
+  font-weight: 900;
+}
+
+.mb-call__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 17px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.mb-call__title canvas {
+  display: none;
+}
+
+.mb-call__chips {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+}
+
+/* everything one burrow sends: the dark disc is the burrow's number */
+.mb-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 4px;
+  max-width: 100%;
+  padding: 0 7px 0 1px;
+  border: 2px solid var(--ink);
+  border-radius: 13px;
+  background: var(--cream);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.mb-chip__burrow {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--burrow);
+  color: var(--cream);
+  font-size: 11px;
+}
+
+.mb-chip__bugs {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* rush: striped like a warning tape, but amber, because red is for danger only */
+.mb-call[data-kind='rush'] {
+  background: repeating-linear-gradient(-45deg, var(--gum) 0 11px, var(--gum-light) 11px 22px);
+  color: var(--ink);
+}
+
+.mb-call[data-kind='rush'] .mb-call__title canvas {
+  display: block;
+}
+
+/* fighting, or nothing to call: the button sits pushed into the tray */
+.mb-call:disabled {
+  transform: translateY(var(--lift));
+  box-shadow: inset 0 3px 0 color-mix(in srgb, var(--ink) 45%, transparent);
+  background: var(--wood-dark);
+  color: var(--cream);
+  cursor: default;
+}
+
+.mb-call:disabled .mb-call__title {
+  font-size: 16px;
+}
+
+/* the control a tutorial caption points at */
+.is-pointed::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border: 4px solid var(--teal-light);
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 2px var(--ink),
+    inset 0 0 0 2px var(--ink);
+  pointer-events: none;
+  animation: mb-ring 1s ease-in-out infinite;
+}
+
+@keyframes mb-ring {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+
+  50% {
+    transform: scale(1.07);
+    opacity: 0.75;
+  }
+}
+
+/* ---------- selection panel ---------- */
+
+.mb-sel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: min(292px, calc(100% - 16px));
+  padding: 12px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 18px;
+  background: var(--cream);
+  box-shadow: 0 5px 0 var(--ink);
+  pointer-events: auto;
+}
+
+/* an ink tooth pointing back at the plant; --tail is its place along the edge that faces it */
+.mb-sel__tail {
+  position: absolute;
+  width: 20px;
+  height: 11px;
+  background: var(--ink);
+}
+
+.mb-sel[data-side='above'] .mb-sel__tail {
+  bottom: -18px;
+  left: calc(var(--tail, 50%) - 10px);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.mb-sel[data-side='below'] .mb-sel__tail {
+  top: -13px;
+  left: calc(var(--tail, 50%) - 10px);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.mb-sel[data-side='left'] .mb-sel__tail,
+.mb-sel[data-side='right'] .mb-sel__tail {
+  top: calc(var(--tail, 50%) - 10px);
+  width: 11px;
+  height: 20px;
+}
+
+.mb-sel[data-side='left'] .mb-sel__tail {
+  right: -13px;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.mb-sel[data-side='right'] .mb-sel__tail {
+  left: -13px;
+  clip-path: polygon(100% 0, 100% 100%, 0 50%);
+}
+
+.mb-sel__close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+}
+
+.mb-sel__close .mb-glyph {
+  box-sizing: content-box;
+  padding: 4px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--cream-dark);
+}
+
+.mb-sel__close:active .mb-glyph {
+  transform: translateY(1px);
+  background: var(--straw);
+}
+
+.mb-sel__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 34px;
+}
+
+/* the plant stands on a patch of the bed, as it does on the field */
+.mb-sel__icon {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: var(--straw);
+}
+
+.mb-sel__title {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mb-sel__name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.mb-sel__role {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--cream);
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.mb-sel__blurb {
+  margin: 9px 0 0;
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.mb-sel__grow {
+  margin-top: 11px;
+}
+
+.mb-sel__label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.mb-sel__options {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.mb-grow {
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  min-height: 78px;
+  padding: 4px 2px;
+  --lift: 3px;
+  background: var(--sprout);
+  font-size: 12px;
+}
+
+.mb-grow__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* selling sits apart, under a dashed fold, so it is never hit for a Grow */
+.mb-sel__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 11px;
+  border-top: 2px dashed color-mix(in srgb, var(--ink) 35%, transparent);
+}
+
+.mb-sel__note {
+  flex: 1 1 0;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.mb-sell {
+  min-height: 44px;
+  padding: 0 14px;
+  --lift: 3px;
+  background: var(--wood);
+  color: var(--cream);
+  font-size: 15px;
+}
+
+/* short screens: the same panel, packed tighter, so it more often fits beside the plant */
+@media (max-height: 700px) {
+  .mb-sel {
+    padding: 10px;
+  }
+
+  .mb-sel__icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .mb-sel__icon canvas {
+    width: 38px !important;
+    height: 38px !important;
+  }
+
+  .mb-sel__blurb {
+    margin-top: 7px;
+    font-size: 13px;
+    line-height: 1.3;
+  }
+
+  .mb-sel__grow {
+    margin-top: 8px;
+  }
+
+  .mb-sel__label {
+    margin-bottom: 4px;
+  }
+
+  .mb-grow {
+    min-height: 68px;
+  }
+
+  .mb-sel__foot {
+    margin-top: 11px;
+    padding-top: 9px;
+  }
+}
+
+/* ---------- toast ---------- */
+
+.mb-toast {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 7px 14px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+  font-size: 14.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  transform: translate(-50%, 0);
+  transition:
+    opacity 140ms ease-out,
+    visibility 0s;
+}
+
+.mb-toast.is-empty {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 140ms ease-out,
+    visibility 0s 140ms;
+}
+
+.mb-toast__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mb-toast__mark {
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: -6px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--danger);
+  color: var(--cream);
+}
+
+.mb-toast[data-tone='warn'] .mb-toast__mark {
+  display: grid;
+}
+
+/* ---------- tutorial caption ---------- */
+
+.mb-caption {
+  position: absolute;
+  top: 12px;
+  right: 0;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+.mb-bubble {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(440px, 100%);
+  padding: 9px 10px 9px 16px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 20px;
+  background: var(--cream);
+  box-shadow: 0 4px 0 var(--ink);
+  /* the tutorial never blocks input: on a low screen the bubble lies over the bed's top rows, and a
+     press on its words goes through to the cell under them. Only Skip takes the pointer. */
+  pointer-events: none;
+}
+
+.mb-bubble__text {
+  margin: 0;
+  padding: 3px 6px 3px 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.mb-skip {
+  pointer-events: auto;
+  min-width: 58px;
+  min-height: 44px;
+  padding: 0 12px;
+  --lift: 3px;
+  background: var(--cream-dark);
+  font-size: 14px;
+}
+
+/* A low, wide stage (a phone on its side) has no room above the bed: the caption stands in a band at
+   the left, beside it (captionDock in place.ts decides; the band is CAPTION_SIDE_BAND wide). */
+.mb-caption[data-dock='side'] {
+  right: auto;
+  width: 208px;
+  padding: 0 6px 0 10px;
+  justify-content: flex-start;
+}
+
+.mb-caption[data-dock='side'] .mb-bubble {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  max-width: 100%;
+  padding: 10px 10px 12px;
+}
+
+.mb-caption[data-dock='side'] .mb-bubble__text {
+  padding: 2px 4px 0;
+  font-size: 16px;
+}
+
+.mb-bubble__arrow {
+  position: absolute;
+  display: none;
+  width: 22px;
+  height: 13px;
+  background: var(--ink);
+}
+
+.mb-bubble[data-arrow] .mb-bubble__arrow {
+  display: block;
+}
+
+.mb-bubble[data-arrow='bottom'] .mb-bubble__arrow {
+  bottom: -19px;
+  left: calc(var(--arrow, 50%) - 11px);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.mb-bubble[data-arrow='top'] .mb-bubble__arrow {
+  top: -15px;
+  left: calc(var(--arrow, 50%) - 11px);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.mb-bubble[data-arrow='left'] .mb-bubble__arrow,
+.mb-bubble[data-arrow='right'] .mb-bubble__arrow {
+  top: calc(var(--arrow, 50%) - 11px);
+  width: 13px;
+  height: 22px;
+}
+
+.mb-bubble[data-arrow='right'] .mb-bubble__arrow {
+  right: -15px;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.mb-bubble[data-arrow='left'] .mb-bubble__arrow {
+  left: -15px;
+  clip-path: polygon(100% 0, 100% 100%, 0 50%);
+}
+
+/* ---------- paused and result sheets ---------- */
+
+.mb-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: var(--dim);
+  pointer-events: auto;
+}
+
+.mb-sheet {
+  position: relative;
+  width: min(350px, 100%);
+  padding: 24px 20px 22px;
+  border: 3px solid var(--ink);
+  border-radius: 24px;
+  background: var(--cream);
+  box-shadow: 0 7px 0 var(--ink);
+  text-align: center;
+}
+
+.mb-sheet__title {
+  margin: 0;
+  font-size: 29px;
+  font-weight: 900;
+  letter-spacing: -0.015em;
+  line-height: 1.05;
+}
+
+.mb-sheet__sub {
+  margin: 5px 0 0;
+  color: var(--ink-soft);
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.mb-sheet__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 10px;
+  margin-top: 20px;
+}
+
+.mb-sheet__actions .mb-btn {
+  flex: 1 1 0;
+  min-height: 50px;
+}
+
+.mb-sheet__actions .mb-btn--go {
+  flex-basis: 100%;
+  min-height: 54px;
+  font-size: 18px;
+}
+
+.mb-ribbon {
+  position: absolute;
+  top: -15px;
+  left: -10px;
+  padding: 4px 14px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 9px;
+  background: var(--gum);
+  box-shadow: 0 3px 0 var(--ink);
+  font-size: 15px;
+  font-weight: 900;
+  transform: rotate(-7deg);
+}
+
+.mb-result__body {
+  margin-top: 16px;
+  padding: 12px 12px 10px;
+  border: 2px dashed color-mix(in srgb, var(--ink) 35%, transparent);
+  border-radius: 16px;
+}
+
+.mb-result__bites {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.mb-result__count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1;
+}
+
+.mb-result__num {
+  font-size: 56px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.mb-result[data-outcome='lost'] .mb-result__num {
+  color: var(--danger);
+}
+
+.mb-result__note {
+  margin-top: 2px;
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.mb-result__stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 16px;
+  margin: 10px 0 0;
+  padding: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  list-style: none;
+}
+
+/* ---------- menu ---------- */
+
+.mb-menu {
+  --lift: 5px;
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* the garden bed: straw, raked into furrows */
+  background: repeating-linear-gradient(0deg, var(--straw) 0 30px, var(--straw-light) 30px 33px);
+  pointer-events: auto;
+}
+
+.mb-menu__page {
+  position: relative;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    calc(28px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+}
+
+.mb-menu__bar {
+  position: absolute;
+  top: calc(14px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
+}
+
+.mb-menu__head {
+  /* room for the sound button above the title */
+  padding-top: 50px;
+}
+
+.mb-title {
+  margin: 0;
+  font-size: clamp(50px, 15.5vw, 84px);
+  font-weight: 900;
+  letter-spacing: -0.035em;
+  line-height: 0.95;
+  /* the same hard offset as every control, in leaf */
+  text-shadow: 0 0.06em 0 var(--leaf-light);
+}
+
+.mb-hook {
+  margin: 12px 0 0;
+  font-size: 19px;
+  font-weight: 800;
+}
+
+.mb-diorama {
+  --c: 34px;
+  position: relative;
+  width: calc(var(--c) * 9);
+  height: calc(var(--c) * 2);
+  margin-top: 16px;
+  color: var(--ink-soft);
+}
+
+.mb-diorama svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.mb-diorama canvas {
+  position: absolute;
+  top: calc(var(--row) * var(--c));
+  left: calc(var(--col) * var(--c));
+  width: var(--c);
+  height: var(--c);
+}
+
+.mb-levels {
+  display: grid;
+  gap: 16px;
+  margin: 24px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mb-level {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  width: 100%;
+  min-height: 96px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 18px;
+  text-align: left;
+}
+
+.mb-level__num {
+  display: grid;
+  place-items: center;
+  border-right: var(--bd) solid var(--ink);
+  background: var(--leaf);
+  color: var(--cream);
+  font-size: 36px;
+  font-weight: 900;
+}
+
+.mb-level__body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 14px 11px;
+}
+
+.mb-level__name {
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.mb-level__blurb {
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.mb-level__best {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: 14.5px;
+  font-weight: 900;
+}
+
+.mb-level__best .mb-glyph {
+  display: none;
+}
+
+/* not won yet: the apple is there, just pale */
+.mb-level:not(.is-won) .mb-level__best {
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+
+.mb-level:not(.is-won) .mb-level__best canvas {
+  opacity: 0.4;
+}
+
+/* locked: flat on the table with a dashed edge and a padlock, so it does not look pressable */
+.mb-level.is-locked {
+  border-style: dashed;
+  background: var(--straw-light);
+  box-shadow: none;
+  transform: translateY(var(--lift));
+  cursor: default;
+}
+
+.mb-level.is-locked .mb-level__num {
+  border-right-style: dashed;
+  background: var(--straw-dark);
+  color: var(--ink);
+}
+
+.mb-level.is-locked .mb-level__best canvas {
+  display: none;
+}
+
+.mb-level.is-locked .mb-level__best .mb-glyph {
+  display: block;
+}
+
+.mb-level.is-locked .mb-level__name,
+.mb-level.is-locked .mb-level__blurb {
+  opacity: 0.75;
+}
+
+/* ---------- low landscape: the tray is a column on the right ---------- */
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .mb-play {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: 'top top' 'stage tray';
+  }
+
+  .mb-top {
+    padding-top: calc(3px + env(safe-area-inset-top));
+    padding-bottom: 6px;
+  }
+
+  .mb-top__where {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .mb-tray {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas: 'plants' 'tools' 'call';
+    gap: 7px;
+    width: calc(194px + env(safe-area-inset-right));
+    padding: 10px calc(8px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) 8px;
+    overflow: hidden auto;
+    border-top: 0;
+    border-left: var(--bd) solid var(--ink);
+    box-shadow: inset 3px 0 0 var(--wood-light);
+  }
+
+  .mb-tray__plants {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .mb-plant {
+    max-width: none;
+    min-height: 60px;
+  }
+
+  .mb-card__icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .mb-tray__tools {
+    justify-content: center;
+  }
+
+  .mb-bonus {
+    width: 52px;
+    min-height: 56px;
+  }
+
+  .mb-bonus__icon,
+  .mb-bonus__icon canvas {
+    width: 32px;
+    height: 32px;
+  }
+
+  .mb-call {
+    align-self: end;
+    height: 100%;
+    min-height: 74px;
+    max-height: 132px;
+  }
+
+  .mb-card.is-armed {
+    transform: translateY(-5px);
+    box-shadow:
+      0 0 0 3px var(--sprout),
+      0 calc(var(--lift) + 5px) 0 var(--ink);
+  }
+
+  .mb-bonus.is-armed {
+    box-shadow:
+      0 0 0 3px var(--dew-light),
+      0 calc(var(--lift) + 5px) 0 var(--ink);
+  }
+
+  .mb-sel {
+    width: 268px;
+  }
+
+  .mb-grow {
+    padding: 4px 0;
+    font-size: 11.5px;
+    letter-spacing: -0.01em;
+  }
+
+  /* the result sheet lies on its side: the story on the left, the buttons on the right */
+  .mb-overlay {
+    padding-top: max(10px, env(safe-area-inset-top));
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .mb-sheet {
+    padding: 18px 20px;
+  }
+
+  .mb-sheet__title {
+    font-size: 25px;
+  }
+
+  .mb-result .mb-sheet {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 190px;
+    grid-template-areas: 'title actions' 'sub actions' 'body actions';
+    column-gap: 22px;
+    align-items: center;
+    width: min(580px, 100%);
+  }
+
+  .mb-result .mb-sheet__title {
+    grid-area: title;
+  }
+
+  .mb-result .mb-sheet__sub {
+    grid-area: sub;
+  }
+
+  .mb-result__body {
+    grid-area: body;
+    margin-top: 10px;
+    padding: 6px 10px 8px;
+  }
+
+  .mb-result .mb-sheet__actions {
+    grid-area: actions;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 11px;
+    margin-top: 0;
+  }
+
+  .mb-result .mb-sheet__actions .mb-btn {
+    flex: none;
+    min-height: 46px;
+    font-size: 16px;
+  }
+
+  .mb-menu__page {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 28px;
+    max-width: 860px;
+  }
+
+  .mb-menu__head {
+    padding-top: 6px;
+  }
+
+  .mb-title {
+    font-size: 54px;
+  }
+
+  .mb-levels {
+    margin-top: 8px;
+    padding-right: 54px;
+  }
+}
+
+/* ---------- desktops and tablets: the tray is one centred row ---------- */
+
+@media (min-width: 900px) and (min-height: 521px) {
+  .mb-top {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    gap: 16px;
+    padding: 5px 12px 8px 18px;
+  }
+
+  .mb-top__where {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .mb-top__name {
+    font-size: 18px;
+  }
+
+  .mb-top__wave {
+    font-size: 15px;
+  }
+
+  .mb-top__stats {
+    gap: 18px;
+  }
+
+  .mb-stat {
+    gap: 4px;
+    font-size: 19px;
+  }
+
+  .mb-stat canvas {
+    width: 28px;
+    height: 28px;
+  }
+
+  .mb-top__controls {
+    justify-self: end;
+    gap: 8px;
+  }
+
+  .mb-tray {
+    grid-template-columns: auto auto minmax(210px, 250px);
+    grid-template-areas: 'plants tools call';
+    align-items: stretch;
+    justify-self: center;
+    gap: 14px;
+    margin: 0 12px 14px;
+    padding: 14px 14px 12px;
+    border: var(--bd) solid var(--ink);
+    border-radius: 24px;
+    box-shadow:
+      inset 0 3px 0 var(--wood-light),
+      0 6px 0 var(--ink);
+  }
+
+  .mb-tray__plants {
+    gap: 8px;
+  }
+
+  .mb-plant {
+    flex: none;
+    width: 96px;
+    min-height: 96px;
+  }
+
+  .mb-card__icon {
+    width: 46px;
+    height: 46px;
+  }
+
+  .mb-card__name {
+    font-size: 13.5px;
+  }
+
+  .mb-cost {
+    font-size: 14px;
+  }
+
+  .mb-tray__tools {
+    gap: 10px;
+    padding: 0 4px 0 2px;
+  }
+
+  .mb-tray__bonuses {
+    align-self: stretch;
+    gap: 8px;
+  }
+
+  .mb-bonus {
+    width: 80px;
+  }
+
+  .mb-bonus .mb-card__name {
+    display: block;
+    font-size: 12px;
+  }
+
+  .mb-bonus__icon,
+  .mb-bonus__icon canvas {
+    width: 42px;
+    height: 42px;
+  }
+
+  .mb-jar__glass {
+    width: 34px;
+    height: 44px;
+  }
+
+  .mb-jar {
+    width: 34px;
+  }
+
+  .mb-call {
+    gap: 6px;
+    min-height: 96px;
+  }
+
+  .mb-call__title {
+    font-size: 20px;
+  }
+
+  .mb-chip {
+    font-size: 14px;
+  }
+
+  .mb-call:disabled .mb-call__title {
+    font-size: 19px;
+  }
+
+  .mb-toast {
+    bottom: 16px;
+    font-size: 15.5px;
+  }
+
+  .mb-sheet {
+    width: min(400px, 100%);
+    padding: 28px 24px 26px;
+  }
+
+  .mb-sheet__title {
+    font-size: 33px;
+  }
+
+  .mb-bubble__text {
+    font-size: 18px;
+  }
+
+  .mb-menu__page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0 56px;
+    align-items: start;
+    align-content: center;
+    max-width: 1060px;
+    min-height: 100%;
+    padding-top: 56px;
+    padding-right: 32px;
+    padding-bottom: 72px;
+    padding-left: 32px;
+  }
+
+  .mb-menu__bar {
+    top: 20px;
+    right: 32px;
+  }
+
+  .mb-menu__head {
+    padding-top: 8px;
+  }
+
+  .mb-title {
+    font-size: 92px;
+  }
+
+  .mb-hook {
+    font-size: 23px;
+  }
+
+  .mb-diorama {
+    --c: 46px;
+    margin-top: 28px;
+  }
+
+  .mb-levels {
+    margin-top: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mb *,
+  .mb *::before,
+  .mb *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

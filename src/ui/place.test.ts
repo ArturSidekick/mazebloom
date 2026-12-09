@@ -1,0 +1,241 @@
+import { describe, expect, it } from 'vitest'
+import { LEVELS } from '../data/levels.ts'
+import { fitCamera, type Rect } from '../render/camera.ts'
+import {
+  arrowToward,
+  CAPTION_SIDE_BAND,
+  CAPTION_TOP_BAND,
+  captionDock,
+  clearanceFor,
+  MAX_CELL,
+  MIN_LEVEL_SIDE,
+  TAIL_ROOM,
+  EDGE_MARGIN,
+  placePanel,
+  stageBesideCaption,
+  type Placement,
+  type Size,
+} from './place.ts'
+
+const rect = (x: number, y: number, width: number, height: number): Rect => ({ x, y, width, height })
+
+/** Distance from a point to a rectangle (0 when inside). */
+function gap(p: { x: number; y: number }, r: Rect): number {
+  const dx = Math.max(r.x - p.x, 0, p.x - (r.x + r.width))
+  const dy = Math.max(r.y - p.y, 0, p.y - (r.y + r.height))
+  return Math.max(dx, dy)
+}
+
+function box(spot: Placement, size: Size): Rect {
+  return rect(spot.x, spot.y, size.width, size.height)
+}
+
+function inside(inner: Rect, outer: Rect): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  )
+}
+
+// a desktop: top bar 58 px, tray 140 px
+const SCREEN = rect(0, 0, 1280, 800)
+const FIELD = rect(0, 58, 1280, 602)
+const PANEL: Size = { width: 292, height: 300 }
+const CLEAR = clearanceFor(FIELD)
+
+describe('clearanceFor', () => {
+  it('assumes no level is narrower than the campaign really has', () => {
+    const shortest = Math.min(...LEVELS.map((level) => Math.min(level.cols, level.rows)))
+    expect(MIN_LEVEL_SIDE).toBeLessThanOrEqual(shortest)
+  })
+
+  it('clears half of the largest cell the camera can draw in the field, plus the tail', () => {
+    for (const field of [FIELD, rect(0, 57, 390, 610), rect(0, 57, 360, 398), rect(0, 54, 650, 336)]) {
+      for (const level of LEVELS) {
+        const cell = fitCamera(level.cols, level.rows, field).cell
+        expect(clearanceFor(field)).toBeGreaterThanOrEqual(cell / 2 + TAIL_ROOM)
+      }
+    }
+  })
+
+  it("stops growing at the camera's largest cell", () => {
+    expect(clearanceFor(rect(0, 0, 4000, 3000))).toBe(MAX_CELL / 2 + TAIL_ROOM)
+    expect(clearanceFor(rect(0, 0, 400, 300))).toBe(15 + TAIL_ROOM)
+  })
+})
+
+describe('placePanel', () => {
+  it('sits above the plant when there is room, centred on it', () => {
+    const spot = placePanel({ x: 640, y: 500 }, PANEL, FIELD, SCREEN)
+    expect(spot.side).toBe('above')
+    expect(spot.y + PANEL.height).toBe(500 - CLEAR)
+    expect(spot.x).toBe(640 - PANEL.width / 2)
+    expect(spot.tail).toBe(PANEL.width / 2)
+    expect(spot.clear).toBe(true)
+  })
+
+  it('goes below a plant near the top bar', () => {
+    const spot = placePanel({ x: 640, y: 120 }, PANEL, FIELD, SCREEN)
+    expect(spot.side).toBe('below')
+    expect(spot.y).toBe(120 + CLEAR)
+  })
+
+  it('slides along the edge near a corner, and the tail still points at the plant', () => {
+    const anchor = { x: 30, y: 500 }
+    const spot = placePanel(anchor, PANEL, FIELD, SCREEN)
+    expect(spot.side).toBe('above')
+    expect(spot.x).toBe(EDGE_MARGIN)
+    // the tail cannot sit on the rounded corner, so it stops short of the plant's x
+    expect(spot.tail).toBeGreaterThanOrEqual(20)
+    expect(spot.tail).toBeLessThan(PANEL.width / 2)
+  })
+
+  it('goes beside the plant where the field is too low for above or below', () => {
+    // a low landscape phone: top bar 54 px, tray column on the right
+    const screen = rect(0, 0, 844, 390)
+    const field = rect(0, 54, 650, 336)
+    const panel = { width: 268, height: 290 }
+    const right = placePanel({ x: 200, y: 220 }, panel, field, screen)
+    expect(right.side).toBe('right')
+    expect(right.x).toBe(200 + clearanceFor(field))
+    expect(inside(box(right, panel), field)).toBe(true)
+    const left = placePanel({ x: 520, y: 220 }, panel, field, screen)
+    expect(left.side).toBe('left')
+    expect(left.x + panel.width).toBe(520 - clearanceFor(field))
+    expect(inside(box(left, panel), field)).toBe(true)
+  })
+
+  it('may lie over a bar, but never over the cell, when the free field is too small', () => {
+    // 360 x 640: no side of a mid-field plant has room for the panel inside the field
+    const screen = rect(0, 0, 360, 640)
+    const field = rect(0, 57, 360, 398)
+    const panel = { width: 292, height: 276 }
+    const anchor = { x: 180, y: 240 }
+    const spot = placePanel(anchor, panel, field, screen)
+    expect(spot.clear).toBe(true)
+    expect(inside(box(spot, panel), screen)).toBe(true)
+    expect(inside(box(spot, panel), field)).toBe(false)
+    expect(gap(anchor, box(spot, panel))).toBeGreaterThanOrEqual(clearanceFor(field) - 1e-6)
+  })
+
+  it('lies over the tray, not over the top bar, when a mid-field plant leaves no room in the field', () => {
+    // 390 x 844 with a 57 px top bar and a 186 px tray: the wall the tutorial asks the player to tap
+    const screen = rect(0, 0, 390, 844)
+    const field = rect(0, 57, 390, 601)
+    const panel = { width: 292, height: 305 }
+    const anchor = { x: 195, y: 357 }
+    // above would fit on the screen too, but only by covering the whole top bar
+    expect(anchor.y - clearanceFor(field) - panel.height).toBeGreaterThanOrEqual(EDGE_MARGIN)
+    const spot = placePanel(anchor, panel, field, screen)
+    expect(spot.side).toBe('below')
+    expect(spot.clear).toBe(true)
+    expect(spot.y).toBeGreaterThanOrEqual(field.y)
+    expect(inside(box(spot, panel), screen)).toBe(true)
+  })
+
+  it('keeps off the bars across the push axis even when it had to leave the field along it', () => {
+    // right of the plant only fits by overlapping the tray column; vertically it stays under the top bar
+    const screen = rect(0, 0, 844, 390)
+    const field = rect(0, 54, 650, 336)
+    const panel = { width: 300, height: 300 }
+    const spot = placePanel({ x: 325, y: 220 }, panel, field, screen)
+    expect(spot.side).toBe('right')
+    expect(spot.y).toBeGreaterThanOrEqual(field.y + EDGE_MARGIN)
+    expect(spot.y + panel.height).toBeLessThanOrEqual(field.y + field.height - EDGE_MARGIN)
+  })
+
+  it('admits defeat only when the panel fits nowhere clear, and still stays on screen', () => {
+    const screen = rect(0, 0, 320, 300)
+    const panel = { width: 292, height: 280 }
+    const spot = placePanel({ x: 160, y: 150 }, panel, screen, screen)
+    expect(spot.clear).toBe(false)
+    expect(inside(box(spot, panel), screen)).toBe(true)
+  })
+
+  it('never leaves the screen or covers the cell, wherever the plant stands', () => {
+    const cases: { screen: Rect; field: Rect; panel: Size }[] = [
+      { screen: SCREEN, field: FIELD, panel: PANEL },
+      { screen: rect(0, 0, 390, 844), field: rect(0, 57, 390, 610), panel: { width: 292, height: 300 } },
+      { screen: rect(0, 0, 360, 640), field: rect(0, 57, 360, 398), panel: { width: 292, height: 276 } },
+      { screen: rect(0, 0, 844, 390), field: rect(0, 54, 650, 336), panel: { width: 268, height: 290 } },
+    ]
+    for (const { screen, field, panel } of cases) {
+      for (let fx = 0.04; fx < 1; fx += 0.115) {
+        for (let fy = 0.04; fy < 1; fy += 0.115) {
+          const anchor = { x: field.x + field.width * fx, y: field.y + field.height * fy }
+          const spot = placePanel(anchor, panel, field, screen)
+          const where = `${screen.width}x${screen.height} at ${fx.toFixed(2)},${fy.toFixed(2)}`
+          expect(inside(box(spot, panel), screen), where).toBe(true)
+          expect(spot.clear, where).toBe(true)
+          expect(gap(anchor, box(spot, panel)), where).toBeGreaterThanOrEqual(clearanceFor(field) - 1e-6)
+          // the tail stays on the edge it belongs to
+          const along = spot.side === 'above' || spot.side === 'below' ? panel.width : panel.height
+          expect(spot.tail, where).toBeGreaterThan(0)
+          expect(spot.tail, where).toBeLessThan(along)
+        }
+      }
+    }
+  })
+
+  it('honours a custom clearance', () => {
+    const spot = placePanel({ x: 640, y: 500 }, PANEL, FIELD, SCREEN, 80)
+    expect(spot.y + PANEL.height).toBe(420)
+  })
+})
+
+describe('arrowToward', () => {
+  const bubble = rect(100, 70, 300, 60)
+
+  it('points down at a control in a tray below, leaning toward it', () => {
+    const arrow = arrowToward(bubble, rect(300, 700, 80, 70))
+    expect(arrow.edge).toBe('bottom')
+    expect(arrow.offset).toBe(340 - 100)
+  })
+
+  it('points sideways at a control in a tray column on the right', () => {
+    const arrow = arrowToward(rect(100, 70, 440, 60), rect(660, 66, 84, 70))
+    expect(arrow.edge).toBe('right')
+    expect(arrow.offset).toBeGreaterThan(0)
+    expect(arrow.offset).toBeLessThan(60)
+  })
+
+  it('points up or left when that is where the control is', () => {
+    expect(arrowToward(rect(100, 400, 300, 60), rect(200, 10, 44, 44)).edge).toBe('top')
+    expect(arrowToward(rect(400, 70, 300, 60), rect(10, 80, 44, 44)).edge).toBe('left')
+  })
+
+  it('keeps the arrow off the corners', () => {
+    const far = arrowToward(bubble, rect(900, 700, 80, 70))
+    expect(far.edge).toBe('bottom')
+    expect(far.offset).toBeLessThanOrEqual(300 - 22)
+    const near = arrowToward(bubble, rect(0, 700, 40, 70))
+    expect(near.offset).toBeGreaterThanOrEqual(22)
+  })
+})
+
+describe('captionDock', () => {
+  it('hangs the caption from the top of a tall or roomy stage', () => {
+    expect(captionDock(rect(0, 57, 390, 601))).toBe('top')
+    expect(captionDock(rect(0, 57, 360, 397))).toBe('top')
+    expect(captionDock(rect(0, 59, 1280, 601))).toBe('top')
+  })
+
+  it('stands it at the left of a low, wide stage, where a square bed keeps more room', () => {
+    // phones on their side: 844 x 390 and 667 x 375, beside a 194 px tray column
+    expect(captionDock(rect(0, 55, 650, 335))).toBe('side')
+    expect(captionDock(rect(0, 55, 473, 320))).toBe('side')
+  })
+
+  it('keeps it on top of a low stage that is not wide enough for the band', () => {
+    expect(captionDock(rect(0, 55, 420, 400))).toBe('top')
+  })
+
+  it('leaves the rest of the stage for the bed', () => {
+    const tall = rect(0, 57, 390, 601)
+    expect(stageBesideCaption(tall)).toEqual(rect(0, 57 + CAPTION_TOP_BAND, 390, 601 - CAPTION_TOP_BAND))
+    const low = rect(10, 55, 650, 335)
+    expect(stageBesideCaption(low)).toEqual(rect(10 + CAPTION_SIDE_BAND, 55, 650 - CAPTION_SIDE_BAND, 335))
+  })
+})

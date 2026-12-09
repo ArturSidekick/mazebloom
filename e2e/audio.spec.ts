@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './helpers.ts'
 import type { SoundStats } from '../src/audio/sounds-page.ts'
 
 /** Below this RMS a sound counts as silent. */
