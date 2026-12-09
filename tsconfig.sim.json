@@ -1,0 +1,25 @@
+{
+  // The simulation must stay headless: no DOM, no Node, no browser globals.
+  // This project type-checks src/sim, src/data and src/bot with only the ES library.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "lib": ["ES2023"],
+    "types": [],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true
+  },
+  "include": ["src/sim", "src/data", "src/bot"],
+  "exclude": ["src/**/*.test.ts"]
+}
