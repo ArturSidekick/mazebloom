@@ -1,0 +1,322 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BONUS_IDS } from '../../data/bonuses.ts'
+import { INSECT_IDS } from '../../data/insects.ts'
+import { PLANT_IDS } from '../../data/plants.ts'
+import { INSECT_ACCENT, PALETTE } from '../palette.ts'
+import {
+  APPLE_STAGES,
+  appleBiteStage,
+  appleIcon,
+  bonusIcon,
+  dewIcon,
+  drawApple,
+  drawBonusIcon,
+  drawBurrow,
+  drawDew,
+  drawInsect,
+  drawPlant,
+  drawRock,
+  insectIcon,
+  plantIcon,
+} from './index.ts'
+import { popScale } from './shared.ts'
+
+/**
+ * Node has no canvas, so the sprites draw onto a recorder that accepts any context method and any
+ * property, and notes what would go wrong on a real one.
+ */
+interface Recording {
+  ctx: CanvasRenderingContext2D
+  calls: number
+  depth: number
+  colours: Set<string>
+  problems: string[]
+}
+
+function recorder(): Recording {
+  const rec: Recording = {
+    ctx: undefined as unknown as CanvasRenderingContext2D,
+    calls: 0,
+    depth: 0,
+    colours: new Set(),
+    problems: [],
+  }
+  const state: Record<string, unknown> = { globalAlpha: 1, lineWidth: 1 }
+  const method =
+    (name: string) =>
+    (...args: unknown[]) => {
+      rec.calls++
+      for (const arg of args) {
+        if (typeof arg === 'number' && !Number.isFinite(arg)) rec.problems.push(`${name}(${args.join(', ')})`)
+      }
+      // A real canvas throws on a negative radius.
+      if (name === 'arc' && (args[2] as number) < 0) rec.problems.push(`arc radius ${String(args[2])}`)
+      if (name === 'arcTo' && (args[4] as number) < 0) rec.problems.push(`arcTo radius ${String(args[4])}`)
+      if (name === 'ellipse' && ((args[2] as number) < 0 || (args[3] as number) < 0)) {
+        rec.problems.push(`ellipse radii ${String(args[2])}, ${String(args[3])}`)
+      }
+      if (name === 'save') rec.depth++
+      if (name === 'restore') {
+        rec.depth--
+        if (rec.depth < 0) rec.problems.push('restore without save')
+      }
+    }
+  const methods = new Map<string, ReturnType<typeof method>>()
+  rec.ctx = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        const name = String(prop)
+        if (name in state) return state[name]
+        let fn = methods.get(name)
+        if (!fn) {
+          fn = method(name)
+          methods.set(name, fn)
+        }
+        return fn
+      },
+      set(_target, prop, value) {
+        const name = String(prop)
+        state[name] = value
+        if (name === 'fillStyle' || name === 'strokeStyle') rec.colours.add(String(value))
+        if (typeof value === 'number') {
+          if (!Number.isFinite(value)) rec.problems.push(`${name} = ${value}`)
+          if (name === 'lineWidth' && value <= 0) rec.problems.push(`lineWidth = ${value}`)
+          if (name === 'globalAlpha' && (value < 0 || value > 1)) rec.problems.push(`globalAlpha = ${value}`)
+        }
+        return true
+      },
+    },
+  ) as CanvasRenderingContext2D
+  return rec
+}
+
+const ALLOWED = new Set<string>([...Object.values(PALETTE), ...Object.values(INSECT_ACCENT)])
+const RED = new Set<string>([PALETTE.apple, PALETTE.appleLight, PALETTE.appleDark, PALETTE.danger])
+
+/** Runs one draw on a fresh recorder and checks everything that holds for every sprite. */
+function check(label: string, draw: (ctx: CanvasRenderingContext2D) => void, budget = 260): Recording {
+  const rec = recorder()
+  draw(rec.ctx)
+  expect(rec.problems, label).toEqual([])
+  expect(rec.depth, `${label}: save/restore balance`).toBe(0)
+  expect(rec.ctx.globalAlpha, `${label}: alpha left set`).toBe(1)
+  for (const colour of rec.colours)
+    expect(ALLOWED.has(colour), `${label}: ${colour} is not in the palette`).toBe(true)
+  expect(rec.calls, `${label}: context calls`).toBeLessThanOrEqual(budget)
+  return rec
+}
+
+function expectNoRed(label: string, rec: Recording): void {
+  for (const colour of rec.colours) expect(RED.has(colour), `${label}: uses danger red ${colour}`).toBe(false)
+}
+
+const PX = [1 / 16, 1 / 32, 1 / 48, 1 / 96]
+const TIMES = [0, 0.37, 1.3, 2.61, 100.123]
+const UNIT = [0, 0.05, 0.13, 0.2, 0.3, 0.45, 0.6, 0.8, 0.999, 1]
+
+describe('drawPlant', () => {
+  it('draws every plant across a sweep of poses, in leaf greens only', () => {
+    for (const kind of PLANT_IDS) {
+      for (const px of PX) {
+        for (const t of TIMES) {
+          for (const attack of UNIT) {
+            for (const reach of [0, 1, 4]) {
+              const pose = { px, t, attack, attackAngle: (Math.PI / 2) * (t % 4), reach, rooting: 0, pop: 1 }
+              expectNoRed(
+                kind,
+                check(`${kind} ${JSON.stringify(pose)}`, (ctx) => drawPlant(ctx, kind, pose)),
+              )
+            }
+          }
+          for (const k of UNIT) {
+            const rooting = { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: k, pop: 1 }
+            const popping = { px, t, attack: 0, attackAngle: -Math.PI / 2, reach: 0, rooting: 0, pop: k }
+            expectNoRed(
+              kind,
+              check(`${kind} ${JSON.stringify(rooting)}`, (ctx) => drawPlant(ctx, kind, rooting)),
+            )
+            expectNoRed(
+              kind,
+              check(`${kind} ${JSON.stringify(popping)}`, (ctx) => drawPlant(ctx, kind, popping)),
+            )
+          }
+        }
+      }
+    }
+  })
+
+  it('survives poses outside the documented ranges', () => {
+    for (const kind of PLANT_IDS) {
+      const pose = { px: 1 / 48, t: -3, attack: 1.4, attackAngle: 17, reach: -2, rooting: 1.5, pop: -0.2 }
+      check(kind, (ctx) => drawPlant(ctx, kind, pose))
+      check(kind, (ctx) => drawPlant(ctx, kind, { ...pose, attack: -1, rooting: -1, pop: 2 }))
+    }
+  })
+
+  it('keeps an idle plant to a few dozen context calls', () => {
+    for (const kind of PLANT_IDS) {
+      const pose = { px: 1 / 48, t: 1, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1 }
+      check(kind, (ctx) => drawPlant(ctx, kind, pose), 150)
+    }
+  })
+
+  it('pops from 0.7 through 1.15 and settles at exactly 1', () => {
+    expect(popScale(0)).toBeCloseTo(0.7)
+    expect(popScale(1)).toBe(1)
+    expect(Math.max(...UNIT.map(popScale))).toBeGreaterThan(1.1)
+    expect(Math.max(...UNIT.map(popScale))).toBeLessThanOrEqual(1.15)
+  })
+})
+
+describe('drawInsect', () => {
+  it('draws every insect at every walk phase and in every combination of states, without red', () => {
+    for (const kind of INSECT_IDS) {
+      for (const px of PX) {
+        for (const t of TIMES) {
+          for (const walked of [0, 0.09, 0.5, 3.21, 250.7]) {
+            for (let states = 0; states < 8; states++) {
+              const pose = {
+                px,
+                t,
+                walked,
+                hp: 1 - states / 8,
+                slowed: (states & 1) !== 0,
+                burning: (states & 2) !== 0,
+                sprayed: (states & 4) !== 0,
+              }
+              expectNoRed(
+                kind,
+                check(`${kind} ${JSON.stringify(pose)}`, (ctx) => drawInsect(ctx, kind, pose)),
+              )
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('keeps a healthy insect cheap, and the aphid cheapest of all', () => {
+    const pose = { px: 1 / 48, t: 1, walked: 1.1, hp: 1, slowed: false, burning: false, sprayed: false }
+    const calls = Object.fromEntries(
+      INSECT_IDS.map((kind) => [kind, check(kind, (ctx) => drawInsect(ctx, kind, pose), 110).calls]),
+    )
+    expect(calls['aphid']).toBeLessThanOrEqual(40)
+    for (const kind of INSECT_IDS) expect(calls['aphid']).toBeLessThanOrEqual(calls[kind]!)
+  })
+})
+
+describe('drawApple', () => {
+  it('draws every bite stage, looking every way, frightened and flinching', () => {
+    for (const maxBites of [1, 3, 5, 20]) {
+      for (let bitesLeft = -1; bitesLeft <= maxBites + 1; bitesLeft++) {
+        for (const t of TIMES) {
+          for (const [lookX, lookY] of [
+            [0, 0],
+            [1, 0],
+            [-0.6, 0.8],
+            [0, -1],
+          ] as const) {
+            for (const fear of [0, 0.5, 1]) {
+              for (const flinch of [0, 0.31, 1]) {
+                const pose = { px: 1 / 48, t, bitesLeft, maxBites, lookX, lookY, fear, flinch }
+                check(`apple ${JSON.stringify(pose)}`, (ctx) => drawApple(ctx, pose))
+              }
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('shows the first bite at once, grows the damage steadily, and keeps the core for the end', () => {
+    for (const maxBites of [1, 2, 3, 5, 20, 37]) {
+      expect(appleBiteStage(maxBites, maxBites)).toBe(0)
+      expect(appleBiteStage(0, maxBites)).toBe(APPLE_STAGES - 1)
+      let previous = 0
+      for (let left = maxBites - 1; left > 0; left--) {
+        const stage = appleBiteStage(left, maxBites)
+        expect(stage).toBeGreaterThanOrEqual(Math.max(1, previous))
+        expect(stage).toBeLessThan(APPLE_STAGES - 1)
+        previous = stage
+      }
+    }
+    // Twenty bites, as in the first levels: every stage is seen.
+    const seen = new Set(Array.from({ length: 21 }, (_, left) => appleBiteStage(left, 20)))
+    expect(seen.size).toBe(APPLE_STAGES)
+  })
+})
+
+describe('props', () => {
+  it('draws rocks, the burrow, bonuses and dew', () => {
+    for (const px of PX) {
+      for (const seed of [0, 1, 2, 3, 77, 123456789, -5, 2 ** 31]) {
+        check(`rock ${seed}`, (ctx) => drawRock(ctx, px, seed))
+      }
+      for (const t of TIMES) {
+        check(`burrow ${t}`, (ctx) => drawBurrow(ctx, px, t))
+        for (const bonus of BONUS_IDS) {
+          const rec = check(`${bonus} ${t}`, (ctx) => drawBonusIcon(ctx, bonus, px, t))
+          // Fire is cream and yellow, and helpful things are teal: red means danger only.
+          expectNoRed(bonus, rec)
+        }
+      }
+      check('dew', (ctx) => drawDew(ctx, px))
+    }
+  })
+
+  it('draws the same rock for the same seed', () => {
+    const trace = (seed: number): string => {
+      const calls: string[] = []
+      const ctx = new Proxy(
+        {},
+        {
+          get:
+            (_target, prop) =>
+            (...args: unknown[]) =>
+              calls.push(`${String(prop)}(${args.join(',')})`),
+          set: () => true,
+        },
+      ) as CanvasRenderingContext2D
+      drawRock(ctx, 1 / 48, seed)
+      return calls.join(';')
+    }
+    expect(trace(7)).toBe(trace(7))
+    expect(trace(7)).not.toBe(trace(8))
+  })
+})
+
+describe('icons', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('makes canvases sized for the device pixel ratio and draws within the palette', () => {
+    const recs: Recording[] = []
+    vi.stubGlobal('devicePixelRatio', 2)
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const rec = recorder()
+        recs.push(rec)
+        return { width: 0, height: 0, style: {}, getContext: () => rec.ctx }
+      },
+    })
+    const icons = [
+      ...PLANT_IDS.map((kind) => plantIcon(kind, 40)),
+      ...INSECT_IDS.map((kind) => insectIcon(kind, 40)),
+      ...BONUS_IDS.map((bonus) => bonusIcon(bonus, 40)),
+      dewIcon(40),
+      appleIcon(40),
+    ]
+    expect(icons).toHaveLength(PLANT_IDS.length + INSECT_IDS.length + BONUS_IDS.length + 2)
+    for (const icon of icons) {
+      expect(icon.width).toBe(80)
+      expect(icon.height).toBe(80)
+      expect(icon.style.width).toBe('40px')
+    }
+    for (const rec of recs) {
+      expect(rec.problems).toEqual([])
+      expect(rec.depth).toBe(0)
+      expect(rec.calls).toBeGreaterThan(5)
+      for (const colour of rec.colours) expect(ALLOWED.has(colour), colour).toBe(true)
+    }
+  })
+})

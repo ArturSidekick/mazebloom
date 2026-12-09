@@ -57,6 +57,9 @@ export function forEachNeighbour(cols: number, rows: number, index: number, fn: 
   }
 }
 
+/** Breadth-first queue reused across calls: previews and bots recompute the field constantly. */
+let flowQueue = new Int32Array(0)
+
 /**
  * Breadth-first distances from `target` over walkable cells.
  * @param walkable 1 where an insect may walk, 0 where it may not (rocks, plants, ...).
@@ -71,7 +74,8 @@ export function computeFlow(
 ): Uint16Array {
   out.fill(UNREACHABLE)
   if (!walkable[target]) return out
-  const queue = new Int32Array(cols * rows)
+  if (flowQueue.length < cols * rows) flowQueue = new Int32Array(cols * rows)
+  const queue = flowQueue
   let head = 0
   let tail = 0
   out[target] = 0

@@ -5,8 +5,8 @@
  * THE RULES (this comment is the specification; the tests pin it down)
  *
  * step(world, commands) does exactly this, in this order:
- *  1. If the phase is 'won' or 'lost': every command is rejected with reason 'over' and nothing else
- *     happens (the tick does not advance).
+ *  1. If the phase is 'won' or 'lost': every command of a known type is rejected with reason 'over' and
+ *     nothing else happens (the tick does not advance).
  *  2. Commands are applied in array order. Each is validated by the matching check* function; a refused
  *     command changes nothing and emits a 'rejected' event carrying the reason.
  *  3. If the phase is 'wave', one tick of battle is simulated:
@@ -47,7 +47,8 @@
  * Placement (checkPlace), reasons tested in this order: over, tray, bounds, terrain (not buildable, an
  * entrance, or the apple), occupied, insect (some insect has from === cell or to === cell), blocks (in
  * the flow field with the cell blocked, some entrance or some insect's `to` cell cannot reach the apple),
- * reroutes (for some live insect, newFlow[to] - flow[to] > MID_WAVE_DETOUR_CAP), dew.
+ * reroutes (for some live insect, newFlow[to] - flow[to] > MID_WAVE_DETOUR_CAP, or the same for the
+ * entrance cell of some spawn still pending), dew.
  * A placed plant blocks at once. Placed in calm it is ready at once and its cost is recorded in
  * spentNow; placed during a wave it roots for ROOTING_SECONDS and its cost goes to spentBefore.
  *
@@ -59,7 +60,8 @@
  *
  * Calling: in calm it starts wave `world.wave`: every plant's spentNow is folded into spentBefore, all
  * the wave's spawns are scheduled (group delay + i * spacing after the current tick, the first insect
- * of an undelayed group on the very next battle tick) and the phase becomes 'wave'. During a wave it is
+ * of an undelayed group on the very next battle tick, a group with spacing 0 all on one tick) and the
+ * phase becomes 'wave'. During a wave it is
  * a rush, allowed only when level.allowRush, spawningDone and another wave remains: the next wave is
  * scheduled on top of the current one and RUSH_BONUS dew is paid at once. Emits 'waveStarted'.
  *
@@ -69,96 +71,91 @@
  *
  * Determinism: only + - * / Math.sqrt, Math.floor, Math.min/max and the Rng. No Math.random, no
  * Math.sin/cos/pow, no Date, no iteration over object key order that could vary.
+ *
+ * DECISIONS (where the rules above were silent, the simplest reading was chosen and pinned by tests)
+ *  - Scheduling: a spawn's tick is callTick + delayTicks + i * spacingTicks and it appears in the battle
+ *    tick of the step whose world.tick equals it. delayTicks is 0 for an undelayed group, otherwise
+ *    secondsToTicks(delay); spacingTicks is 0 for spacing 0, otherwise secondsToTicks(spacing), so a
+ *    spacing is rounded to ticks once and not per insect. step(world, [call]) already leaves the first
+ *    insect of an undelayed group on the field (it also takes its first move). Insects spawned on the
+ *    same tick get ids in pending order and start on the same spot.
+ *  - Coordinates that are not whole numbers name no cell: reason 'bounds'. -0 is the whole number 0: it
+ *    names cell 0 and is written as 0 into plants, zones and events ('rejected' included).
+ *  - Reasons are tested in a fixed order for every check, not only for checkPlace. checkGrow: over,
+ *    bounds, empty, notWall, notAttacker, dew. checkSell: over, bounds, empty, wave. checkBonus: over,
+ *    tray, bounds, calm, charges, cooldown, target. checkCall: over, fighting.
+ *  - 'insect': an insect holds both its `from` and its `to` cell for the whole step, also once its
+ *    centre has crossed into `to`.
+ *  - 'reroutes' covers the insects on the field and the ones still due: while a burrow has a spawn
+ *    pending, the way from it may not grow. Once a wave has finished spawning, a plant behind the last
+ *    walker may lengthen the way from the burrow again (nobody is left to be delayed by it).
+ *  - Ids: World carries no counters, so ids are derived from counts that only grow. A plant's id is
+ *    stats.plantsPlaced at planting, an insect's is kills + leaks + insects alive at its spawn, a zone's
+ *    is stats.bonusesUsed at the drop. Anything that edits world.stats by hand breaks this.
+ *  - Insects at hp <= 0 stay listed until step f but are dead: they are not counted, targeted or hurt
+ *    again, and the source of their death is the first blow that brought them to 0 (within step d the
+ *    cloud is applied before the fire).
+ *  - Line attacks: an insect is in an arm when the cell holding its centre (insect.cell) is. "Nearest the
+ *    plant" is the squared distance between centres, ties to the lower insect id. `reach` is the largest
+ *    number of cells along the arm between the plant and the cell of an insect it hit.
+ *  - Ring attacks: "nearest the apple" is the walking distance left, flow[to] + 1 - progress, ties to the
+ *    lower insect id. The 'attack' event of a ring has arm -1 and reach 0.
+ *  - Slows are computed from where insects stand before they move in that tick.
+ *  - Rooting and cooldown run down before the attack check, so a plant placed mid-wave on tick T first
+ *    attacks in the battle of tick T + ROOTING - 1 and first slows on tick T + ROOTING.
+ *  - A grow follows the same money rule as a placement: its cost goes to spentNow in calm and to
+ *    spentBefore during a wave. It resets the plant's cooldown and bornTick and never bumps gridVersion.
+ *  - Checks that fail before a number is known report 0: GrowCheck.cost for every reason but 'dew',
+ *    SellCheck.refund for every reason but 'wave'.
+ *  - stats.dewEarned counts bounties, wave bonuses and rush bonuses; stats.dewSpent counts placements and
+ *    grows minus refunds, so dew === startDew + dewEarned - dewSpent at all times.
+ *  - A bite that empties the apple ends the battle tick there (insects later in the list do not move,
+ *    steps d to g are skipped) but the tick counter still advances by one.
+ *  - A wave emptied by a leak is cleared and paid like one emptied by a kill. Waves cleared on the same
+ *    tick are handled in index order and the jar may pour between them. 'waveCleared'.jar is the amount
+ *    actually added (less than JAR_PER_WAVE when the jar hit its cap).
+ *  - The jar is checked in step g of every battle tick, not only on a clear, so a full jar pours on the
+ *    tick a bonus is used and frees a slot. A bonus offered with 0 charges has no room, ever.
+ *  - The bonus cooldown and each zone's ttl run down once per battle tick, at the end of step d. A zone
+ *    dropped on tick T therefore already hurts on tick T and lasts exactly its duration.
+ *  - BonusCheck / Zone / 'bonusUsed' x, y are always the centre of the drop cell, the command's (x, y),
+ *    also for a burn that snapped to another cell: cells[0] says where the fire starts. The shape
+ *    (radius, cells) is filled in for the reasons 'calm', 'charges' and 'cooldown' too, so the UI can
+ *    preview a drop it cannot make yet.
+ *  - 'target' cannot occur on a sound level (the apple cell is always walkable); it is kept for safety.
+ *  - Ablaze damage uses the largest ablazeDps among the burn bonuses the level offers, and counts as
+ *    fire: inFire is true on a tick with burning-cell or ablaze damage.
+ *  - Back in calm, spawningDone is false again. rootingTotal is left as it was.
+ *  - A 'rejected' event carries the command's own x and y; for a call x = y = -1.
+ *  - plantCoverage order: line = arms N, E, S, W, each from the plant outwards; ring and slow = row by
+ *    row from the top left.
+ *  - hashWorld covers all gameplay state including ids, gridVersion, the grid (walkable, plantAt, flow)
+ *    and the four stats counters ids are derived from (plantsPlaced, kills, leaks, bonusesUsed). Left
+ *    out: the level itself (terrain, apple, entrances, seed), so hashes compare worlds of one level;
+ *    routes, which follow from flow; events; the rest of stats; and the insect fields nothing in the sim
+ *    reads back (maxHp, inSpray, inFire).
+ *  - A command whose type the sim does not know is ignored without an event, in every phase: it is not
+ *    rejected with 'over' either.
+ *  - plantCoverage of an id that is no plant is empty, like a cell outside the field.
+ *  - A command is read once: the plant, cell and bonus that were checked are the ones acted on.
+ *  - Input outside the types is not supported: a commands list that is not an array of objects, or a
+ *    coordinate that is not a number (a BigInt, say), may throw, and a throw from inside step() leaves
+ *    the commands before it applied and the tick not advanced. Numbers of any value (NaN, infinities,
+ *    fractions) and unknown ids are always refused cleanly.
+ *  - Plant, insect and bonus numbers are read from src/data whenever they are needed, never cached, so
+ *    a balance harness may change them between (not during) games.
+ *  - nextWavePreview returns the level's own array of groups; callers must not change it.
  */
-import type { Heading } from './grid.ts'
-import type {
-  BonusCheck,
-  BonusId,
-  CallCheck,
-  Command,
-  GrowCheck,
-  LevelDef,
-  PlaceCheck,
-  Plant,
-  PlantId,
-  SellCheck,
-  SpawnGroup,
-  World,
-} from './types.ts'
-
-function todo(): never {
-  throw new Error('sim not implemented yet')
-}
-
-/**
- * Heading for an entrance that does not name one: east on the left edge, west on the right edge, south
- * on the top edge, north on the bottom edge (tested in that order), east for an interior cell.
- */
-export function defaultEntranceHeading(_cols: number, _rows: number, _x: number, _y: number): Heading {
-  return todo()
-}
-
-/** Problems with a level definition, as human-readable strings. Empty when the level is sound. */
-export function validateLevel(_level: LevelDef): string[] {
-  return todo()
-}
-
-/** A fresh world in the 'calm' phase before wave 0. Throws if validateLevel finds problems. */
-export function createWorld(_level: LevelDef, _seed = 1): World {
-  return todo()
-}
-
-/** Applies `commands`, then advances the world by one tick. See THE RULES above. */
-export function step(_world: World, _commands?: readonly Command[]): void {
-  todo()
-}
-
-/** Would `{ type: 'place', plant, x, y }` succeed right now, and what would the routes become? Pure. */
-export function checkPlace(_world: World, _plant: PlantId, _x: number, _y: number): PlaceCheck {
-  return todo()
-}
-
-/** Would `{ type: 'grow', x, y, into }` succeed right now, and what would it cost? Pure. */
-export function checkGrow(_world: World, _x: number, _y: number, _into: PlantId): GrowCheck {
-  return todo()
-}
-
-/** Would `{ type: 'sell', x, y }` succeed right now, and what would it return? Pure. */
-export function checkSell(_world: World, _x: number, _y: number): SellCheck {
-  return todo()
-}
-
-/** Would `{ type: 'bonus', bonus, x, y }` succeed right now, and what would it affect? Pure. */
-export function checkBonus(_world: World, _bonus: BonusId, _x: number, _y: number): BonusCheck {
-  return todo()
-}
-
-/** Would `{ type: 'call' }` succeed right now, and would it be a rush? Pure. */
-export function checkCall(_world: World): CallCheck {
-  return todo()
-}
-
-/**
- * The cells a `plant` standing on (x, y) could strike or slow, given the grid as it is now:
- * line: every cell of its four arms; ring: its in-bounds neighbours (8 at most); slow: every other cell
- * whose centre is within the radius; wall: none. Cells are returned whether or not they are walkable.
- * Works for an existing plant's cell and for an empty cell (a preview). Pure.
- */
-export function plantCoverage(_world: World, _plant: PlantId, _x: number, _y: number): number[] {
-  return todo()
-}
-
-/** The plant on cell (x, y), or null. */
-export function plantAtCell(_world: World, _x: number, _y: number): Plant | null {
-  return todo()
-}
-
-/** The plant with this id, or null. */
-export function plantById(_world: World, _id: number): Plant | null {
-  return todo()
-}
-
-/** The spawn groups of the wave the next call would start, or null when no wave is left to call. */
-export function nextWavePreview(_world: World): SpawnGroup[] | null {
-  return todo()
-}
+export { checkBonus } from './bonuses.ts'
+export { checkGrow, checkPlace, checkSell, plantCoverage } from './placement.ts'
+export { step } from './step.ts'
+export { checkCall, nextWavePreview } from './waves.ts'
+export {
+  cloneWorld,
+  createWorld,
+  defaultEntranceHeading,
+  hashWorld,
+  plantAtCell,
+  plantById,
+  validateLevel,
+} from './world.ts'

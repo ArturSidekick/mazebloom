@@ -21,6 +21,10 @@ node scripts/shot.ts --url http://127.0.0.1:5173/ --out <file.png> [--mobile] [-
 Use `E2E_PORT=<port>` when several runs share the machine. Stop servers you started by pid
 (`kill "$(cat file.pid)"`); `pkill` is blocked here.
 
+Review pages for development live in `dev/` (`/dev/gallery.html` art, `/dev/sounds.html` sound board).
+The dev server serves them as they are. A build includes them only with `DEV_PAGES=1`, which the e2e
+run sets; a release build (`npm run build`) never ships them.
+
 ## Stack (decided)
 
 - TypeScript 7 (strict, `erasableSyntaxOnly`, `verbatimModuleSyntax`, imports end in `.ts`), Vite 8,
@@ -42,7 +46,7 @@ src/render/  canvas renderer. camera.ts (grid <-> screen), palette.ts (every col
 src/audio/   synthesized sound.
 src/ui/      DOM + CSS HUD and screens.
 src/game/    the shell: loop, input, controller, tutorial, saves. Wires everything together.
-e2e/         Playwright tests.   scripts/  dev tools.
+e2e/         Playwright tests.   scripts/  dev tools.   dev/  review pages (not shipped).
 ```
 
 Hard rules:
@@ -71,7 +75,7 @@ Hard rules:
   apple. Insects follow a flow field (4-connected), keeping their heading when they can, else N, E, S, W,
   so the previewed trail is exactly the route they take.
 - **Roots hold (anti-juggling):** nothing can be sold while insects are on the field, and a mid-wave plant
-  may not lengthen the way of an insect already walking. The maze is shaped in calm and reinforced during
+  may not lengthen the way of an insect already walking or still due from its burrow. The maze is shaped in calm and reinforced during
   the fight. Selling a plant in the calm it was placed returns 100% (free undo), otherwise 75%.
 - **Calm is untimed.** The player calls each wave. Rushing (calling early) pays a small bonus.
 - **Bonuses are scarce and never bought:** fixed starting charges, plus a jar that refills per cleared

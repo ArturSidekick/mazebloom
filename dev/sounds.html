@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mazebloom sounds</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        background: #efe3c2;
+        color: #2a2118;
+        margin: 2rem;
+      }
+      #sounds {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+        gap: 0.5rem;
+        margin: 1rem 0 2rem;
+      }
+      button {
+        font: inherit;
+        padding: 0.6rem;
+        border: 2px solid #2a2118;
+        border-radius: 0.5rem;
+        background: #fbf6e8;
+        cursor: pointer;
+      }
+      button.battle {
+        background: #e4efd6;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Mazebloom sounds</h1>
+    <p>Every sound is synthesized at run time. Green buttons are battle sounds.</p>
+    <p>
+      <button type="button" id="battle">Play a fake battle</button>
+      <label><input type="checkbox" id="mute" /> Mute</label>
+    </p>
+    <div id="sounds"></div>
+    <script type="module" src="/src/audio/sounds-page.ts"></script>
+  </body>
+</html>

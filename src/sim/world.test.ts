@@ -1,0 +1,331 @@
+import { describe, expect, it } from 'vitest'
+import { LEVELS, wave } from '../data/levels.ts'
+import { UNREACHABLE } from './grid.ts'
+import {
+  cloneWorld,
+  createWorld,
+  defaultEntranceHeading,
+  hashWorld,
+  plantAtCell,
+  plantById,
+  step,
+  validateLevel,
+} from './index.ts'
+import { drawLevel, run } from './testkit.ts'
+import { TERRAIN_BUILD, TERRAIN_OPEN, TERRAIN_WALK, type LevelDef } from './types.ts'
+
+const [firstFurrow, twinBurrows, rockery] = LEVELS as [LevelDef, LevelDef, LevelDef]
+
+describe('defaultEntranceHeading', () => {
+  it('points into the field from each edge', () => {
+    expect(defaultEntranceHeading(9, 7, 0, 3)).toBe(1)
+    expect(defaultEntranceHeading(9, 7, 8, 3)).toBe(3)
+    expect(defaultEntranceHeading(9, 7, 4, 0)).toBe(2)
+    expect(defaultEntranceHeading(9, 7, 4, 6)).toBe(0)
+  })
+
+  it('tests left, right, top, bottom in that order, and falls back to east inside', () => {
+    expect(defaultEntranceHeading(9, 7, 0, 0)).toBe(1)
+    expect(defaultEntranceHeading(9, 7, 0, 6)).toBe(1)
+    expect(defaultEntranceHeading(9, 7, 8, 0)).toBe(3)
+    expect(defaultEntranceHeading(9, 7, 8, 6)).toBe(3)
+    expect(defaultEntranceHeading(9, 7, 4, 3)).toBe(1)
+  })
+})
+
+describe('validateLevel', () => {
+  const sound = () => drawLevel(['E...A', '.....'])
+
+  it.each(LEVELS)('accepts $name', (level) => {
+    expect(validateLevel(level)).toEqual([])
+  })
+
+  it('accepts a hand-drawn level', () => {
+    expect(validateLevel(sound())).toEqual([])
+  })
+
+  const broken: [string, (l: LevelDef) => void, RegExp][] = [
+    ['a size that is not a whole number', (l) => (l.cols = 4.5), /size/],
+    ['a missing terrain row', (l) => l.terrain.pop(), /rows/],
+    ['a short terrain row', (l) => (l.terrain[1] = '....'), /row 1/],
+    ['an unknown terrain character', (l) => (l.terrain[1] = '..?..'), /unknown cell/],
+    ['an apple outside the field', (l) => (l.apple = { x: 5, y: 0 }), /apple.*outside/],
+    ['an apple on rock', (l) => (l.terrain[0] = '....#'), /apple.*soil/],
+    ['no entrance', (l) => (l.entrances = []), /no entrance/],
+    ['an entrance outside the field', (l) => (l.entrances = [{ x: -1, y: 0 }]), /entrance 1.*outside/],
+    ['an entrance on water', (l) => (l.terrain[0] = '~....'), /entrance 1.*soil/],
+    ['an entrance on the apple', (l) => (l.entrances = [{ x: 4, y: 0 }]), /on the apple/],
+    ['two entrances on one cell', (l) => l.entrances.push({ x: 0, y: 0 }), /shares/],
+    ['a heading that is not 0 to 3', (l) => (l.entrances[0]!.heading = 4 as never), /heading/],
+    [
+      'an entrance walled off from the apple',
+      (l) => {
+        l.terrain[0] = '..#..'
+        l.terrain[1] = '..#..'
+      },
+      /cannot reach/,
+    ],
+    ['negative starting dew', (l) => (l.startDew = -1), /startDew/],
+    ['an apple with no bites', (l) => (l.appleBites = 0), /appleBites/],
+    ['an unknown plant', (l) => l.plants.push('rose' as never), /unknown plant/],
+    ['a plant offered twice', (l) => l.plants.push('bramblet'), /twice/],
+    ['an unknown bonus', (l) => l.bonuses.push({ id: 'frost' as never, charges: 1 }), /unknown bonus/],
+    ['a bonus offered twice', (l) => l.bonuses.push({ id: 'spray', charges: 1 }), /twice/],
+    ['fractional charges', (l) => (l.bonuses[0]!.charges = 1.5), /charges/],
+    ['no waves', (l) => (l.waves = []), /no waves/],
+    ['an empty wave', (l) => (l.waves = [{ groups: [] }]), /no spawn groups/],
+    ['an unknown insect', (l) => (l.waves[0]!.groups[0]!.insect = 'wasp' as never), /unknown insect/],
+    ['a group of none', (l) => (l.waves[0]!.groups[0]!.count = 0), /count/],
+    ['negative spacing', (l) => (l.waves[0]!.groups[0]!.spacing = -1), /spacing/],
+    ['a delay that is not a number', (l) => (l.waves[0]!.groups[0]!.delay = NaN), /delay/],
+    ['a group from an entrance that does not exist', (l) => (l.waves = [wave('1A/E2')]), /no entrance 2/],
+  ]
+
+  it.each(broken)('reports %s', (_name, breakIt, message) => {
+    const level = sound()
+    breakIt(level)
+    const problems = validateLevel(level)
+    expect(problems.length).toBeGreaterThan(0)
+    expect(problems.join('\n')).toMatch(message)
+  })
+})
+
+describe('createWorld', () => {
+  it('throws on a level that is not sound, naming the problem', () => {
+    const level = drawLevel(['E...A'], { waves: [] })
+    expect(() => createWorld(level)).toThrow(/no waves/)
+  })
+
+  it("starts in calm before wave 0 with the level's dew, bites and charges", () => {
+    const world = createWorld(firstFurrow, 7)
+    expect(world.level).toBe(firstFurrow)
+    expect([world.cols, world.rows]).toEqual([9, 9])
+    expect(world.seed).toBe(7)
+    expect(world.rng.state).toBe(7)
+    expect(world.tick).toBe(0)
+    expect(world.phase).toBe('calm')
+    expect(world.wave).toBe(0)
+    expect(world.spawningDone).toBe(false)
+    expect(world.dew).toBe(110)
+    expect(world.bites).toBe(20)
+    expect(world.charges).toEqual({ spray: 2 })
+    expect(world.jar).toBe(0)
+    expect(world.bonusCooldown).toBe(0)
+    expect(world.plants).toEqual([])
+    expect(world.insects).toEqual([])
+    expect(world.zones).toEqual([])
+    expect(world.pending).toEqual([])
+    expect(world.events).toEqual([])
+    expect(world.waveRemaining).toEqual([0, 0, 0, 0, 0, 0])
+    expect(world.stats).toEqual({
+      kills: 0,
+      leaks: 0,
+      dewEarned: 0,
+      dewSpent: 0,
+      plantsPlaced: 0,
+      plantsSold: 0,
+      bonusesUsed: 0,
+    })
+    expect(createWorld(firstFurrow).seed).toBe(1)
+    expect(createWorld(twinBurrows).charges).toEqual({ spray: 2, fire: 1 })
+  })
+
+  it('turns terrain text into flags: soil, rock, water, entrance, apple', () => {
+    const world = createWorld(twinBurrows)
+    const at = (x: number, y: number) => world.terrain[y * world.cols + x]
+    expect(at(1, 1)).toBe(TERRAIN_WALK | TERRAIN_BUILD | TERRAIN_OPEN)
+    expect(at(10, 0)).toBe(0)
+    expect(at(5, 3)).toBe(TERRAIN_OPEN)
+    expect(at(0, 1)).toBe(TERRAIN_WALK | TERRAIN_OPEN)
+    expect(at(0, 7)).toBe(TERRAIN_WALK | TERRAIN_OPEN)
+    expect(at(10, 4)).toBe(TERRAIN_WALK | TERRAIN_OPEN)
+  })
+
+  it('marks walkable cells and leaves every cell without a plant', () => {
+    const world = createWorld(twinBurrows)
+    for (let c = 0; c < world.cols * world.rows; c++) {
+      expect(world.walkable[c]).toBe(world.terrain[c]! & TERRAIN_WALK ? 1 : 0)
+      expect(world.plantAt[c]).toBe(-1)
+    }
+    expect(world.walkable[3 * 11 + 5]).toBe(0)
+    expect(world.walkable[10]).toBe(0)
+  })
+
+  it('finds the entrances, their headings and the apple', () => {
+    const first = createWorld(firstFurrow)
+    expect(first.entranceCells).toEqual([4 * 9])
+    expect(first.entranceHeadings).toEqual([1])
+    expect(first.appleCell).toBe(4 * 9 + 8)
+
+    const rock = createWorld(rockery)
+    expect(rock.entranceCells).toEqual([0, 12])
+    // Both are corner cells; the level names south, where the default would be east and west.
+    expect(rock.entranceHeadings).toEqual([2, 2])
+    expect(rock.appleCell).toBe(9 * 13 + 6)
+  })
+
+  it('computes the flow field and the routes: entrance first, apple last', () => {
+    const world = createWorld(firstFurrow)
+    expect(world.flow[world.appleCell]).toBe(0)
+    expect(world.flow[world.entranceCells[0]!]).toBe(8)
+    expect(world.flow[4]).toBe(UNREACHABLE)
+    expect(world.routes).toEqual([[36, 37, 38, 39, 40, 41, 42, 43, 44]])
+  })
+
+  it.each([
+    [firstFurrow, [8]],
+    [twinBurrows, [13, 13]],
+    [rockery, [15, 15]],
+  ])('$name: routes of %j steps', (level, steps) => {
+    const world = createWorld(level)
+    expect(world.routes.map((r) => r.length - 1)).toEqual(steps)
+    world.routes.forEach((route, i) => {
+      expect(route[0]).toBe(world.entranceCells[i])
+      expect(route.at(-1)).toBe(world.appleCell)
+    })
+  })
+})
+
+describe('plant lookups', () => {
+  it('finds plants by cell and by id, and null otherwise', () => {
+    const world = createWorld(firstFurrow)
+    run(world, 1, [
+      { type: 'place', plant: 'bramblet', x: 2, y: 2 },
+      { type: 'place', plant: 'bramblet', x: 3, y: 3 },
+      { type: 'place', plant: 'bramblet', x: 5, y: 5 },
+    ])
+    run(world, 1, [{ type: 'sell', x: 3, y: 3 }])
+    expect(world.plants.map((p) => p.id)).toEqual([0, 2])
+    expect(plantAtCell(world, 2, 2)).toBe(world.plants[0])
+    expect(plantAtCell(world, 5, 5)).toBe(world.plants[1])
+    expect(plantAtCell(world, 3, 3)).toBeNull()
+    expect(plantAtCell(world, -1, 0)).toBeNull()
+    expect(plantAtCell(world, 0, 99)).toBeNull()
+    expect(plantById(world, 0)).toBe(world.plants[0])
+    expect(plantById(world, 2)).toBe(world.plants[1])
+    expect(plantById(world, 1)).toBeNull()
+    expect(plantById(world, 3)).toBeNull()
+  })
+
+  it('never reuses a plant id', () => {
+    const world = createWorld(firstFurrow)
+    run(world, 1, [{ type: 'place', plant: 'bramblet', x: 2, y: 2 }])
+    run(world, 1, [{ type: 'sell', x: 2, y: 2 }])
+    run(world, 1, [{ type: 'place', plant: 'bramblet', x: 2, y: 2 }])
+    expect(world.plants.map((p) => p.id)).toEqual([1])
+    expect(world.plantAt[2 * 9 + 2]).toBe(1)
+  })
+})
+
+describe('cloneWorld and hashWorld', () => {
+  const busy = () => {
+    const world = createWorld(twinBurrows, 3)
+    run(world, 1, [
+      { type: 'place', plant: 'lancegrass', x: 3, y: 2 },
+      { type: 'place', plant: 'bramblet', x: 3, y: 6 },
+      { type: 'call' },
+    ])
+    run(world, 200, [{ type: 'bonus', bonus: 'fire', x: 2, y: 1 }])
+    return world
+  }
+
+  it('copies everything, sharing only the level', () => {
+    const world = busy()
+    step(world)
+    const copy = cloneWorld(world)
+    expect(copy).toEqual(world)
+    expect(copy.level).toBe(world.level)
+    for (const key of [
+      'rng',
+      'terrain',
+      'walkable',
+      'plantAt',
+      'flow',
+      'entranceCells',
+      'entranceHeadings',
+      'routes',
+      'plants',
+      'insects',
+      'zones',
+      'pending',
+      'waveRemaining',
+      'charges',
+      'events',
+      'stats',
+    ] as const) {
+      expect(copy[key], key).not.toBe(world[key])
+    }
+    expect(copy.routes[0]).not.toBe(world.routes[0])
+    expect(copy.plants[0]).not.toBe(world.plants[0])
+    expect(copy.insects[0]).not.toBe(world.insects[0])
+    expect(copy.zones[0]!.cells).not.toBe(world.zones[0]!.cells)
+    expect(hashWorld(copy)).toBe(hashWorld(world))
+  })
+
+  it('leaves the original alone when the copy moves on', () => {
+    const world = busy()
+    const before = hashWorld(world)
+    const copy = cloneWorld(world)
+    run(copy, 50, [{ type: 'place', plant: 'bramblet', x: 8, y: 8 }])
+    expect(hashWorld(world)).toBe(before)
+    expect(hashWorld(copy)).not.toBe(before)
+  })
+
+  it('hashes to an unsigned 32-bit number that follows the gameplay state', () => {
+    const world = busy()
+    const hash = hashWorld(world)
+    expect(Number.isInteger(hash)).toBe(true)
+    expect(hash).toBeGreaterThanOrEqual(0)
+    expect(hash).toBeLessThan(2 ** 32)
+
+    const changes: ((w: typeof world) => void)[] = [
+      (w) => (w.tick += 1),
+      (w) => (w.phase = 'lost'),
+      (w) => (w.dew += 1),
+      (w) => (w.bites -= 1),
+      (w) => (w.wave += 1),
+      (w) => (w.jar += 1),
+      (w) => (w.bonusCooldown += 1),
+      (w) => (w.rng.state += 1),
+      (w) => (w.charges.spray = 0),
+      (w) => (w.waveRemaining[0]! += 1),
+      (w) => (w.plants[0]!.cooldown += 1),
+      (w) => (w.plants[0]!.kind = 'coilvine'),
+      (w) => (w.plants[1]!.spentBefore += 1),
+      (w) => w.plants.pop(),
+      (w) => (w.insects[0]!.hp -= 1e-9),
+      (w) => (w.insects[0]!.x += 1e-9),
+      (w) => (w.insects[0]!.progress += 1e-9),
+      (w) => (w.insects[0]!.ablaze += 1),
+      (w) => w.insects.pop(),
+      (w) => (w.zones[0]!.ttl -= 1),
+      (w) => w.zones[0]!.cells.pop(),
+      (w) => (w.pending[0]!.tick += 1),
+      (w) => w.pending.pop(),
+    ]
+    for (const change of changes) {
+      const copy = cloneWorld(world)
+      change(copy)
+      expect(hashWorld(copy), String(change)).not.toBe(hash)
+    }
+  })
+
+  it('ignores events and bookkeeping stats', () => {
+    const world = busy()
+    const copy = cloneWorld(world)
+    copy.events.length = 0
+    copy.stats.dewEarned += 5
+    copy.stats.dewSpent += 5
+    copy.stats.plantsSold += 1
+    expect(hashWorld(copy)).toBe(hashWorld(world))
+  })
+
+  it('follows the stats counters that the next ids are derived from', () => {
+    const world = busy()
+    for (const key of ['plantsPlaced', 'kills', 'leaks', 'bonusesUsed'] as const) {
+      const copy = cloneWorld(world)
+      copy.stats[key] += 1
+      expect(hashWorld(copy), key).not.toBe(hashWorld(world))
+    }
+  })
+})

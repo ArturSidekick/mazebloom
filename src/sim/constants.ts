@@ -21,12 +21,16 @@ export const WAVE_CLEAR_PER_WAVE = 2
 /** Dew paid at once for calling the next wave while the current one is still being fought. */
 export const RUSH_BONUS = 15
 
-/** Seconds a plant placed or grown during a wave needs before it attacks or slows. It blocks at once. */
+/**
+ * Seconds a plant placed or grown during a wave needs before it attacks or slows. It blocks at once.
+ * (Rooting runs down before the attack check, so the first attack can land one tick early; see DECISIONS.)
+ */
 export const ROOTING_SECONDS = 2
 
 /**
  * The "roots hold" rule. While insects are on the field nothing can be sold, and a new plant may not
- * lengthen the way of any insect already walking by more than this many steps. 0 = no re-routing at all
+ * lengthen the way of any insect already walking, or still due from its burrow, by more than this many
+ * steps. 0 = no re-routing at all
  * mid-wave; the player shapes the maze in calm and reinforces it during the fight.
  */
 export const MID_WAVE_DETOUR_CAP = 0

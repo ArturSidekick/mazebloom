@@ -353,7 +353,7 @@ export type Command =
  * - occupied: there is already a plant
  * - insect:   an insect occupies the cell or is stepping into it
  * - blocks:   it would cut every way from some entrance (or some insect) to the apple
- * - reroutes: mid-wave only: it would lengthen the way of an insect that is already walking
+ * - reroutes: mid-wave only: it would lengthen the way of an insect already walking or still to spawn
  * - dew:      not enough dew
  */
 export type PlaceReason =

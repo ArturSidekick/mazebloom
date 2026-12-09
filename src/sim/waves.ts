@@ -1,0 +1,134 @@
+/** Calling waves, scheduling their spawns, and what happens when a wave is cleared. */
+import {
+  JAR_FULL,
+  JAR_PER_WAVE,
+  RUSH_BONUS,
+  WAVE_CLEAR_BASE,
+  WAVE_CLEAR_PER_WAVE,
+  secondsToTicks,
+} from './constants.ts'
+import type { BonusId, CallCheck, PendingSpawn, SpawnGroup, World } from './types.ts'
+import { emit, isOver, reject } from './world.ts'
+
+/** Would `{ type: 'call' }` succeed right now, and would it be a rush? Pure. */
+export function checkCall(world: World): CallCheck {
+  if (isOver(world)) return { ok: false, reason: 'over', rush: false, bonus: 0 }
+  if (world.phase === 'calm') return { ok: true, reason: null, rush: false, bonus: 0 }
+  const canRush = world.level.allowRush && world.spawningDone && world.wave + 1 < world.level.waves.length
+  if (!canRush) return { ok: false, reason: 'fighting', rush: false, bonus: 0 }
+  return { ok: true, reason: null, rush: true, bonus: RUSH_BONUS }
+}
+
+/**
+ * The spawn groups of the wave the next call would start, or null when no wave is left to call.
+ * The array is the level's own: read it, do not change it.
+ */
+export function nextWavePreview(world: World): SpawnGroup[] | null {
+  if (isOver(world)) return null
+  const index = world.phase === 'calm' ? world.wave : world.wave + 1
+  return world.level.waves[index]?.groups ?? null
+}
+
+export function applyCall(world: World): void {
+  const check = checkCall(world)
+  if (!check.ok) {
+    reject(world, 'call', check.reason!, -1, -1)
+    return
+  }
+  if (check.rush) {
+    world.wave += 1
+    world.dew += check.bonus
+    world.stats.dewEarned += check.bonus
+  } else {
+    // The calm is over: what was spent in it no longer comes back in full.
+    for (const plant of world.plants) {
+      plant.spentBefore += plant.spentNow
+      plant.spentNow = 0
+    }
+    world.phase = 'wave'
+  }
+  schedule(world, world.wave)
+  world.spawningDone = false
+  emit(world, { type: 'waveStarted', wave: world.wave, rush: check.rush, bonus: check.bonus })
+}
+
+function schedule(world: World, wave: number): void {
+  const fresh: PendingSpawn[] = []
+  for (const group of world.level.waves[wave]!.groups) {
+    // secondsToTicks never gives less than one tick, so both zeros are spelled out: an undelayed group
+    // starts on this very tick, and a group without spacing arrives all at once.
+    const delay = group.delay > 0 ? secondsToTicks(group.delay) : 0
+    const spacing = group.spacing > 0 ? secondsToTicks(group.spacing) : 0
+    for (let i = 0; i < group.count; i++) {
+      fresh.push({
+        tick: world.tick + delay + i * spacing,
+        insect: group.insect,
+        entrance: group.entrance,
+        wave,
+      })
+    }
+  }
+  world.waveRemaining[wave] = fresh.length
+  // Array.prototype.sort is stable: spawns due on the same tick keep group order, and anything
+  // already pending stays ahead of the new wave.
+  world.pending = world.pending.concat(fresh).sort((a, b) => a.tick - b.tick)
+}
+
+/**
+ * Step g. `cleared` holds the waves whose waveRemaining reached 0 during this tick.
+ */
+export function resolveWaves(world: World, cleared: number[]): void {
+  if (cleared.length > 1) cleared.sort((a, b) => a - b)
+  for (let i = 0; i < cleared.length; i++) {
+    const wave = cleared[i]!
+    const bonus = WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE * (wave + 1)
+    const jar = Math.min(JAR_PER_WAVE, JAR_FULL - world.jar)
+    world.dew += bonus
+    world.stats.dewEarned += bonus
+    world.jar += jar
+    emit(world, { type: 'waveCleared', wave, bonus, jar })
+    pourJar(world)
+  }
+  // Also every tick: a slot may have opened because a bonus was just used.
+  pourJar(world)
+
+  if (world.insects.length > 0 || world.pending.length > 0) return
+  if (world.wave >= world.level.waves.length - 1) {
+    world.phase = 'won'
+    world.wave = world.level.waves.length
+    emit(world, { type: 'won', bitesLeft: world.bites })
+    return
+  }
+  world.phase = 'calm'
+  world.wave += 1
+  world.spawningDone = false
+  world.zones.length = 0
+  world.bonusCooldown = 0
+  for (const plant of world.plants) {
+    plant.cooldown = 0
+    plant.rooting = 0
+  }
+}
+
+/** A full jar becomes one charge of the offered bonus that is furthest below its cap. */
+function pourJar(world: World): void {
+  while (world.jar >= JAR_FULL) {
+    let best: BonusId | null = null
+    let bestCharges = 0
+    let bestCap = 1
+    for (const offered of world.level.bonuses) {
+      const charges = world.charges[offered.id] ?? 0
+      if (charges >= offered.charges) continue
+      // charges / cap < bestCharges / bestCap, cross-multiplied to stay in whole numbers.
+      if (best === null || charges * bestCap < bestCharges * offered.charges) {
+        best = offered.id
+        bestCharges = charges
+        bestCap = offered.charges
+      }
+    }
+    if (best === null) return
+    world.charges[best] = bestCharges + 1
+    world.jar = 0
+    emit(world, { type: 'chargeGained', bonus: best })
+  }
+}

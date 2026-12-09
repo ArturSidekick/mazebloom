@@ -1,0 +1,116 @@
+import { expect, test } from '@playwright/test'
+import type { SoundStats } from '../src/audio/sounds-page.ts'
+
+/** Below this RMS a sound counts as silent. */
+const MIN_RMS = 0.002
+/** "Decayed to near silence": every sample after the stated duration is under -60 dBFS. */
+const SILENCE = 0.001
+const BATTLE_MAX_S = 0.4
+
+test('every sound renders offline: audible, finite, unclipped, decayed by its duration', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'offline rendering is checked on desktop only')
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto('/dev/sounds.html')
+  await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
+
+  const ids = await page.evaluate(() => window.mazebloomAudio?.ids ?? [])
+  expect(ids.length).toBe(21)
+  await expect(page.locator('button[data-sound]')).toHaveCount(ids.length)
+
+  const results: SoundStats[] = []
+  for (const id of ids) {
+    results.push(await page.evaluate((sid) => window.mazebloomAudio!.analyze(sid), id))
+  }
+  // a kill streak at its top pitch must stay clean too
+  results.push(
+    await page.evaluate(() => window.mazebloomAudio!.analyze('pop', window.mazebloomAudio!.streakMaxPitch)),
+  )
+
+  const table = results
+    .map(
+      (r) =>
+        `${r.id.padEnd(10)} x${r.pitch.toFixed(2)}  peak ${r.peak.toFixed(3)}  rms ${r.rms.toFixed(4)}  ` +
+        `audible ${(r.audibleUntil * 1000).toFixed(0).padStart(4)} ms / stated ${(r.duration * 1000).toFixed(0)} ms`,
+    )
+    .join('\n')
+  console.log(table)
+  await testInfo.attach('sound-stats', { body: table, contentType: 'text/plain' })
+
+  for (const r of results) {
+    const label = `${r.id} x${r.pitch.toFixed(2)}`
+    expect(r.allFinite, `${label}: finite`).toBe(true)
+    expect(r.rms, `${label}: not silent`).toBeGreaterThan(MIN_RMS)
+    expect(r.peak, `${label}: peak`).toBeLessThanOrEqual(1)
+    expect(r.tailPeak, `${label}: silent after duration`).toBeLessThan(SILENCE)
+    expect(r.audibleUntil, `${label}: audible length`).toBeLessThanOrEqual(r.duration)
+    // the stated duration is honest, not a generous guess
+    expect(r.audibleUntil, `${label}: audible length`).toBeGreaterThan(r.duration * 0.6)
+    if (r.battle) expect(r.duration, `${label}: battle sound length`).toBeLessThanOrEqual(BATTLE_MAX_S)
+  }
+
+  const loudest = results.reduce((a, b) => (b.peak > a.peak ? b : a))
+  const one = await page.evaluate((id) => window.mazebloomAudio!.analyzeStack(id, 1), loudest.id)
+  const stack = await page.evaluate((id) => window.mazebloomAudio!.analyzeStack(id), loudest.id)
+  console.log(
+    `master chain, ${loudest.id} (raw peak ${loudest.peak.toFixed(3)}): 1 voice peak ${one.peak.toFixed(3)}, ` +
+      `12 in-phase voices peak ${stack.peak.toFixed(3)}`,
+  )
+  expect(one.allFinite && stack.allFinite).toBe(true)
+  expect(stack.peak).toBeLessThanOrEqual(1)
+  expect(errors).toEqual([])
+})
+
+test('the live engine plays after a click and steals the oldest voice past the cap', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'checked on desktop only')
+  await page.addInitScript(() => {
+    const counts = { start: 0, stop: 0 }
+    ;(window as unknown as { sourceCounts: typeof counts }).sourceCounts = counts
+    // AudioBufferSourceNode declares its own start(), so patch every prototype that owns one
+    const protos = [AudioScheduledSourceNode.prototype, AudioBufferSourceNode.prototype]
+    for (const proto of protos) {
+      for (const name of ['start', 'stop'] as const) {
+        if (!Object.prototype.hasOwnProperty.call(proto, name)) continue
+        const original = proto[name] as (this: unknown, ...args: unknown[]) => void
+        Object.defineProperty(proto, name, {
+          configurable: true,
+          writable: true,
+          value(this: unknown, ...args: unknown[]) {
+            counts[name]++
+            return original.apply(this, args)
+          },
+        })
+      }
+    }
+  })
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto('/dev/sounds.html')
+  await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
+  const counts = () =>
+    page.evaluate(() => ({
+      ...(window as unknown as { sourceCounts: { start: number; stop: number } }).sourceCounts,
+    }))
+
+  // tap = one oscillator + one noise burst
+  await page.locator('button[data-sound="tap"]').click()
+  expect(await counts()).toEqual({ start: 2, stop: 2 })
+
+  // lose lasts 1.5 s and has 4 sources; 13 of them in a row overflow the 12-voice cap, so the oldest
+  // voice gets cut: its sources receive a second, earlier stop()
+  const lose = page.locator('button[data-sound="lose"]')
+  for (let i = 0; i < 13; i++) await lose.click({ delay: 0 })
+  const after = await counts()
+  expect(after.start).toBe(2 + 13 * 4)
+  expect(after.stop).toBeGreaterThanOrEqual(after.start + 4)
+
+  // muted: nothing new starts
+  await page.locator('#mute').check()
+  await page.locator('button[data-sound="pop"]').click()
+  expect((await counts()).start).toBe(after.start)
+  expect(errors).toEqual([])
+})
