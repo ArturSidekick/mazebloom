@@ -8,11 +8,13 @@
  * (pose.ts), small species are drawn over broad ones, and a health bar shows only while its bug is
  * being fought. Two things are batched because a fight has a hundred of them: settled walls come from
  * a strip of ready-made frames (sprites.ts), and all health bars are a handful of strokes in total.
+ *
+ * Sizes and blows come from the world drawn (world.defs). What follows from them (the drawing order,
+ * each species' lane width, the weakest blow) is worked out once per set of definitions, not per frame.
  */
-import { INSECTS, INSECT_IDS } from '../data/insects.ts'
 import { nextHeading } from '../sim/grid.ts'
 import type { Heading } from '../sim/grid.ts'
-import type { InsectId, SimEvent, World } from '../sim/types.ts'
+import type { GameDefs, InsectId, SimEvent, World } from '../sim/types.ts'
 import { INSECT_HALF_SPAN, drawApple, drawBurrow, drawInsect, drawPlant } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import { gridToScreen, headingToScreenAngle } from './camera.ts'
@@ -103,16 +105,29 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
   /** Health bars of this frame, those in full view and those fading out. */
   const solid: number[] = []
   const fading: number[] = []
-  const bySize = [...INSECT_IDS].sort((a, b) => INSECTS[b].size - INSECTS[a].size)
+  // Worked out from `prepared` (see prepare): species broad to small, their lane widths, the weakest blow.
+  let prepared: GameDefs | null = null
+  let bySize: InsectId[] = []
   const spread = {} as Record<InsectId, number>
-  for (const kind of INSECT_IDS) spread[kind] = laneSpread(kind)
-  const oneHit = weakestHit()
+  let oneHit = Infinity
   let frame = 0
+
+  /** Readies what follows from `defs`; a pointer compare when they are the ones of the last frame. */
+  function prepare(defs: GameDefs): void {
+    if (defs === prepared) return
+    prepared = defs
+    const insects = defs.insects
+    bySize = (Object.keys(insects) as InsectId[]).sort((a, b) => insects[b].size - insects[a].size)
+    for (const kind of bySize) spread[kind] = laneSpread(kind, insects[kind].size)
+    oneHit = weakestHit(defs.plants)
+  }
 
   return {
     reset() {
       reach.clear()
       tracks.clear()
+      // A harness may retune the same definitions in place between two games.
+      prepared = null
     },
 
     onEvents(events) {
@@ -161,6 +176,8 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
 
     drawInsects(ctx, world, cam, time, dt) {
       frame++
+      prepare(world.defs)
+      const insectDefs = world.defs.insects
       const insects = world.insects
       const cols = world.cols
       const rows = world.rows
@@ -172,7 +189,7 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
       // species the world's own order (by id) holds, so nobody swaps places from one frame to the next.
       for (let k = 0; k < bySize.length; k++) {
         const kind = bySize[k]!
-        const size = INSECTS[kind].size
+        const size = insectDefs[kind].size
         const reach = spread[kind]
         for (let i = 0; i < insects.length; i++) {
           const insect = insects[i]!
@@ -224,7 +241,7 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
           ctx.translate(p.x, p.y)
           ctx.rotate(track.angle)
           ctx.scale(scale, scale)
-          drawInsect(ctx, kind, fillInsectPose(insectPose, insect, time, cam))
+          drawInsect(ctx, kind, size, fillInsectPose(insectPose, insect, time, cam))
           ctx.restore()
 
           const strength = barStrength(insect.maxHp, insect.hp, track.calm, oneHit)

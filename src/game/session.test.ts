@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { TICK_DT } from '../sim/constants.ts'
 import { plantAtCell, step } from '../sim/index.ts'
-import type { Command, LevelDef, SimEvent } from '../sim/types.ts'
+import type { Command, GameDefs, LevelDef, SimEvent } from '../sim/types.ts'
 import { resultInfo, waveNumber } from './screen.ts'
 import {
   createSession,
@@ -26,6 +26,8 @@ interface Rig {
   drawn: string[][]
   /** Event types the audio was handed, batch by batch. */
   heard: string[][]
+  /** The definitions the audio was told the events came from, batch by batch. */
+  heardBy: GameDefs[]
   played: string[]
   outcomes: Outcome[]
   resets: number
@@ -36,6 +38,7 @@ interface Rig {
 function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
   const drawn: string[][] = []
   const heard: string[][] = []
+  const heardBy: GameDefs[] = []
   const played: string[] = []
   const outcomes: Outcome[] = []
   const stop = { next: 0 }
@@ -55,8 +58,9 @@ function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
       },
     },
     audio: {
-      onEvents: (events: readonly SimEvent[]) => {
+      onEvents: (events: readonly SimEvent[], defs: GameDefs) => {
         heard.push(events.map((e) => e.type))
+        heardBy.push(defs)
       },
       play: (id) => {
         played.push(id)
@@ -71,6 +75,7 @@ function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
     session,
     drawn,
     heard,
+    heardBy,
     played,
     outcomes,
     stop,
@@ -108,7 +113,7 @@ describe('a session', () => {
   })
 
   it('applies queued commands on the next tick and hands the events on, then empties them', () => {
-    const { session, drawn, heard } = rig()
+    const { session, drawn, heard, heardBy } = rig()
     session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
     expect(session.world.plants).toHaveLength(0)
     session.frame(FRAME, false)
@@ -116,6 +121,9 @@ describe('a session', () => {
     expect(session.world.tick).toBe(1)
     expect(drawn).toEqual([['placed']])
     expect(heard).toEqual([['placed']])
+    // the audio hears them by the definitions of the world they came from, not the shipping ones
+    expect(heardBy).toEqual([session.world.defs])
+    expect(heardBy[0]).toBe(TEST_DEFS)
     expect(session.world.events).toHaveLength(0)
     // a quiet frame hands nothing on
     session.frame(FRAME, false)

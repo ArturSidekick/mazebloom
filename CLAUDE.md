@@ -16,7 +16,11 @@ npm run e2e          # Playwright: desktop + mobile, against the dev server (CI 
 npm run balance      # headless balance gates for every level (must pass before data changes land)
 npm run format       # prettier --write
 node scripts/shot.ts --url http://127.0.0.1:5173/ --out <file.png> [--mobile] [--eval "<js>"]   # screenshot
+scripts/e2e-linux.sh [playwright args]   # the browser suite in a Linux container, by CI's recipe
 ```
+
+CI runs on Linux, where the system fonts are wider than on a Mac: run `scripts/e2e-linux.sh` before
+pushing a HUD change (it needs only Docker). No HUD height may depend on where text wraps.
 
 Use `E2E_PORT=<port>` when several runs share the machine. Stop servers you started by pid
 (`kill "$(cat file.pid)"`); `pkill` is blocked here. Vite allows one dev server per project folder:
@@ -68,16 +72,23 @@ Hard rules:
 6. **Data changes must pass the balance gates** (`npm run balance`). On every level: the strongest build
    that never bends the trail loses or barely survives (the maze must matter), a sensible maze wins with
    bites to spare but not untouched, a late or slightly weaker player still wins, no-plant, wall-only and
-   lazy builds lose, and one plant kind alone does not match a mixed build. Adversary builds found by
-   search or by an exploit hunt are registered in `src/bot/builds.ts` and judged from then on.
+   lazy builds lose, and a maze of one attacker kind keeps fewer bites than the mixed build (judged
+   without bonuses). Adversary builds found by search or by an exploit hunt are registered in
+   `src/bot/builds.ts` and judged from then on.
 7. **Worlds play by injected definitions.** A `World` carries `defs` (plants, insects, bonuses, rules) and
-   the sim and the shell read numbers from `world.defs`, never from `src/data` or a constant.
-   `createWorld` defaults to the shipping `DEFS`.
+   the sim, the shell, the renderer and the audio read numbers from `world.defs`, never from `src/data`
+   or a constant (`AudioEngine.onEvents(events, defs)` is handed the world's; the HUD model carries what
+   the HUD draws). `createWorld` defaults to the shipping `DEFS`. Only places with no world may import
+   `src/data`: `game/app.ts` (it wires the campaign), the dev review pages and the menu's insect
+   portrait. Sprites and attack animations are per species; an attack's sound follows its shape.
 8. **Tests do not pin shipping numbers.** Rule tests and mechanic tests (unit and browser) run on the
    frozen `src/sim/fixtures.ts` (`TEST_DEFS`, `TEST_LEVELS`); in the browser a fixture level is started
    through `window.__game.startLevel(levelDef, { defs })`. Tests about the campaign itself derive every
    expectation from `LEVELS` and `DEFS`. Only the balance gates and the soak test may depend on the
-   data. A retune must never cost a round of test repair.
+   data. A retune must never cost a round of test repair. The `isolation.test.ts` guards in `src/sim`,
+   `src/game` and `src/render` enforce rules 7 and 8: each lists its campaign tests and its places with
+   no world, one reason apiece. The only literals about a shipping level that tests may hold are the
+   First Furrow facts the tutorial points at.
 
 ## Game design (decided)
 

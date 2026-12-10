@@ -18,9 +18,11 @@
  * stepped stop a few frames before their moment (a blow, a bite, a death) or start it on the first
  * stepped frame (a placement, a bonus).
  *
- * Every scene uses a level from src/data. Some play a copy of the level with other waves (and more
- * dew), because no real wave puts every species on the field at once. Nothing in a world is ever
- * written by hand; scenes are reached with commands and step().
+ * Every scene uses a level from src/data. A scene that plants or drops a bonus plays a copy with a
+ * budget of its own (staged(): dew, charges and tray), so that a retune of what a level starts with
+ * cannot refuse a step of the set-up; e2e/scenes.spec.ts sets every scene up on every run. Some copies
+ * also have other waves, because no real wave puts every species on the field at once. Nothing in a
+ * world is ever written by hand; scenes are reached with commands and step().
  */
 import { LEVELS, wave } from '../data/levels.ts'
 import { TICK_DT, TICK_RATE } from '../sim/constants.ts'
@@ -75,6 +77,23 @@ function level(id: string): LevelDef {
   const found = LEVELS.find((l) => l.id === id)
   if (!found) throw new Error(`no level "${id}"`)
   return found
+}
+
+/**
+ * A shipping level's bed to stage a scene on: its terrain, burrows and waves, with a budget of the
+ * scene's own. What a level starts with (dew, charges, which plants it offers) is balance, and it is
+ * retuned; a review page must not stop working when it is.
+ */
+function staged(id: string): LevelDef {
+  return {
+    ...level(id),
+    startDew: 900,
+    plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed'],
+    bonuses: [
+      { id: 'spray', charges: 9 },
+      { id: 'fire', charges: 9 },
+    ],
+  }
 }
 
 function must(condition: boolean, what: string): void {
@@ -178,7 +197,7 @@ function twinMaze(world: World): void {
  * variant also gives the apple bites to spare, so the fight does not end).
  */
 function battle(crowd: number, bonuses = true): Scene {
-  const base = level('twin-burrows')
+  const base = staged('twin-burrows')
   const heavy = crowd >= 60
   const waves = heavy
     ? [
@@ -205,7 +224,7 @@ function battle(crowd: number, bonuses = true): Scene {
           '12P@0.25+8/E2',
         ),
       ]
-  const world = createWorld({ ...base, startDew: 700, appleBites: heavy ? 5000 : base.appleBites, waves })
+  const world = createWorld({ ...base, appleBites: heavy ? 5000 : base.appleBites, waves })
   twinMaze(world)
   act(world, [{ type: 'call' }])
   const kinds = (): number => new Set(world.insects.map((i) => i.kind)).size
@@ -263,7 +282,7 @@ function foldedRockery(world: World): void {
  * `bench` drops it by the apple instead, where it does not thin the crowd while frames are timed.
  */
 function crowd(bench: boolean): Scene {
-  const base = level('rockery')
+  const base = staged('rockery')
   const waves = [
     wave(
       '400A@0.98/E1',
@@ -276,7 +295,7 @@ function crowd(bench: boolean): Scene {
       '60S@10+5/E2',
     ),
   ]
-  const world = createWorld({ ...base, startDew: 900, appleBites: 9000, waves })
+  const world = createWorld({ ...base, appleBites: 9000, waves })
   foldedRockery(world)
   act(world, [{ type: 'call' }])
   // The slowest species needs half a minute to reach the apple; only then has the count settled.
@@ -293,7 +312,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   calm: () => ({ world: createWorld(level('first-furrow')), showTrail: true }),
 
   maze: () => {
-    const world = createWorld(level('rockery'))
+    const world = createWorld(staged('rockery'))
     plant(world, [
       ['bramblet', 0, 3],
       ['bramblet', 1, 3],
@@ -314,7 +333,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   crowd: (bench) => crowd(bench),
 
   'ghost-ok': () => {
-    const world = createWorld(level('twin-burrows'))
+    const world = createWorld(staged('twin-burrows'))
     plant(world, [
       ['bramblet', 3, 0],
       ['bramblet', 3, 1],
@@ -328,7 +347,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   },
 
   'ghost-bad': () => {
-    const world = createWorld(level('twin-burrows'))
+    const world = createWorld(staged('twin-burrows'))
     plant(world, [
       ['bramblet', 3, 0],
       ['bramblet', 3, 1],
@@ -346,7 +365,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   },
 
   'ghost-grow': () => {
-    const world = createWorld(level('twin-burrows'))
+    const world = createWorld(staged('twin-burrows'))
     plant(world, [
       ['bramblet', 3, 0],
       ['bramblet', 3, 1],
@@ -381,7 +400,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   },
 
   'ghost-fire': () => {
-    const world = createWorld(level('twin-burrows'))
+    const world = createWorld(staged('twin-burrows'))
     plant(world, [
       ['bramblet', 2, 0],
       ['bramblet', 2, 1],
@@ -399,7 +418,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   },
 
   selected: () => {
-    const world = createWorld(level('rockery'))
+    const world = createWorld(staged('rockery'))
     plant(world, [
       ['bramblet', 0, 3],
       ['bramblet', 1, 3],
@@ -441,7 +460,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   // --- made to be stepped: each stops just short of its moment, or starts it with the cue -----------
 
   pop: () => {
-    const world = createWorld({ ...level('rockery'), startDew: 900 })
+    const world = createWorld(staged('rockery'))
     plant(world, [
       ['bramblet', 4, 5],
       ['bramblet', 8, 5],
@@ -496,7 +515,7 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
   },
 
   hints: () => {
-    const world = createWorld(level('twin-burrows'))
+    const world = createWorld(staged('twin-burrows'))
     plant(world, [
       ['bramblet', 3, 0],
       ['bramblet', 3, 1],

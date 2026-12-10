@@ -1,8 +1,8 @@
 /**
  * Active bonuses on the field: the spray cloud and the fire. Both are drawn under plants and insects so
- * neither ever hides a bug. Fire is cream and yellow, never red; spray is pale teal.
+ * neither ever hides a bug. Fire is cream and yellow, never red; spray is pale teal. A zone is drawn by
+ * the effect its world defines for its bonus (a cloud or a burn), not by the bonus's name.
  */
-import { BONUSES } from '../data/bonuses.ts'
 import { TICK_RATE } from '../sim/constants.ts'
 import type { World, Zone } from '../sim/types.ts'
 import { flamePath, hash01 } from './art/shared.ts'
@@ -142,7 +142,7 @@ function drawFire(ctx: Ctx, cam: Camera, zone: Zone, time: number, still: boolea
 export function drawZones(ctx: Ctx, world: World, cam: Camera, time: number, still: boolean): void {
   for (let i = 0; i < world.zones.length; i++) {
     const zone = world.zones[i]!
-    if (BONUSES[zone.bonus].effect.kind === 'cloud') drawSpray(ctx, cam, zone, time, still)
+    if (world.defs.bonuses[zone.bonus].effect.kind === 'cloud') drawSpray(ctx, cam, zone, time, still)
     else drawFire(ctx, cam, zone, time, still)
   }
 }

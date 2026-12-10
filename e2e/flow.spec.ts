@@ -2,7 +2,16 @@ import type { Page } from '@playwright/test'
 import type { GameState } from '../src/game/hook.ts'
 import type { SaveData } from '../src/game/save.ts'
 import type { Command, GameDefs, LevelDef } from '../src/sim/types.ts'
-import { FIRST, LONE_ANTS, ODD_DEFS, ODD_FIRST, ONE_ANT, TEST_DEFS, TWIN } from './fixtures.ts'
+import {
+  FIRST,
+  LONE_ANTS,
+  ODD_DEFS,
+  ODD_FIRST,
+  ONE_ANT,
+  STRIKING_HEDGE_DEFS,
+  TEST_DEFS,
+  TWIN,
+} from './fixtures.ts'
 import {
   advance,
   boot,
@@ -662,6 +671,48 @@ test.describe('practice levels (the test hook)', () => {
       [ODD_FIRST.id, ODD_DEFS] as const,
     )
     expect(seen).toEqual({ practice: true, level: ODD_FIRST.id, spent: 7 })
+  })
+
+  test('the field is drawn by the definitions the level plays by: a hedge that strikes there shows its reach', async ({
+    page,
+    hasTouch,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await boot(page)
+    /** The colour of the field in the middle of a cell, as drawn. */
+    const colourAt = (x: number, y: number): Promise<number[]> =>
+      page.evaluate(
+        async ([cx, cy]) => {
+          // two frames on, so that what is read is drawn from the state as it stands
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+          const at = window.__game.cellPoint(cx!, cy!)!
+          const canvas = document.querySelector<HTMLCanvasElement>('#field')!
+          const box = canvas.getBoundingClientRect()
+          const k = canvas.width / box.width
+          const px = canvas
+            .getContext('2d')!
+            .getImageData(Math.round((at.x - box.left) * k), Math.round((at.y - box.top) * k), 1, 1).data
+          return [px[0]!, px[1]!, px[2]!]
+        },
+        [x, y] as const,
+      )
+    const far = (a: number[], b: number[]): number => Math.max(...a.map((v, i) => Math.abs(v - b[i]!)))
+
+    /** How much selecting a hedge at (2, 1) changes the ground two cells below it, off the trail. */
+    async function tintBySelecting(defs: GameDefs): Promise<number> {
+      await practice(page, FIRST, { defs })
+      await send(page, { type: 'place', plant: 'bramblet', x: 2, y: 1 })
+      await advance(page, 30)
+      const bare = await colourAt(2, 3)
+      await pressCell(page, 2, 1, hasTouch)
+      await expect.poll(async () => (await state(page)).selected).toBe(0)
+      return far(await colourAt(2, 3), bare)
+    }
+
+    // on the fixtures a hedge is a wall: selecting it shows no reach, and the ground stays as it was
+    expect(await tintBySelecting(TEST_DEFS)).toBeLessThanOrEqual(2)
+    // on definitions where it strikes two cells along a line, the same cell is tinted as covered
+    expect(await tintBySelecting(STRIKING_HEDGE_DEFS)).toBeGreaterThan(12)
   })
 
   test('an unknown id starts nothing; an unsound level throws and leaves the game as it was', async ({

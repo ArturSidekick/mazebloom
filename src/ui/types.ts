@@ -38,6 +38,8 @@ export interface TrayBonus {
 export interface WaveChip {
   insect: InsectId
   name: string
+  /** Its body length in cells in the world it comes from (InsectDef.size); the icon is drawn by it. */
+  size: number
   count: number
   /** 1-based burrow number. */
   entrance: number

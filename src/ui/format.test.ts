@@ -24,15 +24,17 @@ import {
 } from './format.ts'
 import type { LevelCard, TrayBonus, TrayPlant, WaveChip } from './types.ts'
 
-const ants = (count: number, entrance: number): WaveChip => ({
+const ants = (count: number, entrance: number, size = 0.5): WaveChip => ({
   insect: 'ant',
   name: 'Garden Ant',
+  size,
   count,
   entrance,
 })
 const roves = (count: number, entrance: number): WaveChip => ({
   insect: 'rove',
   name: 'Rove Beetle',
+  size: 0.55,
   count,
   entrance,
 })
@@ -104,7 +106,7 @@ describe('wave chips', () => {
   it('groups the next wave by burrow, in burrow order', () => {
     const groups = groupChips([roves(8, 2), ants(12, 1), ants(14, 2)])
     expect(groups.map((g) => g.entrance)).toEqual([1, 2])
-    expect(groups[0]!.items).toEqual([{ insect: 'ant', name: 'Garden Ant', count: 12 }])
+    expect(groups[0]!.items).toEqual([{ insect: 'ant', name: 'Garden Ant', size: 0.5, count: 12 }])
     expect(groups[1]!.items.map((i) => `${i.count} ${i.insect}`)).toEqual(['8 rove', '14 ant'])
   })
 
@@ -112,8 +114,8 @@ describe('wave chips', () => {
     const groups = groupChips([ants(8, 1), roves(5, 1), ants(8, 1)])
     expect(groups).toHaveLength(1)
     expect(groups[0]!.items).toEqual([
-      { insect: 'ant', name: 'Garden Ant', count: 16 },
-      { insect: 'rove', name: 'Rove Beetle', count: 5 },
+      { insect: 'ant', name: 'Garden Ant', size: 0.5, count: 16 },
+      { insect: 'rove', name: 'Rove Beetle', size: 0.55, count: 5 },
     ])
   })
 
@@ -128,6 +130,9 @@ describe('wave chips', () => {
     expect(chipsKey([ants(8, 1), roves(4, 2)])).toBe(chipsKey([ants(8, 1), roves(4, 2)]))
     expect(chipsKey([ants(8, 1)])).not.toBe(chipsKey([ants(9, 1)]))
     expect(chipsKey([ants(8, 1)])).not.toBe(chipsKey([ants(8, 2)]))
+    // the same wave on definitions with another body size is drawn with other icons
+    expect(chipsKey([ants(8, 1, 0.5)])).not.toBe(chipsKey([ants(8, 1, 0.9)]))
+    expect(groupChips([ants(8, 1, 0.9)])[0]!.items[0]!.size).toBe(0.9)
     expect(chipsKey(null)).toBe('')
     expect(listKey(['a', 2, true])).toBe('a|2|true')
   })

@@ -67,7 +67,7 @@ export function countUp(
 export interface BurrowGroup {
   /** 1-based burrow number. */
   entrance: number
-  items: { insect: InsectId; name: string; count: number }[]
+  items: { insect: InsectId; name: string; size: number; count: number }[]
 }
 
 /**
@@ -84,7 +84,7 @@ export function groupChips(chips: readonly WaveChip[]): BurrowGroup[] {
     }
     const item = group.items.find((i) => i.insect === chip.insect)
     if (item) item.count += chip.count
-    else group.items.push({ insect: chip.insect, name: chip.name, count: chip.count })
+    else group.items.push({ insect: chip.insect, name: chip.name, size: chip.size, count: chip.count })
   }
   return groups.sort((a, b) => a.entrance - b.entrance)
 }
@@ -96,7 +96,8 @@ export function listKey(parts: readonly (string | number | boolean)[]): string {
 
 export function chipsKey(chips: readonly WaveChip[] | null): string {
   if (!chips) return ''
-  return listKey(chips.map((c) => `${c.insect}:${c.count}:${c.entrance}`))
+  // the size too: the same wave on other definitions is drawn with other icons
+  return listKey(chips.map((c) => `${c.insect}:${c.count}:${c.entrance}:${c.size}`))
 }
 
 export function chipLabel(chip: WaveChip): string {

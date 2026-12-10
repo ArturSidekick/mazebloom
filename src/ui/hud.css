@@ -564,7 +564,12 @@
   max-width: 100%;
 }
 
-/* everything one burrow sends: the dark disc is the burrow's number */
+/* Everything one burrow sends: the dark disc is the burrow's number. A chip that does not fit breaks onto
+   a second line, and the Call button, the tray and so the field follow (20 px in the plain tray, 27 in
+   the crowded one). This is the one place left where the height of a bar depends on how wide the
+   platform's font runs: a burrow that sends four species breaks at 360 px in any font, and at 390 px
+   fits in the platform's font and breaks in a wider one. (Card names used to do the same; they now keep
+   two lines whatever they need, see the crowded tray below.) */
 .mb-chip {
   display: inline-flex;
   flex-wrap: wrap;
@@ -639,10 +644,34 @@
   gap: 8px 5px;
 }
 
+/* The icon and the cost share a line, and the name has two lines below them, whether it needs them or
+   not. Where a name breaks depends on the platform's font (a Linux sans runs wider than SF on a Mac),
+   and the card, the tray and so the field must be the same height everywhere.
+   The cost keeps its width and the icon's column gives way to it: a three-digit cost has a pixel or two
+   to spare at 360 px, and a longer one, or a wider font, narrows the icon instead of leaving the card. */
 .mb-tray[data-plant-rows='2'] .mb-plant {
+  --card-icon: 26px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, var(--card-icon)) auto minmax(0, 1fr);
+  grid-template-areas: '. icon cost .' 'name name name name';
+  align-content: center;
+  align-items: center;
+  gap: 1px 0;
   max-width: none;
   min-height: 56px;
   padding: 2px 2px 3px;
+}
+
+.mb-tray[data-plant-rows='2'] .mb-card__icon {
+  grid-area: icon;
+  width: 100%;
+  height: var(--card-icon);
+  object-fit: contain;
+}
+
+.mb-tray[data-plant-rows='2'] .mb-plant .mb-cost {
+  grid-area: cost;
+  margin-left: 3px;
 }
 
 /* a long name gets a smaller face, and a second line rather than an ellipsis */
@@ -655,9 +684,16 @@
   white-space: normal;
 }
 
-.mb-tray[data-plant-rows='2'] .mb-card__icon {
-  width: 26px;
-  height: 26px;
+/* A plant's name keeps room for both lines (the 1.15 is the line-height of .mb-card__name). It is a
+   least height, not a fixed one: where the browser enforces a minimum font size the letters are larger
+   than this box allows for, and the card then grows rather than cut its name. Text enlarged by a third
+   costs the field a few pixels below its 300 at 360 x 640. */
+.mb-tray[data-plant-rows='2'] .mb-plant .mb-card__name {
+  grid-area: name;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(2em * 1.15);
 }
 
 .mb-tray[data-plant-rows='2'] .mb-card.is-armed {
@@ -1848,14 +1884,10 @@
   }
 
   .mb-tray[data-plant-rows='2'] .mb-plant {
+    --card-icon: 38px;
     width: 96px;
     min-height: 84px;
     padding: 4px 3px;
-  }
-
-  .mb-tray[data-plant-rows='2'] .mb-card__icon {
-    width: 38px;
-    height: 38px;
   }
 
   .mb-tray[data-plant-rows='2'] .mb-card__name {

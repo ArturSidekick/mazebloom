@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
 import { fitCamera, type Rect } from '../render/camera.ts'
+import { TEST_LEVELS } from '../sim/fixtures.ts'
 import {
   arrowToward,
   CAPTION_SIDE_BAND,
@@ -43,9 +43,14 @@ function inside(inner: Rect, outer: Rect): boolean {
 const SCREEN = rect(0, 0, 1280, 800)
 const FIELD = rect(0, 58, 1280, 602)
 const PANEL: Size = { width: 292, height: 300 }
-/** The largest cell any level of the campaign gets in `field`: the worst case for the panel. */
+/**
+ * The largest cell any of the frozen fixture beds gets in `field`: the worst case for the panel among
+ * boards of the sizes the screens below were measured with. The fixtures, not the campaign: the literal
+ * screens and panels here go with these boards, and a new shipping level (a small one has huge cells)
+ * must not move them.
+ */
 function cellIn(field: Rect): number {
-  return Math.max(...LEVELS.map((level) => fitCamera(level.cols, level.rows, field).cell))
+  return Math.max(...TEST_LEVELS.map((level) => fitCamera(level.cols, level.rows, field).cell))
 }
 
 /** The clearance the HUD uses for a plant on a level fitted into `field`. */

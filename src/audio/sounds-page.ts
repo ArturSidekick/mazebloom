@@ -1,7 +1,9 @@
 /**
  * dev/sounds.html: audition every sound, play a fake battle, and (for e2e) measure offline renders.
- * Imports only from src/audio so it keeps working while the rest of the game is in flux.
+ * Imports only from src/audio and the shipping definitions, so it keeps working while the rest of the
+ * game is in flux.
  */
+import { DEFS } from '../data/defs.ts'
 import type { SimEvent } from '../sim/types.ts'
 import { createAudio, createMasterChain, VOICE_CAP } from './engine.ts'
 import { STREAK_MAX } from './events.ts'
@@ -163,7 +165,8 @@ function fakeBattle(): [number, SimEvent[]][] {
 
 document.getElementById('battle')?.addEventListener('click', () => {
   audio.unlock()
-  for (const [at, events] of fakeBattle()) setTimeout(() => audio.onEvents(events), at * 1000)
+  // A made-up battle has no world: it is heard by the shipping definitions.
+  for (const [at, events] of fakeBattle()) setTimeout(() => audio.onEvents(events, DEFS), at * 1000)
 })
 
 document.documentElement.dataset.ready = '1'

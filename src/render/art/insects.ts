@@ -5,9 +5,8 @@
  * rocks along, the aphid a hopping pear-shaped dot.
  *
  * Each species is drawn in units of its own body length (x runs from the tail at -0.5 to the head at
- * +0.5) and scaled by InsectDef.size.
+ * +0.5) and scaled by the body length in cells the caller gives (InsectDef.size of the world drawn).
  */
-import { INSECTS } from '../../data/insects.ts'
 import type { InsectId } from '../../sim/types.ts'
 import { INSECT_ACCENT, PALETTE } from '../palette.ts'
 import type { InsectPose } from './types.ts'
@@ -23,8 +22,8 @@ const HALF_WIDTH: Record<InsectId, number> = { ant: 0.17, rove: 0.11, shield: 0.
  */
 export const INSECT_HALF_SPAN: Record<InsectId, number> = { ant: 0.31, rove: 0.23, shield: 0.54, aphid: 0.45 }
 
-export function drawInsect(ctx: Ctx, kind: InsectId, pose: InsectPose): void {
-  const size = INSECTS[kind].size
+/** Draws `kind` with a body `size` cells long (its InsectDef.size) in `pose`. */
+export function drawInsect(ctx: Ctx, kind: InsectId, size: number, pose: InsectPose): void {
   const thin = detailW(pose.px, size)
   const phase = (pose.walked / STRIDE[kind]) * TAU
   ctx.save()

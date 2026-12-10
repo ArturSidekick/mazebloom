@@ -1,9 +1,10 @@
 /**
  * Sim events -> sound requests. Pure: the caller passes the time and gets the next state back, so the
- * whole policy (mapping, rate limits, kill streak) is unit-testable without a browser.
+ * whole policy (mapping, rate limits, kill streak) is unit-testable without a browser. What a plant or a
+ * bonus sounds like follows the definitions of the world the events came from (world.defs), so a level
+ * played on other numbers is heard by them.
  */
-import { PLANTS } from '../data/plants.ts'
-import type { SimEvent } from '../sim/types.ts'
+import type { GameDefs, SimEvent } from '../sim/types.ts'
 import { stepRatio } from './scale.ts'
 import type { SoundId } from './types.ts'
 
@@ -41,19 +42,23 @@ export function createEventSoundState(): EventSoundState {
   return { lastPlayed: {}, streak: 0, lastPopAt: -Infinity }
 }
 
-/** The sound one event asks for, or null for events that stay silent. */
-export function soundForEvent(e: SimEvent): SoundId | null {
+/** The sound one event asks for, or null for events that stay silent. `defs` are its world's. */
+export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
   switch (e.type) {
     case 'placed':
-      return PLANTS[e.kind]?.wall ? 'placeWall' : 'place'
+      return defs.plants[e.kind]?.wall ? 'placeWall' : 'place'
     case 'grown':
       return 'grow'
     case 'sold':
       return 'sell'
-    case 'attack':
-      if (e.kind === 'lancegrass') return 'lance'
-      if (e.kind === 'coilvine') return 'coil'
+    case 'attack': {
+      // By the shape of the blow, as the field shows it: a line thrusts, a ring whips round. A plant
+      // given another attack by its world is heard by that one, and an aura has no moment to sound.
+      const shape = defs.plants[e.kind]?.attack.kind
+      if (shape === 'line') return 'lance'
+      if (shape === 'ring') return 'coil'
       return null
+    }
     case 'hit':
       return e.blocked >= e.damage ? 'hitArmour' : 'hit'
     case 'died':
@@ -61,7 +66,8 @@ export function soundForEvent(e: SimEvent): SoundId | null {
     case 'bite':
       return 'bite'
     case 'bonusUsed':
-      return e.bonus === 'fire' ? 'fire' : 'spray'
+      // By the effect, as the field draws it: a burn crackles, a cloud hisses.
+      return defs.bonuses[e.bonus]?.effect.kind === 'burn' ? 'fire' : 'spray'
     case 'waveStarted':
       return 'waveStart'
     case 'waveCleared':
@@ -83,6 +89,7 @@ export function eventsToSounds(
   events: readonly SimEvent[],
   state: EventSoundState,
   now: number,
+  defs: GameDefs,
 ): { requests: SoundRequest[]; state: EventSoundState } {
   const lastPlayed = { ...state.lastPlayed }
   let streak = state.streak
@@ -90,7 +97,7 @@ export function eventsToSounds(
   const picked: SoundRequest[] = []
 
   for (const e of events) {
-    const id = soundForEvent(e)
+    const id = soundForEvent(e, defs)
     if (id === null) continue
     if (!PROTECTED.has(id)) {
       const last = lastPlayed[id]

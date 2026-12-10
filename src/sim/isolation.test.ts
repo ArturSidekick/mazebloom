@@ -5,6 +5,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { importsIn, RULE_ALIASES, type Import } from './guardkit.ts'
 
 const DIR = new URL('.', import.meta.url)
 const DATA = '../data/'
@@ -14,48 +15,31 @@ const FILES = (readdirSync(DIR, { recursive: true }) as string[])
   .map((name) => name.split('\\').join('/'))
   .sort()
 const isTestOnly = (name: string) =>
-  name.endsWith('.test.ts') || name === 'testkit.ts' || name === 'fixtures.ts'
+  name.endsWith('.test.ts') || name === 'testkit.ts' || name === 'fixtures.ts' || name === 'guardkit.ts'
 const TEST_ONLY = FILES.filter(isTestOnly)
 const SHIPPED = FILES.filter((name) => !isTestOnly(name))
 
-interface Import {
-  names: string[]
-  from: string
-}
-
-/** Every static import and re-export of a file, and every dynamic import (with no names). */
+/** Every import of a file (see guardkit.ts: renamed imports and either quote are read too). */
 function importsOf(name: string): Import[] {
-  const source = readFileSync(new URL(name, DIR), 'utf8')
-  const found: Import[] = []
-  const clause =
-    /^(?:import|export)\s+(?:type\s+)?(\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+'([^']+)'/gm
-  for (const m of source.matchAll(clause)) {
-    const braces = /\{([^}]*)\}/.exec(m[1]!)
-    const names = braces
-      ? braces[1]!
-          .split(',')
-          .map((n) => n.trim().replace(/^type\s+/, ''))
-          .filter(Boolean)
-      : [m[1]!.trim()]
-    found.push({ names, from: m[2]! })
-  }
-  // Side-effect imports and dynamic imports name nothing, but still load the module.
-  for (const m of source.matchAll(/^import\s+'([^']+)'/gm)) found.push({ names: [], from: m[1]! })
-  for (const m of source.matchAll(/\bimport\(\s*'([^']+)'/g)) found.push({ names: [], from: m[1]! })
-  return found
+  return importsIn(readFileSync(new URL(name, DIR), 'utf8'))
 }
 
-const RULE_ALIASES = [
-  'SELL_REFUND',
-  'WAVE_CLEAR_BASE',
-  'WAVE_CLEAR_PER_WAVE',
-  'RUSH_BONUS',
-  'ROOTING_SECONDS',
-  'MID_WAVE_DETOUR_CAP',
-  'JAR_FULL',
-  'JAR_PER_WAVE',
-  'BONUS_COOLDOWN_SECONDS',
-]
+/**
+ * Tests of the public surface (index.ts), and why each is one. They may import the public createWorld,
+ * whose default is the shipping DEFS, only renamed and only to hand it TEST_DEFS at every call.
+ */
+const PUBLIC_SURFACE: Record<string, string> = {
+  'conformance.test.ts': 'checks the rules through index.ts alone, as a second implementer would',
+  'robustness.test.ts': 'fuzzes the public API: createWorld, step, the checks, cloneWorld, hashWorld',
+}
+
+/** The world builders a file takes that default to the shipping DEFS, by the name they are exported as. */
+function defaulting(name: string): string[] {
+  return importsOf(name)
+    .filter((i) => i.from === './index.ts' || i.from === './world.ts')
+    .flatMap((i) => i.names)
+    .filter((n) => n === 'createWorld' || n === 'validateLevel' || n.startsWith('*'))
+}
 
 describe('the rule tests do not depend on the shipping data', () => {
   it('finds the files it guards', () => {
@@ -77,14 +61,25 @@ describe('the rule tests do not depend on the shipping data', () => {
     expect(names.filter((n) => RULE_ALIASES.includes(n) || n.startsWith('*'))).toEqual([])
   })
 
-  it.each(TEST_ONLY.filter((name) => name !== 'testkit.ts'))(
+  it.each(TEST_ONLY.filter((name) => name !== 'testkit.ts' && !(name in PUBLIC_SURFACE)))(
     '%s builds worlds on the test definitions (createWorld and validateLevel default to the shipping DEFS)',
     (name) => {
-      const bare = importsOf(name)
-        .filter((i) => i.from === './index.ts' || i.from === './world.ts')
-        .flatMap((i) => i.names)
-        .filter((n) => n === 'createWorld' || n === 'validateLevel' || n.startsWith('*'))
-      expect(bare).toEqual([])
+      expect(defaulting(name)).toEqual([])
+    },
+  )
+
+  it.each(Object.keys(PUBLIC_SURFACE))(
+    '%s takes the public createWorld under another name and hands it TEST_DEFS every time',
+    (name) => {
+      expect(TEST_ONLY).toContain(name)
+      expect(PUBLIC_SURFACE[name]!.length).toBeGreaterThan(10)
+      expect(defaulting(name)).toEqual(['createWorld'])
+      const source = readFileSync(new URL(name, DIR), 'utf8')
+      const calls = [...source.matchAll(/\bpublicCreateWorld\(([^()]*)\)/g)]
+      expect(calls.length).toBeGreaterThan(0)
+      for (const call of calls) expect(call[1]).toMatch(/,\s*TEST_DEFS\s*$/)
+      // the import and those calls are every mention: it is not passed around or called some other way
+      expect(source.match(/\bpublicCreateWorld\b/g)).toHaveLength(calls.length + 1)
     },
   )
 })
@@ -99,10 +94,10 @@ describe('the sim reaches into src/data in two places only', () => {
     expect(uses).toEqual(['constants.ts <- ../data/rules.ts', 'world.ts <- ../data/defs.ts'])
   })
 
-  it('no shipped sim file imports the test fixtures or the testkit', () => {
+  it('no shipped sim file imports the test fixtures, the testkit or the guardkit', () => {
     const uses = SHIPPED.flatMap((name) =>
       importsOf(name)
-        .filter((i) => i.from === './fixtures.ts' || i.from === './testkit.ts')
+        .filter((i) => ['./fixtures.ts', './testkit.ts', './guardkit.ts'].includes(i.from))
         .map((i) => `${name} <- ${i.from}`),
     )
     expect(uses).toEqual([])

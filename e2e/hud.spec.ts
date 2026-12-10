@@ -51,6 +51,9 @@ const EXTRA_MOBILE: Size[] = [
   { width: 844, height: 390 },
 ]
 
+/** Narrower than any phone the layout is made for; used where a line of fixed parts must still hold. */
+const NARROW: Size = { width: 320, height: 568 }
+
 function sizesFor(project: string): (Size | null)[] {
   return project === 'mobile' ? [null, ...EXTRA_MOBILE] : [null]
 }
@@ -108,14 +111,28 @@ function inspect(page: Page) {
       if (off) outside.push(describe(node))
     }
 
+    // clipped: anything cut off, by a pixel or more. cut: a line pushed out at the bottom, which is
+    // counted from half a line on, because glyphs of a font taller than its line-height overhang their
+    // line box (and scrollHeight counts that) without anything going missing.
     const clipped: string[] = []
+    const cut: string[] = []
     const texts = '#ui button, #ui .mb-card__name, #ui .mb-grow__name, #ui .mb-top__name, #ui .mb-call__title'
     for (const node of document.querySelectorAll(`${texts}, #ui .mb-toast, #ui .mb-tray, #ui .mb-sheet`)) {
       // the tutorial ring is drawn outside its control on purpose
       if (!shown(node) || node.clientWidth === 0 || node.classList.contains('is-pointed')) continue
-      if (node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1) {
-        clipped.push(describe(node))
-      }
+      const over = node.scrollHeight - node.clientHeight
+      if (node.scrollWidth > node.clientWidth + 1 || over > 1) clipped.push(describe(node))
+      const line = parseFloat(getComputedStyle(node).lineHeight) || 0
+      if (over > Math.max(1, line / 2)) cut.push(describe(node))
+    }
+
+    // spilled: a tray card whose content runs out of it sideways (a cost too long for the line it shares
+    // with the icon). Unlike a label, a card has no ellipsis to run into, in any font.
+    const spilled: string[] = []
+    for (const node of document.querySelectorAll('#ui .mb-card')) {
+      // (the tutorial ring is drawn outside its card on purpose)
+      if (!shown(node) || node.classList.contains('is-pointed')) continue
+      if (node.scrollWidth > node.clientWidth + 1) spilled.push(describe(node))
     }
 
     const small: string[] = []
@@ -137,6 +154,8 @@ function inspect(page: Page) {
       vh,
       outside,
       clipped,
+      cut,
+      spilled,
       small,
       field,
       top: box('.mb-top'),
@@ -147,6 +166,56 @@ function inspect(page: Page) {
   })
 }
 
+/**
+ * The checks every screen must pass: on screen, whole, thumb-sized, and the field big enough to play on.
+ * `ellipsis` lets a one-line label run out sideways into its ellipsis (in a font far wider than the
+ * platform's); nothing may ever be cut off at the top or bottom.
+ */
+function expectFits(
+  seen: Awaited<ReturnType<typeof inspect>>,
+  state: StateId,
+  at: string,
+  { ellipsis = false } = {},
+): void {
+  expect(seen.outside, `${at}: parts outside the viewport`).toEqual([])
+  expect(ellipsis ? seen.cut : seen.clipped, `${at}: clipped content`).toEqual([])
+  expect(seen.spilled, `${at}: tray cards whose content runs out sideways`).toEqual([])
+  expect(seen.small, `${at}: controls under 44 px`).toEqual([])
+
+  if (state === 'menu') {
+    // no bars on the menu: the whole window is free, and there is no dew counter
+    expect(seen.field).toEqual({ x: 0, y: 0, width: seen.vw, height: seen.vh })
+    expect(seen.dew).toBeNull()
+    expect(seen.overFieldCentre).toBe(true)
+    return
+  }
+
+  const { field, top, tray } = seen
+  expect(top && tray, `${at}: bars`).toBeTruthy()
+  // the field is the room between the bars: inside the window, big enough to play on
+  expect(field.x, at).toBeGreaterThanOrEqual(0)
+  expect(field.y, at).toBeGreaterThanOrEqual(top!.y + top!.height - 0.5)
+  expect(field.x + field.width, at).toBeLessThanOrEqual(seen.vw + 0.5)
+  expect(field.y + field.height, at).toBeLessThanOrEqual(seen.vh + 0.5)
+  expect(field.width, at).toBeGreaterThanOrEqual(340)
+  expect(field.height, at).toBeGreaterThanOrEqual(300)
+  const below = tray!.y >= field.y + field.height - 0.5
+  const beside = tray!.x >= field.x + field.width - 0.5
+  expect(below || beside, `${at}: the tray does not overlap the field`).toBe(true)
+  // a low landscape window puts the tray beside the field; every other shape puts it below
+  expect(beside, at).toBe(seen.vh <= 520 && seen.vw > seen.vh)
+
+  // the dew counter sits in the top bar
+  expect(seen.dew, at).not.toBeNull()
+  expect(seen.dew!.y, at).toBeLessThan(top!.y + top!.height)
+  expect(seen.dew!.x, at).toBeGreaterThan(0)
+
+  const sheet = state === 'paused' || state === 'won' || state === 'lost'
+  if (state === 'calm' || state === 'wave' || state === 'rush' || sheet) {
+    expect(seen.overFieldCentre, `${at}: isOverUi at the middle of the field`).toBe(sheet)
+  }
+}
+
 for (const state of STATES) {
   test(`${state}: fits the screen, with sane sizes`, async ({ page }, testInfo) => {
     const errors = watch(page)
@@ -154,48 +223,211 @@ for (const state of STATES) {
       await open(page, state, size)
       const at = size ? `${size.width}x${size.height}` : 'project size'
       await expect(page.locator(KEY[state]), at).toBeVisible()
-
-      const seen = await inspect(page)
-      expect(seen.outside, `${at}: parts outside the viewport`).toEqual([])
-      expect(seen.clipped, `${at}: clipped content`).toEqual([])
-      expect(seen.small, `${at}: controls under 44 px`).toEqual([])
-
-      if (state === 'menu') {
-        // no bars on the menu: the whole window is free, and there is no dew counter
-        expect(seen.field).toEqual({ x: 0, y: 0, width: seen.vw, height: seen.vh })
-        expect(seen.dew).toBeNull()
-        expect(seen.overFieldCentre).toBe(true)
-        continue
-      }
-
-      const { field, top, tray } = seen
-      expect(top && tray, `${at}: bars`).toBeTruthy()
-      // the field is the room between the bars: inside the window, big enough to play on
-      expect(field.x, at).toBeGreaterThanOrEqual(0)
-      expect(field.y, at).toBeGreaterThanOrEqual(top!.y + top!.height - 0.5)
-      expect(field.x + field.width, at).toBeLessThanOrEqual(seen.vw + 0.5)
-      expect(field.y + field.height, at).toBeLessThanOrEqual(seen.vh + 0.5)
-      expect(field.width, at).toBeGreaterThanOrEqual(340)
-      expect(field.height, at).toBeGreaterThanOrEqual(300)
-      const below = tray!.y >= field.y + field.height - 0.5
-      const beside = tray!.x >= field.x + field.width - 0.5
-      expect(below || beside, `${at}: the tray does not overlap the field`).toBe(true)
-      // a low landscape window puts the tray beside the field; every other shape puts it below
-      expect(beside, at).toBe(seen.vh <= 520 && seen.vw > seen.vh)
-
-      // the dew counter sits in the top bar
-      expect(seen.dew, at).not.toBeNull()
-      expect(seen.dew!.y, at).toBeLessThan(top!.y + top!.height)
-      expect(seen.dew!.x, at).toBeGreaterThan(0)
-
-      const sheet = state === 'paused' || state === 'won' || state === 'lost'
-      if (state === 'calm' || state === 'wave' || state === 'rush' || sheet) {
-        expect(seen.overFieldCentre, `${at}: isOverUi at the middle of the field`).toBe(sheet)
-      }
+      expectFits(await inspect(page), state, at)
     }
     expect(errors).toEqual([])
   })
 }
+
+/**
+ * Faces that are no platform's own UI font, built from fonts the OS already has (found by local(), so the
+ * repo ships no font file), each drawn larger than its font-size and with a far taller ascent and descent.
+ * CI's Linux draws the HUD in a wider sans than the Mac's SF (DejaVu Sans in CI's recipe): a tray name
+ * wrapped there and not here, and the field lost a line of height. The bars must not care which font the
+ * platform has, so they are measured in the platform's font and again in each of these.
+ *
+ * Neither face is an upper bound on every font; each is wide in its own way, which is why there are two:
+ *  - mono: every letter as wide as an m. Long words and words of narrow letters (i, l, t) run far wider
+ *    than in any UI font, but m, w, capitals and digits come out narrower than in a wide sans, so on its
+ *    own it missed a short name that CI's font wrapped.
+ *  - wide: the bold of a wide proportional sans, 6% larger again: Verdana Bold where there is one,
+ *    DejaVu Sans Bold elsewhere. Measured on plant names and on digits, Verdana Bold on a Mac is within
+ *    a percent or two of DejaVu Sans Bold, so with the 6% either runs wider than the Linux font does,
+ *    on any OS. No narrower font may be added as a fallback: a machine with neither must fail on 'the
+ *    probe face is loaded', loudly, not pass on a face that proves nothing.
+ *
+ * What the two do not cover is said where it lies: the Call button's chips still break by text width
+ * (hud.css, .mb-chip). The wave shown here is not near breaking in either face; some of the campaign's
+ * waves are, and they are not shown here.
+ */
+interface Probe {
+  family: string
+  /** Full and PostScript names for local(), first match wins. */
+  sources: string[]
+  sizeAdjust: number
+}
+const PROBES: Probe[] = [
+  {
+    family: 'MbProbeMono',
+    sources: [
+      'Menlo',
+      'Menlo-Regular',
+      'DejaVu Sans Mono',
+      'Liberation Mono',
+      'Courier New',
+      'CourierNewPSMT',
+      'Consolas',
+    ],
+    sizeAdjust: 112,
+  },
+  {
+    family: 'MbProbeWide',
+    sources: ['Verdana Bold', 'Verdana-Bold', 'DejaVu Sans Bold', 'DejaVuSans-Bold'],
+    sizeAdjust: 106,
+  },
+]
+
+const probeCss = (probe: Probe): string => `
+@font-face {
+  font-family: '${probe.family}';
+  src: ${probe.sources.map((name) => `local('${name}')`).join(', ')};
+  font-weight: 100 900;
+  size-adjust: ${probe.sizeAdjust}%;
+  ascent-override: 115%;
+  descent-override: 45%;
+}
+.mb { font-family: '${probe.family}' !important; }
+`
+
+/** The outer size of each bar, which is all the field depends on. */
+function bars(seen: Awaited<ReturnType<typeof inspect>>): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [name, box] of [
+    ['top', seen.top],
+    ['tray', seen.tray],
+  ] as const) {
+    if (box) Object.assign(out, { [`${name} width`]: box.width, [`${name} height`]: box.height })
+  }
+  return out
+}
+
+for (const state of STATES.filter((s) => s !== 'menu')) {
+  test(`${state}: the bars keep their size in a wider, taller font`, async ({ page }, testInfo) => {
+    for (const size of sizesFor(testInfo.project.name)) {
+      for (const face of PROBES) {
+        // a fresh page for each face: the platform's font again, and no face left over from the last
+        await open(page, state, size)
+        const at = `${size ? `${size.width}x${size.height}` : 'project size'} in ${face.family}`
+        const plain = await inspect(page)
+        // the width of the level name's text itself (its box is as wide as the room it is given)
+        const nameWidth = (): Promise<number> =>
+          page.evaluate(() => {
+            const range = document.createRange()
+            range.selectNodeContents(document.querySelector('.mb-top__name')!)
+            return range.getBoundingClientRect().width
+          })
+        const before = await nameWidth()
+
+        await page.addStyleTag({ content: probeCss(face) })
+        const probe = await page.evaluate(async (family) => {
+          await document.fonts.load(`900 15px ${family}`)
+          await window.mazebloomHud!.frame()
+          await window.mazebloomHud!.frame()
+          return {
+            loaded: [...document.fonts].some((f) => f.family === family && f.status === 'loaded'),
+            family: getComputedStyle(document.querySelector('.mb-top__name')!).fontFamily,
+          }
+        }, face.family)
+        // the guard must bite: a local font was found for the face on this OS, and the HUD is set in it
+        expect(
+          probe,
+          `${at}: the probe face is loaded and in use (this OS has none of: ${face.sources.join(', ')}?)`,
+        ).toEqual({ loaded: true, family: face.family })
+        expect(await nameWidth(), `${at}: the level name is set in another face`).not.toBeCloseTo(before, 0)
+
+        const probed = await inspect(page)
+        expect(bars(probed), `${at}: the bars are the same size as in the platform's font`).toEqual(
+          bars(plain),
+        )
+        expectFits(probed, state, at, { ellipsis: true })
+      }
+    }
+  })
+}
+
+test('a crowded card narrows its icon for a long cost, and neither leaves the card', async ({
+  page,
+}, testInfo) => {
+  // The cost shares a line with the icon. Three digits fit with a pixel or two to spare at 360 px; a
+  // dearer plant, or a narrower window, must cost the icon some width, not push the number out.
+  const sizes = [...sizesFor(testInfo.project.name), ...(testInfo.project.name === 'mobile' ? [NARROW] : [])]
+  for (const size of sizes) {
+    await open(page, 'crowded-calm', size)
+    const at = size ? `${size.width}x${size.height}` : 'project size'
+    const plain = await inspect(page)
+    const icons = (): Promise<{ width: number; height: number }[]> =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.mb-plant .mb-card__icon')].map((node) => {
+          const r = node.getBoundingClientRect()
+          return { width: r.width, height: r.height }
+        }),
+      )
+    const before = await icons()
+    expect(before).toHaveLength(8)
+
+    await page.evaluate(async () => {
+      const hud = window.mazebloomHud!
+      // the tray as it stands, every plant four digits dear
+      const cards = [...document.querySelectorAll<HTMLElement>('.mb-plant')]
+      hud.tweak({
+        plants: cards.map((card, i) => ({
+          plant: card.dataset.plant as never,
+          name: card.querySelector('.mb-card__name')!.textContent ?? '',
+          role: '',
+          blurb: '',
+          cost: 1400 + i,
+          affordable: true,
+          armed: false,
+          hotkey: String(i + 1),
+        })),
+      })
+      await hud.frame()
+      await hud.frame()
+      // the card that was in hand settles back into the row: sizes are measured at rest
+      const oneShots = document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+      await Promise.all(oneShots.map((a) => a.finished))
+    })
+    await expect(page.locator('.mb-plant .mb-cost').first(), at).toHaveText('1400')
+    const dear = await inspect(page)
+    expect(dear.spilled, `${at}: tray cards whose content runs out sideways`).toEqual([])
+    expect(bars(dear), `${at}: the bars are the same size as with three-digit costs`).toEqual(bars(plain))
+    const after = await icons()
+    after.forEach((icon, i) => {
+      // narrower where the line is full, never taller or shorter: the card keeps its height
+      // (to a hundredth of a pixel: a box read through a transform is not exact)
+      expect(icon.height, `${at}: icon ${i + 1} height`).toBeCloseTo(before[i]!.height, 2)
+      expect(icon.width, `${at}: icon ${i + 1} width`).toBeLessThanOrEqual(before[i]!.width + 0.01)
+      // still a picture at the sizes the layout is made for; below them it may shrink to a sliver
+      expect(icon.width, `${at}: icon ${i + 1} is still there`).toBeGreaterThan(size === NARROW ? 0 : 12)
+    })
+    if (size && size.width <= 360) {
+      expect(Math.max(...after.map((icon) => icon.width)), `${at}: the icons gave way`).toBeLessThan(
+        before[0]!.height,
+      )
+    }
+  }
+})
+
+test('a wave chip draws its insect by the body size the HUD is told', async ({ page }) => {
+  // The size comes from the definitions the level plays by (screen.ts), not from the shipping roster:
+  // it sets the weight of the icon's lines.
+  await open(page, 'calm')
+  const drawn = (size: number): Promise<string> =>
+    page.evaluate(async (size) => {
+      const hud = window.mazebloomHud!
+      hud.tweak({ nextWave: [{ insect: 'aphid', name: 'Aphid', size, count: 3, entrance: 1 }] })
+      await hud.frame()
+      await hud.frame()
+      return document.querySelector<HTMLCanvasElement>('.mb-chip canvas')!.toDataURL()
+    }, size)
+  const small = await drawn(0.3)
+  const broad = await drawn(0.6)
+  expect(broad).not.toBe(small)
+  // and the same size again is the same picture
+  expect(await drawn(0.3)).toBe(small)
+})
 
 test('isOverUi is true on the bars and the tray, false on the open field', async ({ page }) => {
   await open(page, 'calm')

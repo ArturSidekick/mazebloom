@@ -6,9 +6,9 @@
  *   apple > effects > burrow badges > ghost, selection ring, hints
  *
  * Each layer lives in its own file; this one wires them together and owns the canvas size, the screen
- * shake and the few caches that depend on the world.
+ * shake and the few caches that depend on the world. Every number comes from the world drawn
+ * (world.defs), never from src/data: a level on other definitions is drawn by them.
  */
-import { PLANTS } from '../data/plants.ts'
 import { plantById, plantCoverage } from '../sim/index.ts'
 import type { World } from '../sim/types.ts'
 import { createBackground } from './background.ts'
@@ -65,7 +65,9 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       coveragePlant = id
       coverageKind = plant.kind
       coverageVersion = world.gridVersion
-      coverage = PLANTS[plant.kind].wall ? NO_CELLS : plantCoverage(world, plant.kind, plant.x, plant.y)
+      coverage = world.defs.plants[plant.kind].wall
+        ? NO_CELLS
+        : plantCoverage(world, plant.kind, plant.x, plant.y)
     }
     return coverage
   }

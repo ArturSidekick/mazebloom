@@ -155,10 +155,16 @@ function bonus(id: BonusId, patch: Partial<TrayBonus>): TrayBonus {
 }
 
 function chip(insect: InsectId, count: number, entrance: number): WaveChip {
-  return { insect, name: INSECTS[insect].name, count, entrance }
+  return { insect, name: INSECTS[insect].name, size: INSECTS[insect].size, count, entrance }
 }
 
-/** The busiest wave the campaign has: six groups from two burrows. */
+/**
+ * A busy wave: six groups from two burrows, three species each. It is NOT the busiest the campaign has:
+ * a burrow that sends four species makes a chip that breaks onto a second line on a phone, and the Call
+ * button grows by that line (hud.css, .mb-chip). In the crowded tray at 360 x 640 that leaves the field
+ * under the 300 px the layout promises, which no shipping level shows, because none has a crowded tray.
+ * What the crowded Call button does with such a wave is to be decided before a level has both.
+ */
 const BIG_WAVE: WaveChip[] = [
   chip('shield', 2, 1),
   chip('aphid', 20, 1),

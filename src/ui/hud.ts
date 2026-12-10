@@ -83,6 +83,9 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   root.addEventListener('touchstart', () => {}, { passive: true })
 
   window.addEventListener('resize', relayout)
+  // A face that arrives after the first frame resizes the text in the selection panel and the caption,
+  // and nothing above notices: the bars keep their size whatever the font (hud.css).
+  document.fonts?.addEventListener('loadingdone', relayout)
   if (typeof ResizeObserver === 'function') {
     const observer = new ResizeObserver(relayout)
     observer.observe(root)

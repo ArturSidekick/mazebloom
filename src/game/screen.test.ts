@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { hashWorld, plantAtCell, step } from '../sim/index.ts'
-import type { Command, World } from '../sim/types.ts'
+import type { Command, GameDefs, World } from '../sim/types.ts'
 import { growNote, reasonText, SELL_NOTE_FULL, SELL_NOTE_WAVE } from './reasons.ts'
 import { defaultSave, recordWin } from './save.ts'
 import {
@@ -68,7 +68,9 @@ describe('playingHud', () => {
       toast: null,
       caption: null,
     })
-    expect(hud.nextWave).toEqual([{ insect: 'ant', name: 'Garden Ant', count: 6, entrance: 1 }])
+    expect(hud.nextWave).toEqual([
+      { insect: 'ant', name: 'Garden Ant', size: TEST_DEFS.insects.ant.size, count: 6, entrance: 1 },
+    ])
   })
 
   it('lists the tray in level order with hotkeys, prices and what is in hand', () => {
@@ -137,9 +139,18 @@ describe('playingHud', () => {
     const hud = playingHud(world, ui())
     expect(hud.call).toEqual({ kind: 'rush', enabled: true, bonus: TEST_RULES.rushBonus })
     expect(hud.nextWave).toEqual([
-      { insect: 'ant', name: 'Garden Ant', count: 8, entrance: 2 },
-      { insect: 'rove', name: 'Rove Beetle', count: 4, entrance: 1 },
+      { insect: 'ant', name: 'Garden Ant', size: TEST_DEFS.insects.ant.size, count: 8, entrance: 2 },
+      { insect: 'rove', name: 'Rove Beetle', size: TEST_DEFS.insects.rove.size, count: 4, entrance: 1 },
     ])
+  })
+
+  it('the next wave carries each insect by the name and body size its world gives it', () => {
+    // The tray draws the wave's icons by this size; the shipping roster's would be another level's.
+    const defs = structuredClone(TEST_DEFS) as GameDefs
+    defs.insects.ant.name = 'Sugar Ant'
+    defs.insects.ant.size = 0.93
+    const hud = playingHud(createWorld(FIRST, 1, defs), ui())
+    expect(hud.nextWave).toEqual([{ insect: 'ant', name: 'Sugar Ant', size: 0.93, count: 6, entrance: 1 }])
   })
 
   it('counts the bugs still to come as well as those on the field', () => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TEST_DEFS } from '../sim/fixtures.ts'
 import type { SimEvent } from '../sim/types.ts'
 import { createAudio } from './engine.ts'
 import { SOUND_IDS } from './sounds.ts'
@@ -12,13 +13,13 @@ const battle: SimEvent[] = [
 function exerciseEverything(): void {
   const audio = createAudio()
   for (const id of SOUND_IDS) audio.play(id, { pitch: 2, volume: 0.5 })
-  audio.onEvents(battle)
+  audio.onEvents(battle, TEST_DEFS)
   audio.suspend()
   audio.resume()
   audio.unlock()
   audio.unlock()
   for (const id of SOUND_IDS) audio.play(id)
-  audio.onEvents(battle)
+  audio.onEvents(battle, TEST_DEFS)
   audio.setMuted(true)
   audio.play('pop')
   audio.suspend()
@@ -69,7 +70,7 @@ describe('createAudio without Web Audio', () => {
     )
     const audio = createAudio()
     audio.play('tap')
-    audio.onEvents(battle)
+    audio.onEvents(battle, TEST_DEFS)
     audio.suspend()
     audio.resume()
     expect(created).not.toHaveBeenCalled()

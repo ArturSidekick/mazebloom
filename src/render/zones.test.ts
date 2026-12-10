@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { TICK_RATE } from '../sim/constants.ts'
+import { TEST_DEFS } from '../sim/fixtures.ts'
 import type { World, Zone } from '../sim/types.ts'
 import type { Camera } from './camera.ts'
 import { recorder } from './recording.ts'
@@ -74,7 +75,7 @@ describe('flameStrength', () => {
 })
 
 describe('drawZones', () => {
-  const world = (zones: Zone[]): World => ({ zones }) as unknown as World
+  const world = (zones: Zone[]): World => ({ zones, defs: TEST_DEFS }) as unknown as World
 
   it('draws spray in pale teal and fire in cream and yellow, never red', () => {
     for (const still of [false, true]) {

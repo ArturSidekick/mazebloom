@@ -241,13 +241,15 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
   const setPlantCols = styleSetter(root, '--plant-cols')
   const setManyTools = attrSetter(root, 'data-many-tools')
 
-  // insect icons are kept by burrow and species, so a new wave reuses the canvases it can
+  // Insect icons are kept by burrow, species and body size, so a new wave reuses the canvases it can.
+  // The size is the one the level plays by (the HUD is told it), not the shipping roster's: it sets the
+  // weight of the icon's lines, and a level on other definitions must not show the shipping ones.
   const insectIcons = new Map<string, HTMLCanvasElement>()
-  function insect(kind: InsectId, entrance: number): HTMLCanvasElement {
-    const id = `${kind}@${entrance}`
+  function insect(kind: InsectId, entrance: number, size: number): HTMLCanvasElement {
+    const id = `${kind}@${entrance}@${size}`
     let icon = insectIcons.get(id)
     if (!icon) {
-      icon = insectIcon(kind, 20)
+      icon = insectIcon(kind, 20, size)
       insectIcons.set(id, icon)
     }
     return icon
@@ -312,7 +314,7 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
                 el(
                   'span',
                   'mb-chip__bugs',
-                  insect(item.insect, group.entrance),
+                  insect(item.insect, group.entrance, item.size),
                   el('span', 'mb-num', String(item.count)),
                 ),
               ),

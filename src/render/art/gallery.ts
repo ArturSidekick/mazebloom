@@ -185,7 +185,7 @@ function wallTiles(): Tile[] {
         for (let i = 0; i < cells.length; i += 2) {
           at(ctx, cells[i]!, cells[i + 1]!, () => drawPlant(ctx, 'bramblet', plantPose(px, t + i)))
         }
-        at(ctx, 1, 1, () => drawInsect(ctx, 'ant', insectPose('ant', px, t)))
+        at(ctx, 1, 1, () => drawInsect(ctx, 'ant', INSECTS.ant.size, insectPose('ant', px, t)))
       },
     },
     {
@@ -214,6 +214,7 @@ function insectTiles(kind: InsectId): Tile[] {
         drawInsect(
           ctx,
           kind,
+          INSECTS[kind].size,
           insectPose(kind, px, t, { walked: i * 0.07 + (frozen ? 0 : t * INSECTS[kind].speed) }),
         ),
     })
@@ -230,7 +231,7 @@ function insectTiles(kind: InsectId): Tile[] {
       w: 1.6,
       h: 1,
       ox: 0.95,
-      draw: (ctx, px, t) => drawInsect(ctx, kind, insectPose(kind, px, t, over)),
+      draw: (ctx, px, t) => drawInsect(ctx, kind, INSECTS[kind].size, insectPose(kind, px, t, over)),
     })
   }
   // The hard case: a sprayed bug is always seen against the pale cloud that sprayed it.
@@ -244,7 +245,7 @@ function insectTiles(kind: InsectId): Tile[] {
       ctx.fillStyle = PALETTE.spray
       ctx.fillRect(-2, -2, 4, 4)
       ctx.globalAlpha = 1
-      drawInsect(ctx, kind, insectPose(kind, px, t, { sprayed: true }))
+      drawInsect(ctx, kind, INSECTS[kind].size, insectPose(kind, px, t, { sprayed: true }))
     },
   })
   return tiles
@@ -256,7 +257,8 @@ function shapeTiles(): Tile[] {
     w: 1.1,
     h: 1,
     silhouette: true,
-    draw: (ctx: Ctx, px: number, t: number) => drawInsect(ctx, kind, insectPose(kind, px, t)),
+    draw: (ctx: Ctx, px: number, t: number) =>
+      drawInsect(ctx, kind, INSECTS[kind].size, insectPose(kind, px, t)),
   }))
   for (const kind of PLANT_IDS) {
     tiles.push({
@@ -278,7 +280,7 @@ function shapeTiles(): Tile[] {
           -1.2 + (i % 8) * 0.34 + ((i * 7) % 3) * 0.04,
           -0.2 + Math.floor(i / 8) * 0.42 + (i % 3) * 0.05,
         )
-        drawInsect(ctx, 'aphid', insectPose('aphid', px, t + i * 0.31))
+        drawInsect(ctx, 'aphid', INSECTS.aphid.size, insectPose('aphid', px, t + i * 0.31))
         ctx.restore()
       }
     },
@@ -414,7 +416,7 @@ function sceneTile(): Tile {
         )
       })
       for (const [kind, x, y, turn, over] of bugs) {
-        at(x, y, turn, () => drawInsect(ctx, kind, insectPose(kind, px, t + x + y, over)))
+        at(x, y, turn, () => drawInsect(ctx, kind, INSECTS[kind].size, insectPose(kind, px, t + x + y, over)))
       }
       at(8, 2, 0, () =>
         drawApple(ctx, { px, t, bitesLeft: 14, maxBites: 20, lookX: -0.9, lookY: 0.4, fear: 0.4, flinch: 0 }),

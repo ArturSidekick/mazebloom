@@ -45,3 +45,19 @@ export const ODD_DEFS: GameDefs = {
   ...TEST_DEFS,
   plants: { ...TEST_DEFS.plants, bramblet: { ...TEST_DEFS.plants.bramblet, cost: 7 } },
 }
+
+/**
+ * TEST_DEFS with a Bramblet that is no wall but strikes along a line of two cells: a hedge unlike the
+ * fixtures' and the shipping one, to see that the field is drawn by the definitions a level plays by.
+ */
+export const STRIKING_HEDGE_DEFS: GameDefs = {
+  ...TEST_DEFS,
+  plants: {
+    ...TEST_DEFS.plants,
+    bramblet: {
+      ...TEST_DEFS.plants.bramblet,
+      wall: false,
+      attack: { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 },
+    },
+  },
+}

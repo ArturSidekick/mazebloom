@@ -17,6 +17,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { LEVELS } from '../data/levels.ts'
+import { importsIn, RULE_ALIASES, type Import } from '../sim/guardkit.ts'
 
 const GAME = new URL('.', import.meta.url)
 const E2E = new URL('../../e2e/', import.meta.url)
@@ -35,48 +36,16 @@ const CAMPAIGN_E2E: Record<string, string> = {
   'soak.spec.ts': "the bots' builds replayed on every shipping level, and all that follows a win",
   'layout.spec.ts': 'sweeps the shapes of the shipping levels at every screen size',
   'hud.spec.ts': "the HUD review page, whose menu is built from the campaign's levels",
-}
-
-const RULE_ALIASES = [
-  'SELL_REFUND',
-  'WAVE_CLEAR_BASE',
-  'WAVE_CLEAR_PER_WAVE',
-  'RUSH_BONUS',
-  'ROOTING_SECONDS',
-  'MID_WAVE_DETOUR_CAP',
-  'JAR_FULL',
-  'JAR_PER_WAVE',
-  'BONUS_COOLDOWN_SECONDS',
-]
-
-interface Import {
-  names: string[]
-  from: string
+  'scenes.spec.ts': 'the renderer review page, whose scenes are staged on the shipping levels',
 }
 
 function filesIn(dir: URL, suffix: string): string[] {
   return (readdirSync(dir) as string[]).filter((name) => name.endsWith(suffix)).sort()
 }
 
-/** Every static import and re-export of a file, and every dynamic import (with no names). */
+/** Every import of a file (see guardkit.ts: renamed imports and either quote are read too). */
 function importsOf(dir: URL, name: string): Import[] {
-  const source = readFileSync(new URL(name, dir), 'utf8')
-  const found: Import[] = []
-  const clause =
-    /^(?:import|export)\s+(?:type\s+)?(\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+'([^']+)'/gm
-  for (const m of source.matchAll(clause)) {
-    const braces = /\{([^}]*)\}/.exec(m[1]!)
-    const names = braces
-      ? braces[1]!
-          .split(',')
-          .map((n) => n.trim().replace(/^type\s+/, ''))
-          .filter(Boolean)
-      : [m[1]!.trim()]
-    found.push({ names, from: m[2]! })
-  }
-  for (const m of source.matchAll(/^import\s+'([^']+)'/gm)) found.push({ names: [], from: m[1]! })
-  for (const m of source.matchAll(/\bimport\(\s*'([^']+)'/g)) found.push({ names: [], from: m[1]! })
-  return found
+  return importsIn(readFileSync(new URL(name, dir), 'utf8'))
 }
 
 /** Imports that reach the shipping numbers: src/data, src/bot, or a rule alias of constants.ts. */

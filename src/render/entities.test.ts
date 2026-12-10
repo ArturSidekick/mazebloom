@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { INSECTS, INSECT_IDS } from '../data/insects.ts'
 import { TEST_DEFS, TEST_LEVELS, wave } from '../sim/fixtures.ts'
 import { createWorld as createWorldWith, step } from '../sim/index.ts'
-import type { LevelDef, World } from '../sim/types.ts'
+import type { InsectId, LevelDef, World } from '../sim/types.ts'
 import { INSECT_HALF_SPAN } from './art/index.ts'
 import { fitCamera, gridToScreen } from './camera.ts'
 import { createEntities } from './entities.ts'
@@ -15,6 +14,8 @@ const area = { x: 0, y: 0, width: 800, height: 600 }
 // a burrow's heading, a plant that can be paid for) stay put whatever the shipping balance becomes.
 const [FIRST, TWIN, ROCKERY] = TEST_LEVELS as [LevelDef, LevelDef, LevelDef]
 const createWorld = (level: LevelDef): World => createWorldWith(level, 1, TEST_DEFS)
+const INSECTS = TEST_DEFS.insects
+const INSECT_IDS = Object.keys(INSECTS) as InsectId[]
 
 /** First Furrow with one Lancegrass by the trail and a wave of the given insects. */
 function fight(group: string): World {

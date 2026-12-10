@@ -179,7 +179,7 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
     const events = world.events
     if (events.length > 0) {
       deps.renderer.onEvents(events, world)
-      deps.audio.onEvents(events)
+      deps.audio.onEvents(events, world.defs)
       for (const e of events) react(e)
       events.length = 0
     }

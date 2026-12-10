@@ -92,6 +92,7 @@ function waveChips(world: World): WaveChip[] | null {
   return groups.map((group) => ({
     insect: group.insect,
     name: world.defs.insects[group.insect].name,
+    size: world.defs.insects[group.insect].size,
     count: group.count,
     entrance: group.entrance + 1,
   }))

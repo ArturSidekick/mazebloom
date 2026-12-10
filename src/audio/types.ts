@@ -1,7 +1,7 @@
 /**
  * The audio contract. Every sound is synthesized with the Web Audio API; there are no audio files.
  */
-import type { SimEvent } from '../sim/types.ts'
+import type { GameDefs, SimEvent } from '../sim/types.ts'
 
 /** Sounds the UI can ask for directly. Battle sounds come from sim events (see AudioEngine.onEvents). */
 export type SoundId =
@@ -45,9 +45,10 @@ export interface AudioEngine {
   play(id: SoundId, options?: PlayOptions): void
   /**
    * Turns a batch of sim events into sound. It rate-limits (a pack of aphids dying must not become
-   * noise), varies pitch slightly, and raises pitch along a kill streak.
+   * noise), varies pitch slightly, and raises pitch along a kill streak. `defs` are the definitions of
+   * the world the events came from (world.defs): they say which plant is a wall and what a bonus does.
    */
-  onEvents(events: readonly SimEvent[]): void
+  onEvents(events: readonly SimEvent[], defs: GameDefs): void
   /** Silence everything while the game is paused or the tab is hidden, and come back afterwards. */
   suspend(): void
   resume(): void

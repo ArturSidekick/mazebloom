@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BONUS_IDS } from '../../data/bonuses.ts'
-import { INSECT_IDS } from '../../data/insects.ts'
-import { PLANT_IDS } from '../../data/plants.ts'
+import { TEST_DEFS } from '../../sim/fixtures.ts'
+import type { BonusId, InsectId, PlantId } from '../../sim/types.ts'
 import { INSECT_ACCENT, PALETTE } from '../palette.ts'
 import {
   APPLE_STAGES,
@@ -21,6 +20,12 @@ import {
 } from './index.ts'
 import { lanceLength, lashOut } from './plants.ts'
 import { popScale } from './shared.ts'
+
+// The roster of the frozen fixtures; the art covers every species, plant and bonus there is.
+const PLANT_IDS = Object.keys(TEST_DEFS.plants) as PlantId[]
+const INSECT_IDS = Object.keys(TEST_DEFS.insects) as InsectId[]
+const BONUS_IDS = Object.keys(TEST_DEFS.bonuses) as BonusId[]
+const size = (kind: InsectId): number => TEST_DEFS.insects[kind].size
 
 /**
  * Node has no canvas, so the sprites draw onto a recorder that accepts any context method and any
@@ -234,7 +239,7 @@ describe('drawInsect', () => {
         },
       ) as CanvasRenderingContext2D
       const pose = { px: 1 / 48, t: 1, walked: 1.1, hp: 1, slowed: false, burning: false, sprayed: true }
-      drawInsect(ctx, kind, pose)
+      drawInsect(ctx, kind, size(kind), pose)
       // The only spray-coloured fill is the beads, and no spray-coloured shape is as big as the body.
       expect(fills.filter((c) => c === PALETTE.spray)).toHaveLength(1)
       expect(fills.indexOf(PALETTE.spray)).toBeGreaterThan(fills.indexOf(INSECT_ACCENT[kind]))
@@ -260,7 +265,7 @@ describe('drawInsect', () => {
               }
               expectNoRed(
                 kind,
-                check(`${kind} ${JSON.stringify(pose)}`, (ctx) => drawInsect(ctx, kind, pose)),
+                check(`${kind} ${JSON.stringify(pose)}`, (ctx) => drawInsect(ctx, kind, size(kind), pose)),
               )
             }
           }
@@ -272,7 +277,10 @@ describe('drawInsect', () => {
   it('keeps a healthy insect cheap, and the aphid cheapest of all', () => {
     const pose = { px: 1 / 48, t: 1, walked: 1.1, hp: 1, slowed: false, burning: false, sprayed: false }
     const calls = Object.fromEntries(
-      INSECT_IDS.map((kind) => [kind, check(kind, (ctx) => drawInsect(ctx, kind, pose), 110).calls]),
+      INSECT_IDS.map((kind) => [
+        kind,
+        check(kind, (ctx) => drawInsect(ctx, kind, size(kind), pose), 110).calls,
+      ]),
     )
     expect(calls['aphid']).toBeLessThanOrEqual(40)
     for (const kind of INSECT_IDS) expect(calls['aphid']).toBeLessThanOrEqual(calls[kind]!)

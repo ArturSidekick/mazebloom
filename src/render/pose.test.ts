@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { INSECTS, INSECT_IDS } from '../data/insects.ts'
-import { PLANTS, PLANT_IDS } from '../data/plants.ts'
 import { TICK_RATE } from '../sim/constants.ts'
 import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
 import { createWorld, step } from '../sim/index.ts'
-import type { Heading, Insect, InsectId, Plant } from '../sim/types.ts'
+import type { Heading, Insect, InsectId, Plant, PlantId } from '../sim/types.ts'
 import { INSECT_HALF_SPAN } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import {
@@ -39,6 +37,10 @@ import {
 
 // First Furrow of the frozen fixtures (src/sim/fixtures.ts): a retune moves nothing here.
 const FIRST = TEST_LEVELS[0]!
+const INSECTS = TEST_DEFS.insects
+const INSECT_IDS = Object.keys(INSECTS) as InsectId[]
+const PLANTS = TEST_DEFS.plants
+const PLANT_IDS = Object.keys(PLANTS) as PlantId[]
 const upright: Camera = { cell: 40, originX: 0, originY: 0, cols: 9, rows: 9, transposed: false }
 const flipped: Camera = { ...upright, transposed: true }
 
@@ -250,18 +252,21 @@ describe('lanes', () => {
 
   it('leave every species inside a trail one cell wide, the broad ones nearest the middle', () => {
     const feet = (kind: InsectId): number => INSECT_HALF_SPAN[kind] * INSECTS[kind].size
+    const spread = (kind: InsectId): number => laneSpread(kind, INSECTS[kind].size)
     for (const kind of INSECT_IDS) {
-      expect(laneSpread(kind)).toBeGreaterThan(0)
-      expect(laneSpread(kind) + feet(kind)).toBeLessThanOrEqual(0.5)
+      expect(spread(kind)).toBeGreaterThan(0)
+      expect(spread(kind) + feet(kind)).toBeLessThanOrEqual(0.5)
     }
     // Ordered by the roster's own sizes, so a resized species needs no edit here: the broader, the nearer
     // the middle, and the narrowest walks right up to the margin.
     const byFeet = [...INSECT_IDS].sort((a, b) => feet(a) - feet(b))
     for (let i = 1; i < byFeet.length; i++) {
-      expect(laneSpread(byFeet[i]!)).toBeLessThanOrEqual(laneSpread(byFeet[i - 1]!))
+      expect(spread(byFeet[i]!)).toBeLessThanOrEqual(spread(byFeet[i - 1]!))
     }
-    expect(laneSpread(byFeet.at(-1)!)).toBeLessThan(laneSpread(byFeet[0]!))
-    expect(laneSpread(byFeet[0]!) + feet(byFeet[0]!)).toBeCloseTo(0.5 - LANE_MARGIN)
+    expect(spread(byFeet.at(-1)!)).toBeLessThan(spread(byFeet[0]!))
+    expect(spread(byFeet[0]!) + feet(byFeet[0]!)).toBeCloseTo(0.5 - LANE_MARGIN)
+    // A bigger body of the same species leaves it less room.
+    expect(laneSpread('ant', 0.6)).toBeLessThan(laneSpread('ant', 0.4))
   })
 
   it('fan out from the burrow over the first cells', () => {
@@ -380,7 +385,7 @@ describe('health bars', () => {
       if (attack.kind === 'line' || attack.kind === 'ring') blows.push(attack.damage)
     }
     expect(blows.length).toBeGreaterThan(0)
-    expect(weakestHit()).toBe(Math.min(...blows))
+    expect(weakestHit(PLANTS)).toBe(Math.min(...blows))
   })
 })
 

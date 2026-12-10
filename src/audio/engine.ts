@@ -2,7 +2,7 @@
  * The live sound engine. Before unlock(), and wherever Web Audio does not exist, every method is a
  * silent no-op that never throws.
  */
-import type { SimEvent } from '../sim/types.ts'
+import type { GameDefs, SimEvent } from '../sim/types.ts'
 import { createEventSoundState, eventsToSounds, type EventSoundState } from './events.ts'
 import { makeNoiseBuffer, renderSound } from './sounds.ts'
 import type { AudioEngine, PlayOptions, SoundId } from './types.ts'
@@ -149,10 +149,10 @@ export function createAudio(): AudioEngine {
         // a sound must never break the game
       }
     },
-    onEvents(events: readonly SimEvent[]) {
+    onEvents(events: readonly SimEvent[], defs: GameDefs) {
       if (!ctx || muted || suspended || events.length === 0) return
       try {
-        const r = eventsToSounds(events, eventState, ctx.currentTime)
+        const r = eventsToSounds(events, eventState, ctx.currentTime, defs)
         eventState = r.state
         for (const req of r.requests) start(req.id, req.pitch, req.volume)
       } catch {

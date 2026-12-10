@@ -1,6 +1,10 @@
 /**
  * Sprites as small canvases for the DOM HUD (plant cards, wave previews, the bonus tray, the dew
  * counter). They are still pictures of the same draw functions, so the HUD can never drift from the field.
+ *
+ * The one place outside the dev pages where the renderer reads src/data: the menu has no world, so its
+ * insect portrait takes the shipping body size. Every caller that has a world passes the size from it
+ * (the tray is told it with each wave), and src/render/isolation.test.ts holds the renderer to that.
  */
 import { INSECTS } from '../../data/insects.ts'
 import type { BonusId, InsectId, PlantId } from '../../sim/types.ts'
@@ -53,13 +57,25 @@ export function plantIcon(kind: PlantId, size: number): HTMLCanvasElement {
   )
 }
 
-/** Insects are drawn to fill the icon whatever their size on the field, heading up and to the right. */
-export function insectIcon(kind: InsectId, size: number): HTMLCanvasElement {
+/**
+ * Insects are drawn to fill the icon whatever their size on the field, heading up and to the right.
+ * `body` is the body length in cells (InsectDef.size of the world shown); it sets how heavy the lines
+ * are drawn, which is visible at chip size. Left out, it is the shipping roster's: for the menu only.
+ */
+export function insectIcon(kind: InsectId, size: number, body = INSECTS[kind].size): HTMLCanvasElement {
   return iconCanvas(
     size,
-    scaled(0.62 / INSECTS[kind].size, 0, (ctx, px) => {
+    scaled(0.62 / body, 0, (ctx, px) => {
       ctx.rotate(-0.4)
-      drawInsect(ctx, kind, { px, t: 0, walked: 0.07, hp: 1, slowed: false, burning: false, sprayed: false })
+      drawInsect(ctx, kind, body, {
+        px,
+        t: 0,
+        walked: 0.07,
+        hp: 1,
+        slowed: false,
+        burning: false,
+        sprayed: false,
+      })
     }),
   )
 }

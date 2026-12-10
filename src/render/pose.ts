@@ -1,13 +1,12 @@
 /**
  * Turns world state into the poses the art library draws. Pure: everything a sprite does on screen
  * follows from the world, the camera and the clock passed in, so it can be tested without a canvas.
+ * Unit numbers (a body size, a blow) are handed in from the world's definitions, never looked up here.
  */
-import { INSECTS } from '../data/insects.ts'
-import { PLANTS } from '../data/plants.ts'
 import { TICK_RATE } from '../sim/constants.ts'
 import type { Heading } from '../sim/grid.ts'
 import { DIR_X, DIR_Y } from '../sim/grid.ts'
-import type { Insect, InsectId, Plant, PlantId, World } from '../sim/types.ts'
+import type { Insect, InsectId, Plant, PlantDef, PlantId, World } from '../sim/types.ts'
 import { INSECT_HALF_SPAN } from './art/index.ts'
 import type { ApplePose, InsectPose, PlantPose } from './art/index.ts'
 import { hash01 } from './art/shared.ts'
@@ -19,8 +18,13 @@ export const POP_SECONDS = 0.18
 
 /**
  * How long each attack animation plays. The hit itself lands on the attack's tick, so the sprites strike
- * on their first frame and spend the rest holding and recovering (art/plants.ts); each fits inside the
- * plant's interval.
+ * on their first frame and spend the rest holding and recovering (art/plants.ts).
+ *
+ * Keyed by species, like the sprites: a strike is drawn art, and only the Lancegrass and the Coilvine
+ * have one. These are not unit numbers and are not read from world.defs. Two things follow for a world
+ * on other definitions: a plant that strikes faster than its animation runs starts it afresh at each
+ * blow, and a species given an attack it has no art for (a Bramblet that strikes) lands its damage with
+ * no strike frame. The sound does follow the attack's shape (audio/events.ts).
  */
 export const ATTACK_SECONDS: Record<PlantId, number> = {
   bramblet: 0,
@@ -128,10 +132,11 @@ export function laneOf(id: number): number {
 
 /**
  * How far either side of the route a species may be drawn, in cells: what its feet leave free of a
- * trail one cell wide. The broad Shield Bug hardly leaves the middle; small bugs use the whole width.
+ * trail one cell wide, for a body `size` cells long (its InsectDef.size). The broad Shield Bug hardly
+ * leaves the middle; small bugs use the whole width.
  */
-export function laneSpread(kind: InsectId): number {
-  return Math.max(LANE_MIN, 0.5 - LANE_MARGIN - INSECT_HALF_SPAN[kind] * INSECTS[kind].size)
+export function laneSpread(kind: InsectId, size: number): number {
+  return Math.max(LANE_MIN, 0.5 - LANE_MARGIN - INSECT_HALF_SPAN[kind] * size)
 }
 
 /** The share of its lane an insect has reached after walking `walked` cells from the burrow. */
@@ -183,11 +188,14 @@ export function laneOffset(
   return out
 }
 
-/** The weakest blow any plant deals: an insect with no more health than this never survives a hit. */
-export function weakestHit(): number {
+/**
+ * The weakest blow any of `plants` deals (a world's defs.plants): an insect with no more health than this
+ * never survives a hit.
+ */
+export function weakestHit(plants: Readonly<Record<PlantId, PlantDef>>): number {
   let least = Infinity
-  for (const id in PLANTS) {
-    const attack = PLANTS[id as PlantId].attack
+  for (const id in plants) {
+    const attack = plants[id as PlantId].attack
     if (attack.kind === 'line' || attack.kind === 'ring') least = Math.min(least, attack.damage)
   }
   return least
