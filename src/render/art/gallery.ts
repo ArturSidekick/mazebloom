@@ -104,7 +104,7 @@ function plantTiles(kind: PlantId): Tile[] {
     })
   }
   if (kind === 'coilvine') {
-    for (const still of [0.1, 0.3, 0.5, 0.7, 0.88]) {
+    for (const still of [0.03, 0.2, 0.4, 0.58, 0.8]) {
       tiles.push({
         label: `lash ${still}`,
         w: 2.6,
@@ -144,7 +144,7 @@ function plantTiles(kind: PlantId): Tile[] {
 }
 
 function lanceStrip(): Tile[] {
-  return [0.06, 0.16, 0.24, 0.4, 0.6, 0.85].map((attack) => ({
+  return [0.03, 0.08, 0.3, 0.5, 0.75, 0.9].map((attack) => ({
     label: `attack ${attack}`,
     w: 4.6,
     h: 1.1,
@@ -233,6 +233,20 @@ function insectTiles(kind: InsectId): Tile[] {
       draw: (ctx, px, t) => drawInsect(ctx, kind, insectPose(kind, px, t, over)),
     })
   }
+  // The hard case: a sprayed bug is always seen against the pale cloud that sprayed it.
+  tiles.push({
+    label: 'sprayed, in the cloud',
+    w: 1.6,
+    h: 1,
+    ox: 0.95,
+    draw: (ctx, px, t) => {
+      ctx.globalAlpha = 0.78
+      ctx.fillStyle = PALETTE.spray
+      ctx.fillRect(-2, -2, 4, 4)
+      ctx.globalAlpha = 1
+      drawInsect(ctx, kind, insectPose(kind, px, t, { sprayed: true }))
+    },
+  })
   return tiles
 }
 
@@ -421,7 +435,7 @@ const SECTIONS: Section[] = [
   {
     id: 'lance',
     title: 'Lancegrass thrust, frame by frame',
-    note: 'Anticipation, strike, hold, recovery across attack 0..1 (reach 3).',
+    note: 'Out on the first frame, hold, then home past rest and back, across attack 0..1 (reach 3).',
     tiles: lanceStrip(),
     sizes: [48],
   },

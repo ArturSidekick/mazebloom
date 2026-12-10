@@ -24,6 +24,9 @@ import type { ViewState } from './types.ts'
 /** Cells per second the chevrons march at. Slower than any insect, so it reads as a sign, not a bug. */
 export const TRAIL_SPEED = 0.7
 
+/** How strongly the trail shows while insects are walking it. */
+export const TRAIL_BUSY_ALPHA = 0.45
+
 /**
  * One look per burrow, told apart by rhythm and shape rather than colour: single chevrons, chevrons in
  * pairs, solid darts. A fourth burrow would reuse the first.
@@ -174,6 +177,9 @@ export function createTrail(): Trail {
 
       ctx.save()
       ctx.lineJoin = 'round'
+      // While insects walk it they show the route themselves, and bright marks under a crowd make
+      // every bug harder to pick out: the trail steps back, unless a placement is being previewed.
+      if (world.insects.length > 0 && !preview) ctx.globalAlpha = TRAIL_BUSY_ALPHA
       for (let i = 0; i < lanes; i++) {
         const current = world.routes[i]!
         const next = preview ? preview[i] : current

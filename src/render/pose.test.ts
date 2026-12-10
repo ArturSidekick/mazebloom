@@ -1,25 +1,40 @@
 import { describe, expect, it } from 'vitest'
+import { INSECTS, INSECT_IDS } from '../data/insects.ts'
 import { LEVELS } from '../data/levels.ts'
+import { PLANTS, PLANT_IDS } from '../data/plants.ts'
 import { TICK_RATE } from '../sim/constants.ts'
 import { createWorld, step } from '../sim/index.ts'
-import type { Insect, Plant } from '../sim/types.ts'
+import type { Heading, Insect, Plant } from '../sim/types.ts'
+import { INSECT_HALF_SPAN } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import {
   ATTACK_SECONDS,
+  BAR_FADE_SECONDS,
+  BAR_SECONDS,
   FEAR_RANGE,
+  LANE_FAN_CELLS,
+  LANE_MARGIN,
   POP_SECONDS,
+  STURDY_HITS,
   TURN_SECONDS,
   angleDelta,
+  barStrength,
   easeAngle,
   emergeScale,
   fearAt,
   fillApplePose,
   fillInsectPose,
   fillPlantPose,
+  laneFan,
+  laneOf,
+  laneOffset,
+  laneSpread,
   newApplePose,
   newInsectPose,
   newPlantPose,
   plantPhase,
+  weakestHit,
+  zoneRaisesBar,
 } from './pose.ts'
 
 const upright: Camera = { cell: 40, originX: 0, originY: 0, cols: 9, rows: 9, transposed: false }
@@ -191,6 +206,173 @@ describe('easeAngle', () => {
     expect(angleDelta(from, to)).toBeCloseTo(0.2)
     expect(angleDelta(0, Math.PI)).toBeCloseTo(Math.PI)
     expect(angleDelta(0.5, 0.5)).toBe(0)
+  })
+})
+
+describe('lanes', () => {
+  it('give every id one fixed lane between the edges of the route', () => {
+    for (let id = 0; id < 500; id++) {
+      const lane = laneOf(id)
+      expect(lane).toBeGreaterThanOrEqual(-1)
+      expect(lane).toBeLessThan(1)
+      expect(laneOf(id)).toBe(lane)
+    }
+  })
+
+  it('keep insects that appear together apart: neighbouring ids never share a lane', () => {
+    // Ids are handed out in spawn order, so a run of them is a pack, or two burrows firing in turn.
+    const closest = (run: number, stride: number): number => {
+      let least = Infinity
+      for (let first = 0; first < 400; first++) {
+        for (let a = 0; a < run; a++) {
+          for (let b = a + 1; b < run; b++) {
+            least = Math.min(least, Math.abs(laneOf(first + a * stride) - laneOf(first + b * stride)))
+          }
+        }
+      }
+      return least
+    }
+    expect(closest(2, 1)).toBeGreaterThan(0.7)
+    expect(closest(3, 1)).toBeGreaterThan(0.45)
+    expect(closest(5, 1)).toBeGreaterThan(0.25)
+    // Every second id: one of two burrows spawning in turn.
+    expect(closest(3, 2)).toBeGreaterThan(0.25)
+  })
+
+  it('use the whole trail over a crowd', () => {
+    const lanes = Array.from({ length: 100 }, (_, id) => laneOf(id)).sort((a, b) => a - b)
+    expect(lanes[0]!).toBeLessThan(-0.95)
+    expect(lanes[99]!).toBeGreaterThan(0.95)
+    for (let i = 1; i < 100; i++) expect(lanes[i]! - lanes[i - 1]!).toBeLessThan(0.06)
+  })
+
+  it('leave every species inside a trail one cell wide, the broad ones nearest the middle', () => {
+    for (const kind of INSECT_IDS) {
+      const feet = INSECT_HALF_SPAN[kind] * INSECTS[kind].size
+      expect(laneSpread(kind)).toBeGreaterThan(0)
+      expect(laneSpread(kind) + feet).toBeLessThanOrEqual(0.5)
+    }
+    expect(laneSpread('shield')).toBeLessThan(laneSpread('ant'))
+    expect(laneSpread('ant') + INSECT_HALF_SPAN.ant * INSECTS.ant.size).toBeCloseTo(0.5 - LANE_MARGIN)
+  })
+
+  it('fan out from the burrow over the first cells', () => {
+    expect(laneFan(0)).toBe(0)
+    expect(laneFan(-1)).toBe(0)
+    expect(laneFan(LANE_FAN_CELLS)).toBe(1)
+    expect(laneFan(40)).toBe(1)
+    let last = 0
+    for (let w = 0; w <= LANE_FAN_CELLS; w += 0.05) {
+      expect(laneFan(w)).toBeGreaterThanOrEqual(last)
+      last = laneFan(w)
+    }
+  })
+})
+
+describe('laneOffset', () => {
+  const out = { x: 0, y: 0 }
+  // North, east, south, west as (dx, dy), and the side to the right of each.
+  const right = [
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+  ] as const
+
+  it('is straight across the route on a straight stretch, to the right for a positive lane', () => {
+    for (const heading of [0, 1, 2, 3] as Heading[]) {
+      for (const progress of [0, 0.3, 0.5, 0.8, 1]) {
+        laneOffset(out, 0.2, heading, heading, heading, progress, false)
+        expect(out.x).toBeCloseTo(right[heading]![0] * 0.2)
+        expect(out.y).toBeCloseTo(right[heading]![1] * 0.2)
+        laneOffset(out, -0.2, -1, heading, -1, progress, false)
+        expect(out.x).toBeCloseTo(right[heading]![0] * -0.2)
+        expect(out.y).toBeCloseTo(right[heading]![1] * -0.2)
+      }
+    }
+  })
+
+  it('walks a line parallel to both legs of a corner, and meets itself at the corner', () => {
+    // East, then south: the corner is the origin. A positive lane is the inside of this turn.
+    for (const side of [0.25, -0.25]) {
+      for (let p = 0.5; p <= 1; p += 0.05) {
+        laneOffset(out, side, 1, 1, 2, p, false)
+        // Still `side` south of the first leg, however far the turn has come.
+        expect(out.y).toBeCloseTo(side)
+      }
+      for (let p = 0; p <= 0.5; p += 0.05) {
+        laneOffset(out, side, 1, 2, 2, p, false)
+        // Already `side` west of the second leg.
+        expect(out.x).toBeCloseTo(-side)
+      }
+      const before = { ...laneOffset(out, side, 1, 1, 2, 1, false) }
+      const after = { ...laneOffset(out, side, 1, 2, 2, 0, false) }
+      expect(before.x).toBeCloseTo(after.x)
+      expect(before.y).toBeCloseTo(after.y)
+      expect(before.x).toBeCloseTo(-side)
+      expect(before.y).toBeCloseTo(side)
+    }
+  })
+
+  it('never walks an insect backwards through a corner, on the inside or the outside', () => {
+    for (const side of [0.3, -0.3]) {
+      let lastX = -Infinity
+      for (let p = 0; p <= 1.0001; p += 0.02) {
+        // Along the first leg the sim's x runs from -1 to 0.
+        const x = p - 1 + laneOffset(out, side, 1, 1, 2, p, false).x
+        expect(x).toBeGreaterThanOrEqual(lastX)
+        lastX = x
+      }
+      let lastY = -Infinity
+      for (let p = 0; p <= 1.0001; p += 0.02) {
+        const y = p + laneOffset(out, side, 1, 2, 2, p, false).y
+        expect(y).toBeGreaterThanOrEqual(lastY)
+        lastY = y
+      }
+    }
+  })
+
+  it('closes in on the apple over the last step', () => {
+    laneOffset(out, 0.2, 1, 1, -1, 0, true)
+    expect(out.y).toBeCloseTo(0.2)
+    laneOffset(out, 0.2, 1, 1, -1, 1, true)
+    expect(out.y).toBeCloseTo(0.05)
+    expect(out.x).toBeCloseTo(0)
+  })
+})
+
+describe('health bars', () => {
+  it('never show for an insect that any single hit kills, at full health, or dead', () => {
+    expect(barStrength(8, 5, 0, 10)).toBe(0)
+    expect(barStrength(10, 5, 0, 10)).toBe(0)
+    expect(barStrength(27, 27, 0, 10)).toBe(0)
+    expect(barStrength(27, 0, 0, 10)).toBe(0)
+  })
+
+  it('show in full right after damage, fade at the end, and are gone after BAR_SECONDS', () => {
+    expect(barStrength(27, 17, 0, 10)).toBe(1)
+    expect(barStrength(27, 17, BAR_SECONDS - BAR_FADE_SECONDS, 10)).toBeCloseTo(1)
+    const fading = barStrength(27, 17, BAR_SECONDS - BAR_FADE_SECONDS / 2, 10)
+    expect(fading).toBeCloseTo(0.5)
+    expect(barStrength(27, 17, BAR_SECONDS, 10)).toBe(0)
+    expect(barStrength(27, 17, 60, 10)).toBe(0)
+    // Never raised at all (first sight of a wounded insect).
+    expect(barStrength(27, 17, Infinity, 10)).toBe(0)
+  })
+
+  it('are raised by a cloud or a fire only on the sturdy', () => {
+    expect(zoneRaisesBar(STURDY_HITS * 10, 10)).toBe(false)
+    expect(zoneRaisesBar(STURDY_HITS * 10 + 1, 10)).toBe(true)
+  })
+
+  it('take the weakest blow from the plants that deal one', () => {
+    const blows: number[] = []
+    for (const id of PLANT_IDS) {
+      const attack = PLANTS[id].attack
+      if (attack.kind === 'line' || attack.kind === 'ring') blows.push(attack.damage)
+    }
+    expect(blows.length).toBeGreaterThan(0)
+    expect(weakestHit()).toBe(Math.min(...blows))
   })
 })
 

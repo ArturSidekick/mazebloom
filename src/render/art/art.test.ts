@@ -19,6 +19,7 @@ import {
   insectIcon,
   plantIcon,
 } from './index.ts'
+import { lanceLength, lashOut } from './plants.ts'
 import { popScale } from './shared.ts'
 
 /**
@@ -169,7 +170,79 @@ describe('drawPlant', () => {
   })
 })
 
+describe('attacks land with the hit', () => {
+  // The sim deals the damage on the tick an attack starts, and the first frame drawn after it shows
+  // the attack one tick in. The weapon has to be there on that frame, not a wind-up later.
+  const TICK = 1 / 60
+
+  it('has the Lancegrass blade nearly at its reach on the first frame, all the way on the second', () => {
+    const rest = 0.44
+    for (const reach of [1, 2.5, 4]) {
+      const first = TICK / 0.4
+      expect(lanceLength(first, rest, reach)).toBeGreaterThan(0.9 * reach)
+      expect(lanceLength(2 * first, rest, reach)).toBe(reach)
+      // Held out for at least six frames, so it is seen at 60 frames a second.
+      expect(lanceLength(8 * first, rest, reach)).toBe(reach)
+    }
+  })
+
+  it('brings the blade home to rest without ever reaching past the strike or collapsing', () => {
+    const rest = 0.44
+    expect(lanceLength(0, rest, 3)).toBe(rest)
+    expect(lanceLength(1, rest, 3)).toBe(rest)
+    expect(lanceLength(0.999, rest, 3)).toBeCloseTo(rest, 1)
+    for (const attack of UNIT) {
+      const len = lanceLength(attack, rest, 3)
+      expect(len).toBeLessThanOrEqual(3)
+      expect(len).toBeGreaterThan(rest * 0.8)
+    }
+    // A strike at nothing further than the blade itself never shortens below the recoil either.
+    for (const attack of UNIT) expect(lanceLength(attack, rest, 0)).toBeGreaterThan(rest * 0.8)
+  })
+
+  it('has the Coilvine tail flung out on the first frame and drawn in before the coil settles', () => {
+    expect(lashOut(0)).toBe(0)
+    expect(lashOut(TICK / 0.6)).toBeGreaterThan(0.6)
+    expect(lashOut((3 * TICK) / 0.6)).toBe(1)
+    expect(lashOut(0.3)).toBe(1)
+    expect(lashOut(0.7)).toBe(0)
+    expect(lashOut(1)).toBe(0)
+    for (const attack of UNIT) {
+      expect(lashOut(attack)).toBeGreaterThanOrEqual(0)
+      expect(lashOut(attack)).toBeLessThanOrEqual(1)
+    }
+  })
+})
+
 describe('drawInsect', () => {
+  it('lays nothing over a sprayed insect: its ink and its accent are drawn last but for the beads', () => {
+    // The old haze was a pale oval filled over the whole body, which turned every species grey.
+    for (const kind of INSECT_IDS) {
+      const fills: string[] = []
+      const ellipses: number[][] = []
+      const ctx = new Proxy(
+        {},
+        {
+          get: (_t, prop) => {
+            if (prop === 'ellipse') return (...args: number[]) => ellipses.push(args)
+            return () => undefined
+          },
+          set: (_t, prop, value) => {
+            if (prop === 'fillStyle') fills.push(String(value))
+            return true
+          },
+        },
+      ) as CanvasRenderingContext2D
+      const pose = { px: 1 / 48, t: 1, walked: 1.1, hp: 1, slowed: false, burning: false, sprayed: true }
+      drawInsect(ctx, kind, pose)
+      // The only spray-coloured fill is the beads, and no spray-coloured shape is as big as the body.
+      expect(fills.filter((c) => c === PALETTE.spray)).toHaveLength(1)
+      expect(fills.indexOf(PALETTE.spray)).toBeGreaterThan(fills.indexOf(INSECT_ACCENT[kind]))
+      const body = ellipses.filter((e) => e[0] === 0 && e[1] === 0 && e[2] === 0.5)
+      expect(body).toEqual([])
+    }
+  })
+
   it('draws every insect at every walk phase and in every combination of states, without red', () => {
     for (const kind of INSECT_IDS) {
       for (const px of PX) {

@@ -2,9 +2,13 @@
  * Turns world state into the poses the art library draws. Pure: everything a sprite does on screen
  * follows from the world, the camera and the clock passed in, so it can be tested without a canvas.
  */
+import { INSECTS } from '../data/insects.ts'
+import { PLANTS } from '../data/plants.ts'
 import { TICK_RATE } from '../sim/constants.ts'
 import type { Heading } from '../sim/grid.ts'
-import type { Insect, Plant, PlantId, World } from '../sim/types.ts'
+import { DIR_X, DIR_Y } from '../sim/grid.ts'
+import type { Insect, InsectId, Plant, PlantId, World } from '../sim/types.ts'
+import { INSECT_HALF_SPAN } from './art/index.ts'
 import type { ApplePose, InsectPose, PlantPose } from './art/index.ts'
 import { hash01 } from './art/shared.ts'
 import type { Camera } from './camera.ts'
@@ -14,8 +18,9 @@ import { gridToScreen, headingToScreenAngle } from './camera.ts'
 export const POP_SECONDS = 0.18
 
 /**
- * How long each attack animation plays. The hit itself lands on the attack's tick; the sprite's wind-up
- * is short enough that blade and spark still read as one blow, and each fits inside the plant's interval.
+ * How long each attack animation plays. The hit itself lands on the attack's tick, so the sprites strike
+ * on their first frame and spend the rest holding and recovering (art/plants.ts); each fits inside the
+ * plant's interval.
  */
 export const ATTACK_SECONDS: Record<PlantId, number> = {
   bramblet: 0,
@@ -33,8 +38,21 @@ export const FLINCH_SECONDS = 0.35
 /** Seconds the drawn heading of an insect takes to settle after a corner (to within a few percent). */
 export const TURN_SECONDS = 0.15
 
-/** Sideways spread of a pack, in cells either side of the route. */
-export const LANE_SPREAD = 0.17
+/** Feet stay this far inside the edge of the trail's cells, so no insect walks on a plant. */
+export const LANE_MARGIN = 0.07
+
+/** Even the broadest insect is drawn this far off the route at most, so two of them never coincide. */
+export const LANE_MIN = 0.05
+
+/** An insect fans out to its lane over this many cells from the burrow. */
+export const LANE_FAN_CELLS = 0.8
+
+/** A health bar stays up this long after damage last raised it, the last part of it fading. */
+export const BAR_SECONDS = 1.4
+export const BAR_FADE_SECONDS = 0.3
+
+/** An insect with more health than this many of the weakest blow is sturdy; see zoneRaisesBar. */
+export const STURDY_HITS = 4
 
 export function newPlantPose(): PlantPose {
   return { px: 0, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1 }
@@ -95,6 +113,105 @@ export function fillInsectPose(pose: InsectPose, insect: Insect, time: number, c
   pose.burning = insect.inFire || insect.ablaze > 0
   pose.sprayed = insect.inSpray
   return pose
+}
+
+/**
+ * Which lane an insect walks in, from -1 (far left of the route) to 1 (far right), fixed for its id.
+ * Insects with neighbouring ids appear together and meet where trails join, so the lanes follow the
+ * golden-ratio sequence: any run of consecutive ids is spread evenly across the trail, never clumped
+ * the way random lanes are. Drawing only; the sim's position is the middle of the trail for all of them.
+ */
+export function laneOf(id: number): number {
+  const turns = id * 0.6180339887498949
+  return 2 * (turns - Math.floor(turns)) - 1
+}
+
+/**
+ * How far either side of the route a species may be drawn, in cells: what its feet leave free of a
+ * trail one cell wide. The broad Shield Bug hardly leaves the middle; small bugs use the whole width.
+ */
+export function laneSpread(kind: InsectId): number {
+  return Math.max(LANE_MIN, 0.5 - LANE_MARGIN - INSECT_HALF_SPAN[kind] * INSECTS[kind].size)
+}
+
+/** The share of its lane an insect has reached after walking `walked` cells from the burrow. */
+export function laneFan(walked: number): number {
+  const k = Math.max(0, Math.min(1, walked / LANE_FAN_CELLS))
+  return k * k * (3 - 2 * k)
+}
+
+export interface LaneOffset {
+  x: number
+  y: number
+}
+
+/**
+ * Where an insect in a lane `side` cells to the right of the route is drawn, relative to its position
+ * in the sim, in grid cells. It walks a line parallel to the route: `progress` runs 0..1 along a step
+ * with `heading`; `prev` and `next` are the headings of the steps before and after (-1 when unknown or
+ * none). Through a corner the lane keeps its distance from both legs, so the inside of a turn is short
+ * and the outside long, and a crowd wheels round a fold instead of pivoting on the spot. On the last
+ * step (`last`) the lanes close in on the apple.
+ */
+export function laneOffset(
+  out: LaneOffset,
+  side: number,
+  prev: Heading | -1,
+  heading: Heading,
+  next: Heading | -1,
+  progress: number,
+  last: boolean,
+): LaneOffset {
+  // The normal to the right of a heading (dx, dy) is (-dy, dx).
+  let nx = -DIR_Y[heading]
+  let ny = DIR_X[heading]
+  const p = Math.max(0, Math.min(1, progress))
+  if (p < 0.5) {
+    if (prev >= 0 && prev !== heading) {
+      const w = 1 - 2 * p
+      nx -= DIR_Y[prev as Heading] * w
+      ny += DIR_X[prev as Heading] * w
+    }
+  } else if (next >= 0 && next !== heading) {
+    const w = 2 * p - 1
+    nx -= DIR_Y[next as Heading] * w
+    ny += DIR_X[next as Heading] * w
+  }
+  const k = last ? side * (1 - 0.75 * p) : side
+  out.x = nx * k
+  out.y = ny * k
+  return out
+}
+
+/** The weakest blow any plant deals: an insect with no more health than this never survives a hit. */
+export function weakestHit(): number {
+  let least = Infinity
+  for (const id in PLANTS) {
+    const attack = PLANTS[id as PlantId].attack
+    if (attack.kind === 'line' || attack.kind === 'ring') least = Math.min(least, attack.damage)
+  }
+  return least
+}
+
+/**
+ * Whether damage from a zone (spray, fire) raises an insect's health bar. A blow from a plant always
+ * does, but a cloud hurts everything in it on every tick: there only the sturdy bugs, worth more than
+ * STURDY_HITS of the weakest blow, show their bar draining. The rest already wear the beads or the
+ * flames that say they are being hurt, and a bar over each would bury the crowd.
+ */
+export function zoneRaisesBar(maxHp: number, oneHit: number): boolean {
+  return maxHp > STURDY_HITS * oneHit
+}
+
+/**
+ * How strongly an insect's health bar shows, 0..1. Not at all for one that dies to any single hit (a
+ * bar over each Aphid is only noise), for one at full health, or once `sinceRaised` seconds have passed
+ * since damage last raised it: in a crowd only the bugs being fought carry a bar. It fades out at the end.
+ */
+export function barStrength(maxHp: number, hp: number, sinceRaised: number, oneHit: number): number {
+  if (maxHp <= oneHit || hp >= maxHp || hp <= 0) return 0
+  if (!(sinceRaised < BAR_SECONDS)) return 0
+  return Math.min(1, (BAR_SECONDS - sinceRaised) / BAR_FADE_SECONDS)
 }
 
 /** The difference b - a between two angles, folded into (-PI, PI]. */

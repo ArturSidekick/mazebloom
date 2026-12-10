@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { INSECTS, INSECT_IDS } from '../data/insects.ts'
 import { LEVELS, wave } from '../data/levels.ts'
 import { createWorld, step } from '../sim/index.ts'
 import type { World } from '../sim/types.ts'
-import { fitCamera } from './camera.ts'
+import { INSECT_HALF_SPAN } from './art/index.ts'
+import { fitCamera, gridToScreen } from './camera.ts'
 import { createEntities } from './entities.ts'
+import { BAR_SECONDS } from './pose.ts'
 import { fakeCanvas } from './recording.ts'
 
 const area = { x: 0, y: 0, width: 800, height: 600 }
@@ -55,6 +58,114 @@ describe('insects', () => {
     expect(world.insects[0]!.hp).toBeLessThan(world.insects[0]!.maxHp)
     expect(strokesWith('#B5D94C')).toBe(1)
     expect(strokesWith('#4A3F4F')).toBe(1)
+  })
+
+  it('drop the bar again a while after the last damage, and hold it through a pause', () => {
+    const world = fight('1S')
+    const cam = fitCamera(world.cols, world.rows, area)
+    const entities = createEntities(() => null)
+    const bars = (dt: number): boolean => {
+      const fake = fakeCanvas()
+      entities.drawInsects(fake.rec.ctx, world, cam, 0, dt)
+      return fake.rec.colours.has('#B5D94C')
+    }
+    expect(bars(0)).toBe(false)
+    for (let i = 0; i < 600 && world.insects[0]!.hp === world.insects[0]!.maxHp; i++) step(world)
+    expect(bars(1 / 60)).toBe(true)
+    // Paused (dt 0) the bar stays for as long as the player looks.
+    for (let i = 0; i < 600; i++) expect(bars(0)).toBe(true)
+    let shown = 0
+    while (shown < 600 && bars(1 / 60)) shown++
+    expect(shown / 60).toBeGreaterThan(BAR_SECONDS - 0.1)
+    expect(shown / 60).toBeLessThan(BAR_SECONDS + 0.1)
+    // The wound is still there; only fresh damage raises the bar again.
+    expect(world.insects[0]!.hp).toBeLessThan(world.insects[0]!.maxHp)
+    expect(bars(1 / 60)).toBe(false)
+  })
+
+  it('raise a bar on a small bug for a blow, but not for the spray that hurts a whole crowd', () => {
+    // A blow: the Lancegrass strikes an ant, and the renderer hears of it.
+    const struck = fight('1A')
+    const cam = fitCamera(struck.cols, struck.rows, area)
+    const entities = createEntities(() => null)
+    const bars = (world: World, layer = entities): boolean => {
+      const fake = fakeCanvas()
+      layer.drawInsects(fake.rec.ctx, world, cam, 0, 1 / 60)
+      return fake.rec.colours.has('#B5D94C')
+    }
+    let hit = false
+    for (let i = 0; i < 900 && !hit; i++) {
+      step(struck)
+      hit = struck.events.some((e) => e.type === 'hit') && struck.insects.length > 0
+      entities.onEvents(struck.events)
+      struck.events.length = 0
+      if (!hit) expect(bars(struck)).toBe(false)
+    }
+    expect(hit).toBe(true)
+    expect(bars(struck)).toBe(true)
+
+    // Spray alone: the ant loses health on every tick and shows no bar; a Shield Bug there does.
+    for (const [group, expected] of [
+      ['1A', false],
+      ['1S', true],
+    ] as const) {
+      const world = createWorld({ ...LEVELS[0]!, waves: [wave(group)] })
+      step(world, [{ type: 'call' }])
+      const sprayed = createEntities(() => null)
+      for (let i = 0; i < 90; i++) step(world)
+      expect(bars(world, sprayed)).toBe(false)
+      const bug = world.insects[0]!
+      step(world, [{ type: 'bonus', bonus: 'spray', x: Math.floor(bug.x), y: Math.floor(bug.y) }])
+      for (let i = 0; i < 20; i++) step(world)
+      expect(world.events.some((e) => e.type === 'rejected')).toBe(false)
+      expect(bug.hp).toBeLessThan(bug.maxHp)
+      expect(bug.hp).toBeGreaterThan(0)
+      expect(bars(world, sprayed)).toBe(expected)
+    }
+  })
+
+  it('draw broad species first and small ones on top, whatever order they came in', () => {
+    const world = createWorld({ ...LEVELS[0]!, waves: [wave('3P@0.3', '1S+0.4', '2A@0.3+0.6', '1R+1.3')] })
+    step(world, [{ type: 'call' }])
+    for (let i = 0; i < 120; i++) step(world)
+    expect(new Set(world.insects.map((i) => i.kind)).size).toBe(4)
+    const cam = fitCamera(world.cols, world.rows, area)
+    const fake = fakeCanvas()
+    createEntities(() => null).drawInsects(fake.rec.ctx, world, cam, 0, 1 / 60)
+    const sizes = new Set(INSECT_IDS.map((kind) => INSECTS[kind].size))
+    // Each sprite scales the context to its species size once, right after the cell scale.
+    const drawn = fake.rec.calls
+      .filter((c) => c.name === 'scale' && c.args[0] === c.args[1] && sizes.has(c.args[0] as number))
+      .map((c) => c.args[0] as number)
+    expect(drawn).toHaveLength(world.insects.length)
+    expect(drawn).toEqual([...drawn].sort((a, b) => b - a))
+    expect(drawn[0]).toBe(INSECTS.shield.size)
+    expect(drawn[drawn.length - 1]).toBe(INSECTS.aphid.size)
+  })
+
+  it('walk in lanes: a pack is spread across the trail and nobody leaves it', () => {
+    const world = fight('8A@0.25')
+    const cam = fitCamera(world.cols, world.rows, area)
+    const entities = createEntities(() => null)
+    const sides = new Set<number>()
+    for (let i = 0; i < 400 && world.phase === 'wave'; i++) {
+      step(world)
+      world.events.length = 0
+      const fake = fakeCanvas()
+      entities.drawInsects(fake.rec.ctx, world, cam, 0, 1 / 60)
+      const moves = fake.rec.calls.filter((c) => c.name === 'translate')
+      expect(moves).toHaveLength(world.insects.length)
+      world.insects.forEach((insect, k) => {
+        // First Furrow's trail runs east along row 4: the lane is the distance from that row's middle.
+        const at = gridToScreen(cam, insect.x, insect.y)
+        const dx = ((moves[k]!.args[0] as number) - at.x) / cam.cell
+        const dy = ((moves[k]!.args[1] as number) - at.y) / cam.cell
+        const reach = Math.hypot(dx, dy) + INSECT_HALF_SPAN.ant * INSECTS.ant.size
+        if (insect.to !== world.appleCell) expect(reach).toBeLessThanOrEqual(0.5 + 1e-9)
+        if (insect.walked > 2 && insect.to !== world.appleCell) sides.add(Math.round(dy * 100))
+      })
+    }
+    expect(sides.size).toBe(8)
   })
 
   it('never show a bar over an aphid', () => {

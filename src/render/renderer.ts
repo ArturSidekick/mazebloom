@@ -105,12 +105,19 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       effects.update(step)
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      const shakeX = reduced ? 0 : effects.shakeX()
-      const shakeY = reduced ? 0 : effects.shakeY()
+      // The shake moves the frame by whole device pixels: the cached background then still lands
+      // pixel on pixel, a plain copy. Moved by a fraction it has to be resampled, which on a phone
+      // doubled the cost of every shaken frame.
+      // A paused game holds its effects where they are; a held shake would leave the board askew, so
+      // the pause shows it straight.
+      const still = reduced || view.paused
+      const shakeX = still ? 0 : Math.round(effects.shakeX() * dpr) / dpr
+      const shakeY = still ? 0 : Math.round(effects.shakeY() * dpr) / dpr
       if (shakeX !== 0 || shakeY !== 0) {
         // The shaken frame leaves a sliver uncovered at two edges: lawn, not last frame's pixels.
         ctx.fillStyle = PALETTE.lawn
-        ctx.fillRect(0, 0, width, height)
+        if (shakeX !== 0) ctx.fillRect(shakeX > 0 ? 0 : width + shakeX, 0, Math.abs(shakeX), height)
+        if (shakeY !== 0) ctx.fillRect(0, shakeY > 0 ? 0 : height + shakeY, width, Math.abs(shakeY))
         ctx.translate(shakeX, shakeY)
       }
 

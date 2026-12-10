@@ -112,6 +112,9 @@ const BLADE_REST = 0.44
 const BLADE_HALF = 0.12
 /** The blade overshoots the reported reach a little so it visibly runs the last bug through. */
 const LANCE_OVERSHOOT = 0.15
+/** Shares of the attack: the blade is out by the first, and starts home at the second. */
+const LANCE_OUT = 0.07
+const LANCE_HOLD = 0.36
 
 /**
  * Adds a lance-shaped leaf along +x from the crown to the current path. `bend` swings the tip sideways.
@@ -125,14 +128,21 @@ function blade(ctx: Ctx, len: number, half: number, bend: number): void {
   ctx.closePath()
 }
 
-/** Blade length through one attack: pull back, thrust, hold, ease home. Rest length at 0 and at 1. */
-function lanceLength(attack: number, rest: number, reach: number): number {
+/**
+ * Blade length through one attack. The hit lands (spark, number, health bar) on the very frame the
+ * attack starts, so the blade is out on that frame too: nearly its whole reach on the first, all of it
+ * on the second. It holds long enough to be seen at 60 frames a second, then eases home, drawing in a
+ * little short of rest before it settles. A wind-up before the thrust would show the bug hurt a tenth
+ * of a second before anything touched it. Rest length at 0 and at 1.
+ */
+export function lanceLength(attack: number, rest: number, reach: number): number {
   if (attack <= 0 || attack >= 1) return rest
   const far = Math.max(rest, reach)
-  if (attack < 0.12) return rest * (1 - 0.4 * easeOut(attack / 0.12))
-  if (attack < 0.26) return lerp(rest * 0.6, far, easeOut((attack - 0.12) / 0.14))
-  if (attack < 0.42) return far
-  return lerp(far, rest, smoothstep(0.42, 1, attack))
+  if (attack < LANCE_OUT) return lerp(rest, far, easeOut(attack / LANCE_OUT))
+  if (attack < LANCE_HOLD) return far
+  const k = (attack - LANCE_HOLD) / (1 - LANCE_HOLD)
+  const recoil = 0.16 * rest * Math.sin(clamp01((k - 0.5) / 0.5) * Math.PI)
+  return lerp(far, rest, smoothstep(0, 0.7, k)) - recoil
 }
 
 function lancegrass(ctx: Ctx, pose: PlantPose, scale: number): void {
@@ -175,7 +185,7 @@ function lancegrass(ctx: Ctx, pose: PlantPose, scale: number): void {
     // Reach is in cells, so undo the plant's own scale for the thrusting blade.
     const reach = pose.reach > 0 ? (pose.reach + LANCE_OVERSHOOT) / scale : 0
     const len = lanceLength(attack, BLADE_REST, reach)
-    const flash = attack > 0.12 && attack < 0.5
+    const flash = attack < LANCE_HOLD + 0.1
     ctx.save()
     ctx.rotate(pose.attackAngle)
     ctx.beginPath()
@@ -189,7 +199,7 @@ function lancegrass(ctx: Ctx, pose: PlantPose, scale: number): void {
   }
 
   // The crown squeezes as the blade leaves it.
-  const squeeze = striking ? 1 - 0.18 * Math.sin(Math.min(1, attack / 0.42) * Math.PI) : 1
+  const squeeze = striking ? 1 - 0.18 * Math.sin(Math.min(1, attack / (LANCE_HOLD + 0.1)) * Math.PI) : 1
   circle(ctx, 0, 0, 0.09 * squeeze)
   fillInk(ctx, PALETTE.sprout, w)
 }
@@ -205,7 +215,8 @@ const COIL_END = COIL_START + COIL_STEP * 3
 const LASH_RADIUS = 1.02
 const LASH_SPAN = 2.3
 const LASH_SAMPLES = 9
-const COIL_WINDUP = 0.45
+/** The share of the attack the spin takes; the rest is the wobble as it settles. */
+const COIL_SPIN = 0.62
 /** Drawn a little under its design size so the leaf tips stay clear of the cell edge. */
 const COIL_SIZE = 0.9
 
@@ -228,28 +239,36 @@ function lashRadius(u: number, out: number, s: number): number {
   return COIL_END + (LASH_RADIUS / s - COIL_END) * out * Math.sqrt(u)
 }
 
+/**
+ * How far the Coilvine's tail is flung out through one attack, 0..1: most of the way on the first frame
+ * (when the hit lands), out through the spin, drawn in again before the coil settles.
+ */
+export function lashOut(attack: number): number {
+  if (attack <= 0 || attack >= COIL_SPIN) return 0
+  const k = attack / COIL_SPIN
+  return Math.min(smoothstep(0, 0.07, k), 1 - smoothstep(0.72, 1, k))
+}
+
 function coilvine(ctx: Ctx, pose: PlantPose, scale: number): void {
   const attack = clamp01(pose.attack)
   const idle = 0.07 * Math.sin(pose.t * 1.3)
   const rest = 1 + 0.012 * Math.sin(pose.t * 1.7)
 
-  // Wind up clockwise, spin once anticlockwise with the tail flung out round the ring, then settle
-  // with a wobble. A whole turn brings the coil back exactly where it started.
+  // The hit lands on the frame the attack starts, so the tail is flung out on that frame: the coil
+  // spins once anticlockwise, fast at first, with the tail out round the ring, then settles with a
+  // wobble. A whole turn brings the coil back exactly where it started. (A wind-up before the lash
+  // would show the bug hurt a tenth of a second before anything reached it.)
   let turn = idle
   let out = 0
   let squeeze = rest
   if (attack > 0 && attack < 1) {
-    if (attack < 0.15) {
-      const k = easeOut(attack / 0.15)
-      turn = idle + COIL_WINDUP * k
-      squeeze = lerp(rest, 0.9, k)
-    } else if (attack < 0.75) {
-      const k = (attack - 0.15) / 0.6
-      turn = idle + lerp(COIL_WINDUP, -TAU, smoothstep(0, 1, k))
-      out = Math.min(smoothstep(0, 0.14, k), 1 - smoothstep(0.84, 1, k))
-      squeeze = lerp(0.9, 1.04, smoothstep(0, 0.3, k))
+    out = lashOut(attack)
+    if (attack < COIL_SPIN) {
+      const k = attack / COIL_SPIN
+      turn = idle - TAU * (1 - (1 - k) * (1 - k))
+      squeeze = lerp(0.92, 1.04, smoothstep(0, 0.25, k))
     } else {
-      const k = (attack - 0.75) / 0.25
+      const k = (attack - COIL_SPIN) / (1 - COIL_SPIN)
       turn = idle - TAU + 0.25 * Math.sin(k * TAU) * (1 - k)
       squeeze = lerp(1.04, rest, k)
     }

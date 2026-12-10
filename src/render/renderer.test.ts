@@ -204,6 +204,50 @@ describe('createRenderer', () => {
     }
   })
 
+  it('shakes by whole device pixels, fills only the uncovered slivers, and stands straight in a pause', () => {
+    const dpr = 3
+    const world = createWorld(LEVELS[0]!)
+    const fake = fakeCanvas()
+    const renderer = createRenderer(fake.canvas)
+    renderer.resize(WIDTH, HEIGHT, dpr)
+    renderer.reset(world)
+    renderer.draw(world, view(world), 1 / 60)
+    let bitten = false
+    tick(world, renderer, [{ type: 'call' }])
+    for (let i = 0; i < 2000 && !bitten; i++) bitten = tick(world, renderer).some((e) => e.type === 'bite')
+    expect(bitten).toBe(true)
+
+    let shaken = 0
+    for (let frame = 0; frame < 8; frame++) {
+      fake.rec.clear()
+      renderer.draw(world, view(world), 1 / 60)
+      const calls = fake.rec.calls
+      const background = calls.findIndex((c) => c.name === 'drawImage')
+      const before = calls.slice(0, background)
+      const move = before.find((c) => c.name === 'translate')
+      if (!move) continue
+      shaken++
+      // A whole number of device pixels: the cached background is copied, not resampled.
+      for (const arg of move.args as number[])
+        expect(Math.abs(arg * dpr - Math.round(arg * dpr))).toBeLessThan(1e-9)
+      // Only the strips the moved frame leaves bare are filled, never the whole canvas.
+      for (const fill of before.filter((c) => c.name === 'fillRect')) {
+        const [, , w, h] = fill.args as number[]
+        expect(Math.min(w!, h!)).toBeLessThanOrEqual(6)
+      }
+    }
+    expect(shaken).toBeGreaterThan(3)
+
+    // Bitten again, then paused in the middle of the shake: the board is not left askew.
+    renderer.onEvents([{ type: 'bite', insect: 0, kind: 'ant', bites: 1, bitesLeft: 1 }], world)
+    renderer.draw(world, view(world), 1 / 60)
+    fake.rec.clear()
+    renderer.draw(world, view(world, { paused: true }), 1 / 60)
+    const names = fake.rec.calls.map((c) => c.name)
+    expect(names.slice(0, names.indexOf('drawImage')).includes('translate')).toBe(false)
+    expectClean(fake)
+  })
+
   it('reset forgets the old world: no particles carry over', () => {
     const world = createWorld(LEVELS[0]!)
     const fake = fakeCanvas()

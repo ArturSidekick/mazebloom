@@ -2,23 +2,39 @@
  * The renderer review page (dev/scene.html): real worlds built with the real simulation and drawn with
  * the real renderer, one per situation the player meets. A development tool, not part of the game.
  *
- *   dev/scene.html?scene=battle          calm | maze | battle | ghost-ok | ghost-bad | ghost-grow |
- *                                        ghost-spray | ghost-fire | selected | bitten | hints
+ *   dev/scene.html?scene=battle          calm | maze | battle | crowd | ghost-ok | ghost-bad |
+ *                                        ghost-grow | ghost-spray | ghost-fire | selected | bitten | hints
+ *                                        and, made to be stepped: pop | thrust | lash | death | bloom |
+ *                                        ignite | gaits
  *   &freeze=1     stop time after the scene is set up, for repeatable screenshots
+ *   &advance=N    frozen: then play N more frames of 1/60 s, clock, hit-stop and all, and stop again
  *   &touch=1      aim with a finger: crosshair and bubble
  *   &reduced=1    reduced motion
- *   &bench=1      time 300 frames of the scene and print the cost per frame (battle keeps 60+ bugs out);
- *                 add &flush=1 to make the browser paint inside the timed part
+ *   &bench=1      time 300 frames of the scene and print the cost per frame (battle and crowd keep the
+ *                 field full); add &flush=1 to make the browser paint inside the timed part
  *
- * Every scene uses a level from src/data. Two of them play a copy of the level with other waves (and
- * more dew), because no real wave puts every species on the field at once: `battle`, and `battle` with
- * bench=1. Nothing in a world is ever written by hand; scenes are reached with commands and step().
+ * Motion is judged from film strips: a frozen page also offers window.__scene.advance(frames), which
+ * plays on exactly as &advance does, so a script can shoot, step and shoot again. The scenes made to be
+ * stepped stop a few frames before their moment (a blow, a bite, a death) or start it on the first
+ * stepped frame (a placement, a bonus).
+ *
+ * Every scene uses a level from src/data. Some play a copy of the level with other waves (and more
+ * dew), because no real wave puts every species on the field at once. Nothing in a world is ever
+ * written by hand; scenes are reached with commands and step().
  */
 import { LEVELS, wave } from '../data/levels.ts'
 import { TICK_DT, TICK_RATE } from '../sim/constants.ts'
-import { checkBonus, checkGrow, checkPlace, createWorld, plantCoverage, step } from '../sim/index.ts'
+import {
+  checkBonus,
+  checkGrow,
+  checkPlace,
+  cloneWorld,
+  createWorld,
+  plantCoverage,
+  step,
+} from '../sim/index.ts'
 import type { BonusId, Command, LevelDef, PlantId, SimEvent, World } from '../sim/types.ts'
-import { cellCentreToScreen, fitCamera } from './camera.ts'
+import { cellCentreToScreen, fitCamera, gridToScreen } from './camera.ts'
 import type { Camera } from './camera.ts'
 import { POP_SECONDS } from './pose.ts'
 import { createRenderer } from './renderer.ts'
@@ -35,6 +51,24 @@ interface Scene {
   warmup?: number
   /** After the warm-up a frozen scene plays on until this holds (and fails if it never does). */
   ready?: (world: World) => boolean
+  /** Commands for the first frame stepped after the freeze: the moment a film strip is about. */
+  cue?: Command[]
+}
+
+/** What a frozen page offers a script that shoots film strips (window.__scene). */
+interface SceneHook {
+  /** Plays `frames` frames of 1/60 s (the cue goes out with the first) and returns the world's tick. */
+  advance(frames: number): number
+  /** Screen position (CSS pixels) of a point of the grid, and the size of a cell. */
+  point(gx: number, gy: number): { x: number; y: number }
+  cell: number
+  /** Where the sim has each insect (the middle of the trail), on screen. */
+  insects(): { id: number; kind: string; x: number; y: number }[]
+  /** `struck` is the number of ticks since the plant last attacked, or -1. */
+  plants(): { id: number; kind: string; x: number; y: number; struck: number }[]
+  apple: { x: number; y: number }
+  /** Where and on which tick insects died since the freeze, so a strip can be aimed at a death. */
+  deaths: { x: number; y: number; tick: number; kind: string }[]
 }
 
 function level(id: string): LevelDef {
@@ -79,6 +113,27 @@ function until(world: World, done: () => boolean, what: string, limit = 6000): v
   must(done(), what)
 }
 
+/**
+ * Steps `world` until `lead` ticks before the next tick on which an event `wanted` happens. The moment
+ * is found on a copy, which the deterministic sim plays exactly as it will play the original.
+ */
+function untilBefore(world: World, wanted: (e: SimEvent) => boolean, lead: number, what: string): void {
+  const copy = cloneWorld(world)
+  copy.events.length = 0
+  let ticks = 0
+  let found = false
+  while (!found && ticks < 9000) {
+    step(copy)
+    ticks++
+    // A moment too close to wait `lead` ticks for is passed over for the next one.
+    found = ticks > lead && copy.events.some(wanted)
+    copy.events.length = 0
+  }
+  must(found, what)
+  for (let i = 0; i < ticks - 1 - lead; i++) step(world)
+  world.events.length = 0
+}
+
 function plantGhost(world: World, kind: PlantId, x: number, y: number): Ghost {
   return {
     kind: 'plant',
@@ -117,11 +172,12 @@ function twinMaze(world: World): void {
 }
 
 /**
- * A fight on Twin Burrows with every species out, a spray cloud and a fire. `crowd` is the number of
- * insects to wait for; 60 or more plays an endless stream instead, so the field stays that full while
- * frames are timed (that variant also gives the apple bites to spare, so the fight does not end).
+ * A fight on Twin Burrows with every species out, a spray cloud and a fire (or, without `bonuses`, the
+ * fight as it stands just before they are dropped). `crowd` is the number of insects to wait for; 60 or
+ * more plays an endless stream instead, so the field stays that full while frames are timed (that
+ * variant also gives the apple bites to spare, so the fight does not end).
  */
-function battle(crowd: number): Scene {
+function battle(crowd: number, bonuses = true): Scene {
   const base = level('twin-burrows')
   const heavy = crowd >= 60
   const waves = heavy
@@ -158,6 +214,7 @@ function battle(crowd: number): Scene {
     () => kinds() === 4 && world.insects.length >= crowd && world.insects.some((i) => i.x > 4),
     `no moment with every species and ${crowd} insects`,
   )
+  if (!bonuses) return { world, showTrail: true, warmup: 30 }
   // Spray over the first fold, then (after the shared cooldown) fire on the lower trail.
   act(world, [{ type: 'bonus', bonus: 'spray', x: 3, y: 3 }])
   until(world, () => world.bonusCooldown === 0, 'the bonus cooldown never ended')
@@ -173,7 +230,66 @@ function battle(crowd: number): Scene {
   return { world, showTrail: true, warmup: 30, ready: thrusting }
 }
 
-const SCENES: Record<string, () => Scene> = {
+/**
+ * Rockery folded into one long file that both burrows feed: the two streams meet head-on in the gap of
+ * the top rock bar and walk the rest as one crowd, three folds deep.
+ */
+function foldedRockery(world: World): void {
+  const plants: [PlantId, number, number][] = [
+    // Close the top rock bar down to one gap, in the middle.
+    ['bramblet', 0, 3],
+    ['bramblet', 1, 3],
+    ['bramblet', 5, 3],
+    ['lancegrass', 7, 3],
+    ['bramblet', 11, 3],
+    ['bramblet', 12, 3],
+    // First fold: a hedge under row 4, open only at the left edge.
+    ['gumweed', 3, 5],
+    ['coilvine', 7, 5],
+    // Second fold: back to the right under it, down past the low rock bar.
+    ['bramblet', 0, 7],
+    ['bramblet', 1, 7],
+    ['bramblet', 2, 7],
+    ['bramblet', 3, 7],
+  ]
+  for (let x = 1; x <= 12; x++) if (x !== 3 && x !== 7) plants.push(['bramblet', x, 5])
+  plant(world, plants)
+}
+
+/**
+ * The crowd: 80 to 100 insects of every species from both burrows of Rockery, walking one folded file.
+ * Endless streams (and an apple with bites to spare) hold the field that full for as long as it takes.
+ * Frozen, a spray cloud sits over the thick of the first fold, where every bug is hurt on every tick;
+ * `bench` drops it by the apple instead, where it does not thin the crowd while frames are timed.
+ */
+function crowd(bench: boolean): Scene {
+  const base = level('rockery')
+  const waves = [
+    wave(
+      '400A@0.98/E1',
+      '400A@0.98+0.49/E2',
+      '400P@0.85+0.2/E1',
+      '400P@0.85+0.6/E2',
+      '200R@2.45+1/E1',
+      '200R@2.45+2.2/E2',
+      '60S@10/E1',
+      '60S@10+5/E2',
+    ),
+  ]
+  const world = createWorld({ ...base, startDew: 900, appleBites: 9000, waves })
+  foldedRockery(world)
+  act(world, [{ type: 'call' }])
+  // The slowest species needs half a minute to reach the apple; only then has the count settled.
+  for (let i = 0; i < (bench ? 45 : 30) * TICK_RATE; i++) step(world)
+  world.events.length = 0
+  const kinds = (): number => new Set(world.insects.map((i) => i.kind)).size
+  const full = (): boolean => kinds() === 4 && world.insects.length >= 88 && world.insects.length <= 100
+  until(world, full, 'no moment with every species and 88 to 100 insects')
+  act(world, [{ type: 'bonus', bonus: 'spray', x: bench ? 5 : 4, y: bench ? 8 : 4 }])
+  return { world, showTrail: true, warmup: 30 }
+}
+
+const SCENES: Record<string, (bench: boolean) => Scene> = {
   calm: () => ({ world: createWorld(level('first-furrow')), showTrail: true }),
 
   maze: () => {
@@ -193,7 +309,9 @@ const SCENES: Record<string, () => Scene> = {
     return { world, showTrail: true }
   },
 
-  battle: () => battle(16),
+  battle: (bench) => battle(bench ? 60 : 16),
+
+  crowd: (bench) => crowd(bench),
 
   'ghost-ok': () => {
     const world = createWorld(level('twin-burrows'))
@@ -315,7 +433,66 @@ const SCENES: Record<string, () => Scene> = {
       )
     }
     must(world.bites === 6 && near(), 'no moment with six bites left and an insect at the apple')
+    // Stop four frames short of the next bite, so a strip stepped from here shows it land.
+    untilBefore(world, (e) => e.type === 'bite', 4, 'nothing bit the apple')
     return { world, showTrail: false, warmup: 0 }
+  },
+
+  // --- made to be stepped: each stops just short of its moment, or starts it with the cue -----------
+
+  pop: () => {
+    const world = createWorld({ ...level('rockery'), startDew: 900 })
+    plant(world, [
+      ['bramblet', 4, 5],
+      ['bramblet', 8, 5],
+    ])
+    const cue: Command[] = [
+      { type: 'place', plant: 'bramblet', x: 5, y: 5 },
+      { type: 'place', plant: 'lancegrass', x: 6, y: 5 },
+      { type: 'place', plant: 'coilvine', x: 7, y: 5 },
+      { type: 'place', plant: 'gumweed', x: 6, y: 4 },
+    ]
+    return { world, showTrail: true, cue }
+  },
+
+  thrust: () => {
+    const { world } = battle(12, false)
+    untilBefore(world, (e) => e.type === 'attack' && e.kind === 'lancegrass', 32, 'no Lancegrass struck')
+    return { world, showTrail: true, warmup: 30 }
+  },
+
+  lash: () => {
+    const { world } = battle(12, false)
+    untilBefore(world, (e) => e.type === 'attack' && e.kind === 'coilvine', 32, 'no Coilvine struck')
+    return { world, showTrail: true, warmup: 30 }
+  },
+
+  death: () => {
+    const { world } = battle(12, false)
+    untilBefore(world, (e) => e.type === 'died' && e.kind !== 'aphid', 32, 'nothing died')
+    return { world, showTrail: true, warmup: 30 }
+  },
+
+  bloom: () => {
+    const { world } = battle(12, false)
+    return { world, showTrail: true, warmup: 30, cue: [{ type: 'bonus', bonus: 'spray', x: 3, y: 3 }] }
+  },
+
+  ignite: () => {
+    const { world } = battle(12, false)
+    return { world, showTrail: true, warmup: 30, cue: [{ type: 'bonus', bonus: 'fire', x: 1, y: 6 }] }
+  },
+
+  gaits: () => {
+    // One of each species on an open bed, so every gait can be watched without a crowd round it.
+    const waves = [wave('1S', '1A+3.2', '1P+4.4', '1R+6.4')]
+    const world = createWorld({ ...level('first-furrow'), waves })
+    act(world, [{ type: 'call' }])
+    until(world, () => world.insects.length === 4, 'the four species never walked together')
+    for (let i = 0; i < 40; i++) step(world)
+    world.events.length = 0
+    must(world.insects.length === 4, 'one of the four left too soon')
+    return { world, showTrail: false, warmup: 30 }
   },
 
   hints: () => {
@@ -342,7 +519,7 @@ const bench = params.get('bench') === '1'
 const FROZEN_TIME = 2.3
 
 /** Scenes that restart when their fight is over, so the page never goes quiet. */
-const SCENES_THAT_FIGHT = new Set(['battle', 'ghost-spray', 'ghost-fire', 'bitten'])
+const SCENES_THAT_FIGHT = new Set(['battle', 'crowd', 'ghost-spray', 'ghost-fire', 'bitten'])
 
 function fit(world: World): Camera {
   const width = window.innerWidth
@@ -367,7 +544,7 @@ function start(): void {
     return
   }
   const renderer = createRenderer(canvas)
-  let scene = bench && sceneName === 'battle' ? battle(60) : build()
+  let scene = build(bench)
   let camera = fit(scene.world)
   let time = frozen ? FROZEN_TIME : 0
   const events: SimEvent[] = []
@@ -400,8 +577,8 @@ function start(): void {
   }
 
   /** One tick of the sim, its events handed to the renderer the way the game loop will. */
-  const tick = (): void => {
-    step(scene.world)
+  const tick = (commands?: Command[]): void => {
+    step(scene.world, commands)
     events.length = 0
     for (const e of scene.world.events) events.push(e)
     scene.world.events.length = 0
@@ -424,9 +601,12 @@ function start(): void {
     let most = 0
     let fewest = Infinity
     // A few frames first, so the one-off costs (the background cache, the JIT) are not in the numbers.
+    // They are read back like the timed ones: frames left queued are not free, the browser paints the
+    // whole backlog inside whichever later call fills its queue, and that call would get the blame.
     for (let i = 0; i < 20; i++) {
       tick()
       frame(TICK_DT)
+      if (pixels) pixels.getImageData(0, 0, 1, 1)
     }
     for (let i = 0; i < frames; i++) {
       tick()
@@ -457,7 +637,8 @@ function start(): void {
       `p95 ${costs[Math.floor(frames * 0.95)]!.toFixed(2)} ms, max ${costs[frames - 1]!.toFixed(2)} ms; ` +
       (sixty.length > 0
         ? `the ${sixty.length} frames with 60 to 80 insects: mean ${sixtyMean.toFixed(2)} ms, ` +
-          `median ${sixty[sixty.length >> 1]!.toFixed(2)} ms; `
+          `median ${sixty[sixty.length >> 1]!.toFixed(2)} ms, ` +
+          `p95 ${sixty[Math.floor(sixty.length * 0.95)]!.toFixed(2)} ms; `
         : '') +
       `background repaint ${repaint.toFixed(1)} ms`
     return
@@ -476,6 +657,51 @@ function start(): void {
     }
     must(!ready || ready(scene.world), 'the moment to freeze on never came')
     frame(0)
+
+    // From here the page only moves when it is told to, one sixtieth of a second at a time, the way
+    // the game loop would: the clock runs, a hit-stop holds the sim, and every frame is drawn.
+    let cue = scene.cue
+    let hold = 0
+    const advance = (frames: number): number => {
+      for (let i = 0; i < frames; i++) {
+        time += TICK_DT
+        hold = Math.max(0, hold - TICK_DT)
+        if (hold <= 0) {
+          tick(cue)
+          cue = undefined
+          for (const e of events) {
+            if (e.type !== 'died') continue
+            deaths.push({ ...gridToScreen(camera, e.x, e.y), tick: scene.world.tick, kind: e.kind })
+          }
+        }
+        hold += renderer.takeHitStop()
+        frame(TICK_DT)
+      }
+      return scene.world.tick
+    }
+    const deaths: SceneHook['deaths'] = []
+    const hook: SceneHook = {
+      advance,
+      deaths,
+      point: (gx, gy) => gridToScreen(camera, gx, gy),
+      get cell() {
+        return camera.cell
+      },
+      insects: () =>
+        scene.world.insects.map((i) => ({ id: i.id, kind: i.kind, ...gridToScreen(camera, i.x, i.y) })),
+      plants: () =>
+        scene.world.plants.map((p) => ({
+          id: p.id,
+          kind: p.kind,
+          ...gridToScreen(camera, p.x + 0.5, p.y + 0.5),
+          struck: p.lastAttackTick < 0 ? -1 : scene.world.tick - p.lastAttackTick,
+        })),
+      get apple() {
+        return cellCentreToScreen(camera, scene.world.appleCell)
+      },
+    }
+    ;(window as unknown as { __scene: SceneHook }).__scene = hook
+    advance(Math.max(0, Math.floor(Number(params.get('advance') ?? 0)) || 0))
     return
   }
 
@@ -496,7 +722,7 @@ function start(): void {
     }
     hold += renderer.takeHitStop()
     if (scene.world.phase !== 'wave' && SCENES_THAT_FIGHT.has(sceneName)) {
-      scene = build()
+      scene = build(false)
       renderer.reset(scene.world)
     }
     frame(dt)

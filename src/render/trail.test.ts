@@ -4,7 +4,14 @@ import { checkPlace, createWorld, plantCoverage, step } from '../sim/index.ts'
 import type { PlantId, World } from '../sim/types.ts'
 import { fitCamera } from './camera.ts'
 import { recorder } from './recording.ts'
-import { TRAIL_STYLES, badgeCounts, createTrail, markShared, previewRoutes } from './trail.ts'
+import {
+  TRAIL_BUSY_ALPHA,
+  TRAIL_STYLES,
+  badgeCounts,
+  createTrail,
+  markShared,
+  previewRoutes,
+} from './trail.ts'
 import type { Ghost, ViewState } from './types.ts'
 
 function view(world: World, over: Partial<ViewState> = {}): ViewState {
@@ -116,6 +123,30 @@ describe('drawing the trail', () => {
     expect([...rec.colours].sort()).toEqual(['#221B26', '#B5D94C'])
     // One fill per burrow: each trail is a single path.
     expect(rec.count('fill')).toBe(2)
+  })
+
+  it('steps back while insects walk it, and comes forward again for a placement preview', () => {
+    const world = createWorld(LEVELS[0]!)
+    const alphas = (over: Partial<ViewState> = {}): unknown[] => {
+      const rec = recorder()
+      const seen: unknown[] = []
+      const ctx = new Proxy(rec.ctx, {
+        set(target, prop, value) {
+          if (prop === 'globalAlpha') seen.push(value)
+          return Reflect.set(target, prop, value)
+        },
+      })
+      createTrail().draw(ctx, world, view(world, over))
+      expect(rec.problems).toEqual([])
+      return seen
+    }
+    expect(alphas()).toEqual([])
+    step(world, [{ type: 'call' }])
+    while (world.insects.length === 0) step(world)
+    expect(alphas()).toEqual([TRAIL_BUSY_ALPHA])
+    const aimed = ghost(world, 'bramblet', 2, 1)
+    expect(aimed.check.routes).not.toBeNull()
+    expect(alphas({ ghost: aimed })).toEqual([])
   })
 
   it('marches with the clock and stands still with reduced motion', () => {

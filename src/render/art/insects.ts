@@ -14,9 +14,14 @@ import type { InsectPose } from './types.ts'
 import { TAU, circle, detailW, fill, flamePath, oval, stroke, type Ctx } from './shared.ts'
 
 /** Cells walked per full leg cycle. Shorter is a quicker patter. */
-const STRIDE: Record<InsectId, number> = { ant: 0.36, rove: 0.28, shield: 0.5, aphid: 0.22 }
+const STRIDE: Record<InsectId, number> = { ant: 0.36, rove: 0.28, shield: 0.5, aphid: 0.3 }
 /** Half the body width in body lengths, for placing flames, droplets and the gum strand. */
 const HALF_WIDTH: Record<InsectId, number> = { ant: 0.17, rove: 0.11, shield: 0.4, aphid: 0.34 }
+/**
+ * How far the feet reach either side of the midline, in body lengths: the room a species needs across
+ * the trail. The renderer keeps a crowd inside the trail with it; change it with the legs below.
+ */
+export const INSECT_HALF_SPAN: Record<InsectId, number> = { ant: 0.31, rove: 0.23, shield: 0.54, aphid: 0.45 }
 
 export function drawInsect(ctx: Ctx, kind: InsectId, pose: InsectPose): void {
   const size = INSECTS[kind].size
@@ -33,7 +38,7 @@ export function drawInsect(ctx: Ctx, kind: InsectId, pose: InsectPose): void {
   else if (kind === 'rove') rove(ctx, phase, thin)
   else if (kind === 'shield') shield(ctx, phase, thin)
   else aphid(ctx, phase, thin)
-  if (pose.sprayed) sprayHaze(ctx, pose, thin, HALF_WIDTH[kind])
+  if (pose.sprayed) sprayBeads(ctx, pose, thin, HALF_WIDTH[kind])
   if (pose.burning) flames(ctx, pose, thin, HALF_WIDTH[kind])
   ctx.restore()
 }
@@ -50,7 +55,8 @@ function leg(ctx: Ctx, ax: number, ay: number, fx: number, fy: number, swing: nu
 // Garden Ant: head, thorax, abdomen; six legs in a tripod gait; elbowed antennae.
 
 function ant(ctx: Ctx, phase: number, thin: number): void {
-  const a = Math.sin(phase) * 0.075
+  // The feet swing about two pixels either way on a desktop cell: less than that is not seen to move.
+  const a = Math.sin(phase) * 0.1
   const wag = Math.sin(phase) * 0.018
 
   // Tripod gait: front-left, mid-right, rear-left move together, the other three opposite them.
@@ -208,8 +214,9 @@ function shield(ctx: Ctx, phase: number, thin: number): void {
 // Aphid: a pear-shaped dot. Drawn in packs, so it is three fills and one stroke.
 
 function aphid(ctx: Ctx, phase: number, thin: number): void {
-  // A hopping waddle: the body stretches and squashes as it goes.
-  const hop = Math.sin(phase) * 0.06
+  // A hopping waddle: the body stretches and squashes as it goes. On a body this small anything under
+  // a tenth is less than a pixel and the pack looks like it is sliding.
+  const hop = Math.sin(phase) * 0.11
   ctx.scale(1 + hop, 1 - hop)
 
   // Two short antennae and four stubs of leg, in one stroke.
@@ -258,19 +265,30 @@ function gumStrand(ctx: Ctx, pose: InsectPose, thin: number, half: number): void
   stroke(ctx, PALETTE.ink, thin * 0.85)
 }
 
-/** Sprayed: a pale haze over the body and droplets circling it. */
-function sprayHaze(ctx: Ctx, pose: InsectPose, thin: number, half: number): void {
-  ctx.globalAlpha = 0.5
-  oval(ctx, 0, 0, 0.5, half + 0.06)
-  fill(ctx, PALETTE.spray)
-  ctx.globalAlpha = 1
+/**
+ * Sprayed: beads of spray chase each other round the body, each dragging a short tail, and the bug
+ * weaves (see drawInsect). Everything is drawn clear of the silhouette: nothing is laid over the body,
+ * so its ink and its accent stay exactly as they are and the species still reads.
+ */
+function sprayBeads(ctx: Ctx, pose: InsectPose, thin: number, half: number): void {
+  const rx = 0.56
+  const ry = half + 0.2
+  const turn = pose.t * 2.6
+  // The tails first, in one stroke, so every bead sits on top of its own.
   ctx.beginPath()
   for (let i = 0; i < 3; i++) {
-    const a = pose.t * 2.4 + (i * TAU) / 3
-    const x = Math.cos(a) * 0.52
-    const y = Math.sin(a) * (half + 0.2)
-    ctx.moveTo(x + 0.07, y)
-    ctx.arc(x, y, 0.07, 0, TAU)
+    const a = turn + (i * TAU) / 3
+    ctx.moveTo(Math.cos(a - 0.2) * rx, Math.sin(a - 0.2) * ry)
+    ctx.ellipse(0, 0, rx, ry, 0, a - 0.2, a - 0.75, true)
+  }
+  stroke(ctx, PALETTE.teal, thin * 0.85)
+  ctx.beginPath()
+  for (let i = 0; i < 3; i++) {
+    const a = turn + (i * TAU) / 3
+    const x = Math.cos(a) * rx
+    const y = Math.sin(a) * ry
+    ctx.moveTo(x + 0.075, y)
+    ctx.arc(x, y, 0.075, 0, TAU)
   }
   fill(ctx, PALETTE.spray)
   stroke(ctx, PALETTE.teal, thin * 0.85)
