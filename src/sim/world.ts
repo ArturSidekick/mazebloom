@@ -2,9 +2,8 @@
  * World construction, level validation, and the small helpers every other sim file shares
  * (grid recompute, lookups, events, snapshots).
  */
-import { BONUSES } from '../data/bonuses.ts'
-import { INSECTS } from '../data/insects.ts'
-import { PLANTS } from '../data/plants.ts'
+// The default of createWorld and validateLevel, and the only place the sim reaches into src/data.
+import { DEFS } from '../data/defs.ts'
 import { UNREACHABLE, computeFlow, tracePath, type Heading } from './grid.ts'
 import { createRng } from './rng.ts'
 import {
@@ -13,6 +12,7 @@ import {
   TERRAIN_WALK,
   type BonusId,
   type Command,
+  type GameDefs,
   type InsectId,
   type LevelDef,
   type Phase,
@@ -42,8 +42,11 @@ function isAmount(n: unknown): n is number {
   return typeof n === 'number' && n >= 0 && n < Infinity
 }
 
-/** Problems with a level definition, as human-readable strings. Empty when the level is sound. */
-export function validateLevel(level: LevelDef): string[] {
+/**
+ * Problems with a level definition, as human-readable strings. Empty when the level is sound. Plant,
+ * bonus and insect names are checked against `defs`.
+ */
+export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] {
   const problems: string[] = []
   const { cols, rows, terrain } = level
 
@@ -95,11 +98,11 @@ export function validateLevel(level: LevelDef): string[] {
   }
 
   level.plants.forEach((id, i) => {
-    if (!Object.hasOwn(PLANTS, id)) problems.push(`unknown plant "${id}"`)
+    if (!Object.hasOwn(defs.plants, id)) problems.push(`unknown plant "${id}"`)
     if (level.plants.indexOf(id) !== i) problems.push(`plant "${id}" is offered twice`)
   })
   level.bonuses.forEach((b, i) => {
-    if (!Object.hasOwn(BONUSES, b.id)) problems.push(`unknown bonus "${b.id}"`)
+    if (!Object.hasOwn(defs.bonuses, b.id)) problems.push(`unknown bonus "${b.id}"`)
     if (level.bonuses.findIndex((o) => o.id === b.id) !== i) problems.push(`bonus "${b.id}" is offered twice`)
     if (!isCount(b.charges))
       problems.push(`bonus "${b.id}" has ${b.charges} charges, expected a whole number`)
@@ -110,7 +113,7 @@ export function validateLevel(level: LevelDef): string[] {
     if (w.groups.length === 0) problems.push(`wave ${wi + 1} has no spawn groups`)
     w.groups.forEach((g, gi) => {
       const label = `wave ${wi + 1} group ${gi + 1}`
-      if (!Object.hasOwn(INSECTS, g.insect)) problems.push(`${label}: unknown insect "${g.insect}"`)
+      if (!Object.hasOwn(defs.insects, g.insect)) problems.push(`${label}: unknown insect "${g.insect}"`)
       if (!isCount(g.count) || g.count < 1)
         problems.push(`${label}: count ${g.count} is not a whole number >= 1`)
       if (!isAmount(g.spacing)) problems.push(`${label}: spacing ${g.spacing} is not a number >= 0`)
@@ -136,9 +139,12 @@ export function validateLevel(level: LevelDef): string[] {
   return problems
 }
 
-/** A fresh world in the 'calm' phase before wave 0. Throws if validateLevel finds problems. */
-export function createWorld(level: LevelDef, seed = 1): World {
-  const problems = validateLevel(level)
+/**
+ * A fresh world in the 'calm' phase before wave 0, playing by `defs` (the shipping definitions unless
+ * given). Throws if validateLevel finds problems.
+ */
+export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): World {
+  const problems = validateLevel(level, defs)
   if (problems.length > 0) throw new Error(`level "${level.id}" is not sound: ${problems.join('; ')}`)
 
   const { cols, rows } = level
@@ -168,6 +174,7 @@ export function createWorld(level: LevelDef, seed = 1): World {
 
   const world: World = {
     level,
+    defs,
     cols,
     rows,
     seed,
@@ -282,12 +289,13 @@ export function plantAtCell(world: World, x: number, y: number): Plant | null {
 }
 
 /**
- * A deep, independent copy that shares only the immutable level. Stepping the copy and the original
- * with the same commands keeps them identical.
+ * A deep, independent copy that shares only the immutable level and defs. Stepping the copy and the
+ * original with the same commands keeps them identical.
  */
 export function cloneWorld(world: World): World {
   return {
     level: world.level,
+    defs: world.defs,
     cols: world.cols,
     rows: world.rows,
     seed: world.seed,
@@ -355,7 +363,7 @@ function mixFloat(n: number): void {
 
 /**
  * A 32-bit hash of all gameplay state of one level, the grid the insects walk on included. Left out:
- * the level itself (terrain, apple, entrances, seed), routes (they follow from flow), events, the
+ * the level itself (terrain, apple, entrances, seed), the defs, routes (they follow from flow), events, the
  * presentation-only insect fields (maxHp, inSpray, inFire) and stats apart from the counters that ids
  * are derived from. Two worlds on the same level that hash alike on every tick have played the same
  * game; this is how determinism is proven.

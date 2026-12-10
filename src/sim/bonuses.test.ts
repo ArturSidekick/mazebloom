@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
-import { BONUS_COOLDOWN_SECONDS, TICK_RATE } from './constants.ts'
-import { checkBonus, createWorld, step } from './index.ts'
-import { drawLevel, only, run, runUntil } from './testkit.ts'
+import { TICK_RATE } from './constants.ts'
+import { TEST_LEVELS, TEST_RULES, wave } from './fixtures.ts'
+import { checkBonus, step } from './index.ts'
+import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
 import type { BonusId, Command, LevelDef, World } from './types.ts'
 
 const CALL: Command = { type: 'call' }
-const COOLDOWN = BONUS_COOLDOWN_SECONDS * TICK_RATE
+const COOLDOWN = TEST_RULES.bonusCooldownSeconds * TICK_RATE
 const drop = (bonus: BonusId, x: number, y = 0): Command => ({ type: 'bonus', bonus, x, y })
 
 /** One row, 15 steps: a Shield Bug needs almost 19 s, long enough to outlast any zone. */
@@ -31,13 +31,13 @@ describe('checkBonus reasons, in order', () => {
   })
 
   it('over (beats tray)', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     world.phase = 'lost'
     expect(checkBonus(world, 'fire', 1, 1)).toEqual(refused('over', 1.5, 1.5))
   })
 
   it('tray: the level does not offer the bonus (beats bounds)', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     expect(checkBonus(world, 'fire', -1, 0).reason).toBe('tray')
     step(world, [CALL])
     expect(checkBonus(world, 'fire', 1, 1)).toEqual(refused('tray', 1.5, 1.5))
@@ -122,7 +122,7 @@ describe('charges and the shared cooldown', () => {
     expect(world.stats.bonusesUsed).toBe(1)
   })
 
-  it('the cooldown is shared by every bonus and lasts exactly BONUS_COOLDOWN_SECONDS', () => {
+  it('the cooldown is shared by every bonus and lasts exactly rules.bonusCooldownSeconds', () => {
     const world = createWorld(long())
     run(world, 1, [CALL])
     step(world, [drop('spray', 5)])
@@ -271,7 +271,7 @@ describe('Fire', () => {
   })
 
   it('measures by walking distance, so it follows the trail around rocks and plants', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     step(world, [CALL])
     world.charges.fire = 1
     // West of the rock fence: (5,2) is two cells away as the crow flies but is not reached; (4,1), the gap, is.
@@ -299,7 +299,7 @@ describe('Fire', () => {
   })
 
   it('dropped on a cell that cannot burn, starts from the nearest walkable cell (ties: lowest index)', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     world.charges.fire = 1
     run(world, 1, [{ type: 'place', plant: 'bramblet', x: 1, y: 7 }, CALL])
     // The rock (4,2) touches (4,1), (3,2) and (5,2): cell 13 is the lowest index.

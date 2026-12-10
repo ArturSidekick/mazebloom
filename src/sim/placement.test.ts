@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
-import { ROOTING_SECONDS, TICK_RATE } from './constants.ts'
-import { checkGrow, checkPlace, checkSell, createWorld, plantAtCell, plantCoverage, step } from './index.ts'
-import { drawLevel, only, run, runUntil } from './testkit.ts'
+import { TICK_RATE } from './constants.ts'
+import { TEST_LEVELS, TEST_RULES, wave } from './fixtures.ts'
+import { checkGrow, checkPlace, checkSell, plantAtCell, plantCoverage, step } from './index.ts'
+import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
 import type { Command, LevelDef, PlantId, World } from './types.ts'
 
-const firstFurrow = LEVELS[0]!
-const ROOTING = ROOTING_SECONDS * TICK_RATE
+const firstFurrow = TEST_LEVELS[0]!
+const ROOTING = TEST_RULES.rootingSeconds * TICK_RATE
 
 const place = (plant: PlantId, x: number, y: number): Command => ({ type: 'place', plant, x, y })
 const steps = (world: World) => world.routes.map((r) => r.length - 1)
@@ -130,7 +130,7 @@ describe('checkPlace reasons, most fundamental first', () => {
   })
 
   it('terrain: rock, water, an entrance or the apple (beats dew)', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TEST_LEVELS[1]!)
     world.dew = 0
     for (const [x, y] of [
       [10, 0],

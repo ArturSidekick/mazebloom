@@ -1,6 +1,5 @@
 /** Dropping bonuses: where a cloud sits and which cells a fire takes. (Zones do their damage in battle.ts.) */
-import { BONUSES } from '../data/bonuses.ts'
-import { BONUS_COOLDOWN_SECONDS, secondsToTicks } from './constants.ts'
+import { secondsToTicks } from './constants.ts'
 import { DIR_X, DIR_Y } from './grid.ts'
 import type { BonusCheck, BonusId, BonusReason, Command, World } from './types.ts'
 import { cellIndex, emit, isCellOf, isOver, reject } from './world.ts'
@@ -74,7 +73,7 @@ export function checkBonus(world: World, bonus: BonusId, x: number, y: number): 
   if (!isCellOf(world, x, y)) return refuse('bounds')
 
   // The shape is worked out before the remaining refusals so the UI can preview a drop it cannot make yet.
-  const effect = BONUSES[bonus].effect
+  const effect = world.defs.bonuses[bonus].effect
   let hasTarget = true
   if (effect.kind === 'cloud') {
     check.radius = effect.radius
@@ -102,7 +101,7 @@ export function applyBonus(world: World, command: Extract<Command, { type: 'bonu
     reject(world, 'bonus', check.reason!, x, y)
     return
   }
-  const ticks = secondsToTicks(BONUSES[bonus].effect.duration)
+  const ticks = secondsToTicks(world.defs.bonuses[bonus].effect.duration)
   // Zones are only ever made here, one per use, so this count never repeats an id.
   const id = world.stats.bonusesUsed
   world.zones.push({
@@ -116,7 +115,7 @@ export function applyBonus(world: World, command: Extract<Command, { type: 'bonu
     duration: ticks,
   })
   world.charges[bonus] = world.charges[bonus]! - 1
-  world.bonusCooldown = secondsToTicks(BONUS_COOLDOWN_SECONDS)
+  world.bonusCooldown = secondsToTicks(world.defs.rules.bonusCooldownSeconds)
   world.stats.bonusesUsed += 1
   emit(world, {
     type: 'bonusUsed',

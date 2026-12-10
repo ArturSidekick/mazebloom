@@ -153,6 +153,46 @@ export interface LevelDef {
   waves: WaveDef[]
 }
 
+/**
+ * The rule numbers every level shares. They are balance, not engine: the shipping values live in
+ * src/data/rules.ts, and the sim reads them from world.defs.rules.
+ */
+export interface RulesDef {
+  /**
+   * Share of earlier spending returned when a plant is sold (rounded down). Spending in the current calm
+   * is returned in full.
+   */
+  sellRefund: number
+  /** Dew for clearing wave n (1-based): waveClearBase + waveClearPerWave * n. */
+  waveClearBase: number
+  waveClearPerWave: number
+  /** Dew paid at once for calling the next wave while the current one is still being fought. */
+  rushBonus: number
+  /** Seconds a plant placed or grown during a wave needs before it attacks or slows. It blocks at once. */
+  rootingSeconds: number
+  /**
+   * The "roots hold" rule: while insects are on the field or due, a new plant may not lengthen the way
+   * of any of them by more than this many steps. 0 = no re-routing at all mid-wave.
+   */
+  midWaveDetourCap: number
+  /** The jar: each cleared wave adds jarPerWave; at jarFull it becomes one bonus charge. */
+  jarFull: number
+  jarPerWave: number
+  /** Seconds after dropping a bonus before another may be dropped. */
+  bonusCooldownSeconds: number
+}
+
+/**
+ * Everything a world needs to know besides its level: the content and the shared rules. The shipping set
+ * is DEFS in src/data/defs.ts; tests and harnesses may pass their own to createWorld.
+ */
+export interface GameDefs {
+  plants: Record<PlantId, PlantDef>
+  insects: Record<InsectId, InsectDef>
+  bonuses: Record<BonusId, BonusDef>
+  rules: RulesDef
+}
+
 // ---------------------------------------------------------------------------------------------------
 // World state
 // ---------------------------------------------------------------------------------------------------
@@ -185,7 +225,7 @@ export interface Plant {
   rootingTotal: number
   /** Dew spent on this plant during the current calm: refunded in full if sold before the next call. */
   spentNow: number
-  /** Dew spent on it earlier: refunded at SELL_REFUND. */
+  /** Dew spent on it earlier: refunded at rules.sellRefund. */
   spentBefore: number
   /** World tick of its last attack (-1 if never) and, for line attackers, the arm it used. */
   lastAttackTick: number
@@ -264,6 +304,11 @@ export interface WorldStats {
 
 export interface World {
   level: LevelDef
+  /**
+   * The plant, insect and bonus definitions and the rule numbers this world plays by. Shared, never
+   * copied: a clone points at the same object, and hashWorld leaves it out (like the level).
+   */
+  readonly defs: GameDefs
   cols: number
   rows: number
   seed: number
@@ -315,7 +360,7 @@ export interface World {
 
   /** Charges left per bonus kind offered by the level (absent kinds are not offered). */
   charges: Partial<Record<BonusId, number>>
-  /** Jar fill, 0..JAR_FULL. A full jar becomes one charge as soon as a slot has room. */
+  /** Jar fill, 0..rules.jarFull. A full jar becomes one charge as soon as a slot has room. */
   jar: number
   /** Ticks until another bonus may be dropped. */
   bonusCooldown: number
@@ -418,7 +463,7 @@ export interface CallCheck {
   reason: CallReason | null
   /** True when this call would start the next wave on top of the current one. */
   rush: boolean
-  /** Dew paid immediately for calling (RUSH_BONUS for a rush, otherwise 0). */
+  /** Dew paid immediately for calling (rules.rushBonus for a rush, otherwise 0). */
   bonus: number
 }
 

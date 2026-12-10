@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
-import { cloneWorld, createWorld, hashWorld, step } from './index.ts'
+import { TEST_LEVELS } from './fixtures.ts'
+import { cloneWorld, hashWorld, step } from './index.ts'
 import { createRng } from './rng.ts'
-import { randomCommands } from './testkit.ts'
+import { createWorld, randomCommands } from './testkit.ts'
 import type { Command, LevelDef, World } from './types.ts'
 
 const TICKS = 4000
@@ -11,7 +11,7 @@ const TICKS = 4000
  * The campaign with an apple that cannot be eaten in time. Careless play loses a real level within
  * a couple of thousand ticks and a finished world no longer changes, which would prove nothing.
  */
-const ENDLESS = LEVELS.map((level): LevelDef => ({ ...level, appleBites: 1_000_000 }))
+const ENDLESS = TEST_LEVELS.map((level): LevelDef => ({ ...level, appleBites: 1_000_000 }))
 const live = (world: World) => world.phase === 'calm' || world.phase === 'wave'
 
 /** Plays `ticks` of careless commands and returns the hash after every one. */

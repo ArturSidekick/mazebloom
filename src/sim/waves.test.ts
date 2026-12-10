@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
-import { JAR_FULL, JAR_PER_WAVE, RUSH_BONUS } from './constants.ts'
-import { checkCall, createWorld, nextWavePreview, step } from './index.ts'
-import { drawLevel, only, run, runUntil } from './testkit.ts'
+import { TEST_LEVELS, TEST_RULES, wave } from './fixtures.ts'
+import { checkCall, nextWavePreview, step } from './index.ts'
+import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
 import type { Command, LevelDef, SimEvent, WaveDef, World } from './types.ts'
 
 const CALL: Command = { type: 'call' }
@@ -124,13 +123,13 @@ describe('spawn timing', () => {
   })
 
   it("First Furrow's first wave, '6A@1.2', spawns an ant every 72 ticks from the call", () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     const spawns = fight(world).flatMap((l) => (l.event.type === 'spawned' ? [l.tick] : []))
     expect(spawns).toEqual([0, 72, 144, 216, 288, 360])
   })
 
   it("First Furrow's second wave, '10A@1.0' and '6A@0.8+8'", () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     world.wave = 1
     run(world, 3)
     step(world, [CALL])
@@ -204,11 +203,11 @@ describe('rushing', () => {
     expect(checkCall(world)).toEqual({ ok: false, reason: 'fighting', rush: false, bonus: 0 })
   })
 
-  it('starts the next wave on top of the current one and pays RUSH_BONUS at once', () => {
+  it('starts the next wave on top of the current one and pays rules.rushBonus at once', () => {
     const world = createWorld(strip(ants(3)))
     run(world, 10, [CALL])
     const dew = world.dew
-    expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: RUSH_BONUS })
+    expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: TEST_RULES.rushBonus })
     step(world, [CALL])
     expect(world.events).toEqual([
       { type: 'waveStarted', wave: 1, rush: true, bonus: 15 },
@@ -370,7 +369,7 @@ describe('the jar', () => {
       'chargeGained',
     ).map((e) => e.bonus)
 
-  it('fills by JAR_PER_WAVE per cleared wave, up to JAR_FULL, and waits while every slot is full', () => {
+  it('fills by rules.jarPerWave per cleared wave, up to rules.jarFull, and waits while every slot is full', () => {
     const world = createWorld(strip(ants(6)))
     const added: number[] = []
     for (let i = 0; i < 4; i++) {
@@ -383,8 +382,8 @@ describe('the jar', () => {
       )
       expect(gained(log)).toEqual([])
     }
-    expect(added).toEqual([JAR_PER_WAVE, JAR_PER_WAVE, 20, 0])
-    expect(world.jar).toBe(JAR_FULL)
+    expect(added).toEqual([TEST_RULES.jarPerWave, TEST_RULES.jarPerWave, 20, 0])
+    expect(world.jar).toBe(TEST_RULES.jarFull)
     expect(world.charges).toEqual({ spray: 2, fire: 1 })
   })
 

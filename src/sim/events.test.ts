@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { wave } from '../data/levels.ts'
-import { JAR_FULL } from './constants.ts'
-import { createWorld, step } from './index.ts'
-import { drawLevel, runUntil } from './testkit.ts'
+import { TEST_RULES, wave } from './fixtures.ts'
+import { step } from './index.ts'
+import { createWorld, drawLevel, runUntil } from './testkit.ts'
 import type { SimEvent, World } from './types.ts'
 
 /** Two burrows facing each other along the top row, the apple below the middle. */
@@ -81,7 +80,7 @@ describe('events', () => {
     expect(world.phase).toBe('calm')
 
     // Fill the jar by hand: three cleared waves would do the same.
-    world.jar = JAR_FULL
+    world.jar = TEST_RULES.jarFull
     step(world, [{ type: 'call' }, { type: 'bonus', bonus: 'spray', x: 8, y: 0 }])
     expect(take(world)).toEqual([
       { type: 'waveStarted', wave: 1, rush: false, bonus: 0 },

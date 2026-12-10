@@ -1,20 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
+import { TEST_LEVELS, wave } from './fixtures.ts'
 import { UNREACHABLE } from './grid.ts'
-import {
-  cloneWorld,
-  createWorld,
-  defaultEntranceHeading,
-  hashWorld,
-  plantAtCell,
-  plantById,
-  step,
-  validateLevel,
-} from './index.ts'
-import { drawLevel, run } from './testkit.ts'
+import { cloneWorld, defaultEntranceHeading, hashWorld, plantAtCell, plantById, step } from './index.ts'
+import { createWorld, drawLevel, run, validateLevel } from './testkit.ts'
 import { TERRAIN_BUILD, TERRAIN_OPEN, TERRAIN_WALK, type LevelDef } from './types.ts'
 
-const [firstFurrow, twinBurrows, rockery] = LEVELS as [LevelDef, LevelDef, LevelDef]
+const [firstFurrow, twinBurrows, rockery] = TEST_LEVELS as [LevelDef, LevelDef, LevelDef]
 
 describe('defaultEntranceHeading', () => {
   it('points into the field from each edge', () => {
@@ -36,7 +27,7 @@ describe('defaultEntranceHeading', () => {
 describe('validateLevel', () => {
   const sound = () => drawLevel(['E...A', '.....'])
 
-  it.each(LEVELS)('accepts $name', (level) => {
+  it.each(TEST_LEVELS)('accepts $name', (level) => {
     expect(validateLevel(level)).toEqual([])
   })
 

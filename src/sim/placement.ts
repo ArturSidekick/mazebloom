@@ -1,6 +1,5 @@
 /** Placing, growing and selling plants, and the cells a plant covers. */
-import { PLANTS } from '../data/plants.ts'
-import { MID_WAVE_DETOUR_CAP, ROOTING_SECONDS, SELL_REFUND, secondsToTicks } from './constants.ts'
+import { secondsToTicks } from './constants.ts'
 import { DIR_X, DIR_Y, UNREACHABLE, flowIfBlocked, tracePath, type Heading } from './grid.ts'
 import {
   TERRAIN_BUILD,
@@ -49,18 +48,19 @@ export function checkPlace(world: World, plant: PlantId, x: number, y: number): 
     cut = true
     return null
   })
+  const cap = world.defs.rules.midWaveDetourCap
   let lengthens = false
   for (let i = 0; i < insects.length; i++) {
     const to = insects[i]!.to
     if (flow[to] === UNREACHABLE) cut = true
-    else if (flow[to]! - world.flow[to]! > MID_WAVE_DETOUR_CAP) lengthens = true
+    else if (flow[to]! - world.flow[to]! > cap) lengthens = true
   }
   // Roots hold for the insects still to come as well: while a burrow has spawns due, the way from it
   // may not grow, or a wave could be stretched for free by walling in behind the first walker.
   const { pending, entranceCells } = world
   for (let i = 0; i < pending.length; i++) {
     const entrance = entranceCells[pending[i]!.entrance]!
-    if (flow[entrance] !== UNREACHABLE && flow[entrance]! - world.flow[entrance]! > MID_WAVE_DETOUR_CAP) {
+    if (flow[entrance] !== UNREACHABLE && flow[entrance]! - world.flow[entrance]! > cap) {
       lengthens = true
     }
   }
@@ -68,7 +68,7 @@ export function checkPlace(world: World, plant: PlantId, x: number, y: number): 
   let reason: PlaceReason | null = null
   if (cut) reason = 'blocks'
   else if (lengthens) reason = 'reroutes'
-  else if (world.dew < PLANTS[plant].cost) reason = 'dew'
+  else if (world.dew < world.defs.plants[plant].cost) reason = 'dew'
   return { ok: reason === null, reason, routes }
 }
 
@@ -80,9 +80,9 @@ export function applyPlace(world: World, command: Extract<Command, { type: 'plac
     reject(world, 'place', check.reason!, givenX, givenY)
     return
   }
-  const cost = PLANTS[kind].cost
+  const cost = world.defs.plants[kind].cost
   const midWave = world.phase === 'wave'
-  const rooting = midWave ? secondsToTicks(ROOTING_SECONDS) : 0
+  const rooting = midWave ? secondsToTicks(world.defs.rules.rootingSeconds) : 0
   const cell = cellIndex(world, givenX, givenY)
   const x = cell % world.cols
   const y = (cell - x) / world.cols
@@ -127,9 +127,10 @@ export function checkGrow(world: World, x: number, y: number, into: PlantId): Gr
   if (!isCellOf(world, x, y)) return refuseGrow('bounds')
   const plant = plantOn(world, x, y)
   if (!plant) return refuseGrow('empty')
-  if (!PLANTS[plant.kind].wall) return refuseGrow('notWall')
-  if (!world.level.plants.includes(into) || PLANTS[into].wall) return refuseGrow('notAttacker')
-  const cost = PLANTS[into].cost - PLANTS[plant.kind].cost
+  const defs = world.defs.plants
+  if (!defs[plant.kind].wall) return refuseGrow('notWall')
+  if (!world.level.plants.includes(into) || defs[into].wall) return refuseGrow('notAttacker')
+  const cost = defs[into].cost - defs[plant.kind].cost
   if (world.dew < cost) return refuseGrow('dew', cost)
   return { ok: true, reason: null, cost }
 }
@@ -148,7 +149,7 @@ export function applyGrow(world: World, command: Extract<Command, { type: 'grow'
   plant.cooldown = 0
   plant.bornTick = world.tick
   if (midWave) {
-    plant.rooting = secondsToTicks(ROOTING_SECONDS)
+    plant.rooting = secondsToTicks(world.defs.rules.rootingSeconds)
     plant.rootingTotal = plant.rooting
     plant.spentBefore += check.cost
   } else {
@@ -169,7 +170,7 @@ export function checkSell(world: World, x: number, y: number): SellCheck {
   if (!isCellOf(world, x, y)) return refuseSell('bounds')
   const plant = plantOn(world, x, y)
   if (!plant) return refuseSell('empty')
-  const refund = plant.spentNow + Math.floor(plant.spentBefore * SELL_REFUND)
+  const refund = plant.spentNow + Math.floor(plant.spentBefore * world.defs.rules.sellRefund)
   if (world.phase === 'wave') return refuseSell('wave', refund)
   return { ok: true, reason: null, refund }
 }
@@ -225,9 +226,10 @@ export function armLength(world: World, x: number, y: number, heading: Heading, 
 export function plantCoverage(world: World, plant: PlantId, x: number, y: number): number[] {
   const cells: number[] = []
   // An id that is no plant covers nothing. hasOwn, so that names every object carries do not pass.
-  if (!isCellOf(world, x, y) || !Object.hasOwn(PLANTS, plant)) return cells
+  const defs = world.defs.plants
+  if (!isCellOf(world, x, y) || !Object.hasOwn(defs, plant)) return cells
   const { cols, rows } = world
-  const attack = PLANTS[plant].attack
+  const attack = defs[plant].attack
   if (attack.kind === 'line') {
     for (let h = 0; h < 4; h++) {
       const length = armLength(world, x, y, h as Heading, attack.range)

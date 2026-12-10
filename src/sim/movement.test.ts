@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
-import { ROOTING_SECONDS, TICK_RATE } from './constants.ts'
-import { createWorld, step } from './index.ts'
-import { drawLevel, only, run, runUntil } from './testkit.ts'
+import { TICK_RATE } from './constants.ts'
+import { TEST_LEVELS, TEST_RULES, wave } from './fixtures.ts'
+import { step } from './index.ts'
+import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
 import type { Command, SimEvent, World } from './types.ts'
 
 const CALL: Command = { type: 'call' }
-const ROOTING = ROOTING_SECONDS * TICK_RATE
+const ROOTING = TEST_RULES.rootingSeconds * TICK_RATE
 
 /** One row, 12 steps from burrow to apple. */
 const corridor = (insects = '1A') => drawLevel(['E...........A'], { waves: [wave(insects)] })
@@ -67,7 +67,7 @@ describe('spawning', () => {
 
 describe('walking', () => {
   it('follows world.routes[entrance] cell for cell', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     run(world, 1, [
       { type: 'place', plant: 'bramblet', x: 4, y: 4 },
       { type: 'place', plant: 'bramblet', x: 4, y: 1 },
@@ -92,7 +92,7 @@ describe('walking', () => {
   })
 
   it("follows each entrance's own route on a level with two", () => {
-    const world = createWorld(LEVELS[2]!)
+    const world = createWorld(TEST_LEVELS[2]!)
     run(world, 1, [
       { type: 'place', plant: 'bramblet', x: 0, y: 2 },
       { type: 'place', plant: 'bramblet', x: 6, y: 8 },

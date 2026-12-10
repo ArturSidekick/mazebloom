@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
-import { JAR_FULL } from './constants.ts'
+import { TEST_LEVELS, TEST_RULES } from './fixtures.ts'
 import { UNREACHABLE, neighbour } from './grid.ts'
-import { checkPlace, createWorld, step } from './index.ts'
+import { checkPlace, step } from './index.ts'
 import { createRng, nextInt } from './rng.ts'
-import { randomCommands } from './testkit.ts'
+import { createWorld, randomCommands } from './testkit.ts'
 import { TERRAIN_WALK, type World } from './types.ts'
 
 const TICKS = 40000
@@ -21,7 +20,7 @@ function broken(world: World): string | null {
   if (world.dew !== level.startDew + world.stats.dewEarned - world.stats.dewSpent)
     return 'dew does not add up'
   if (world.bites < 0 || (world.bites === 0) !== (world.phase === 'lost')) return `bites ${world.bites}`
-  if (world.jar < 0 || world.jar > JAR_FULL) return `jar ${world.jar}`
+  if (world.jar < 0 || world.jar > TEST_RULES.jarFull) return `jar ${world.jar}`
   if (world.bonusCooldown < 0) return 'bonus cooldown'
   for (const offered of level.bonuses) {
     const charges = world.charges[offered.id]
@@ -96,7 +95,7 @@ function broken(world: World): string | null {
 const seen = new Set<string>()
 
 describe('fuzz', () => {
-  it.each(LEVELS)(
+  it.each(TEST_LEVELS)(
     `$name survives ${TICKS} ticks of careless commands with every invariant intact`,
     (level) => {
       const script = createRng(1234 + level.cols)
@@ -138,7 +137,7 @@ describe('fuzz', () => {
     30000,
   )
 
-  it.each(LEVELS)(
+  it.each(TEST_LEVELS)(
     '$name with an apple that lasts: careless play reaches the last wave and wins, invariants intact',
     (level) => {
       // On the real level careless play is eaten long before the late waves, the big crowds and 'won'.

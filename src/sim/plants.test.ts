@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { wave } from '../data/levels.ts'
-import { PLANTS } from '../data/plants.ts'
-import { ROOTING_SECONDS, TICK_RATE } from './constants.ts'
-import { createWorld, step } from './index.ts'
-import { drawLevel, only, run, runUntil } from './testkit.ts'
-import type { Command, PlantId, SimEvent, World } from './types.ts'
+import { TICK_RATE } from './constants.ts'
+import { TEST_DEFS, TEST_RULES, wave } from './fixtures.ts'
+import { step } from './index.ts'
+import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
+import type { Command, GameDefs, PlantDef, PlantId, SimEvent, World } from './types.ts'
 
 const CALL: Command = { type: 'call' }
-const ROOTING = ROOTING_SECONDS * TICK_RATE
+const ROOTING = TEST_RULES.rootingSeconds * TICK_RATE
 const place = (plant: PlantId, x: number, y: number): Command => ({ type: 'place', plant, x, y })
 
 /**
@@ -115,20 +114,19 @@ describe('Lancegrass', () => {
   })
 
   it('a hit always deals at least 1', () => {
-    const attack = PLANTS.lancegrass.attack
-    PLANTS.lancegrass.attack = { kind: 'line', damage: 2, range: 4, interval: 1, maxTargets: 3 }
-    try {
-      const world = createWorld(lane(['1S']))
-      const log = record(world, [place('lancegrass', 4, 0), CALL], 400)
-      expect(
-        only(
-          log.map((l) => l.event),
-          'hit',
-        )[0],
-      ).toMatchObject({ damage: 1, blocked: 1 })
-    } finally {
-      PLANTS.lancegrass.attack = attack
+    const lancegrass: PlantDef = {
+      ...TEST_DEFS.plants.lancegrass,
+      attack: { kind: 'line', damage: 2, range: 4, interval: 1, maxTargets: 3 },
     }
+    const defs: GameDefs = { ...TEST_DEFS, plants: { ...TEST_DEFS.plants, lancegrass } }
+    const world = createWorld(lane(['1S']), 1, defs)
+    const log = record(world, [place('lancegrass', 4, 0), CALL], 400)
+    expect(
+      only(
+        log.map((l) => l.event),
+        'hit',
+      )[0],
+    ).toMatchObject({ damage: 1, blocked: 1 })
   })
 })
 
@@ -307,7 +305,7 @@ describe('rooting', () => {
   })
 
   it.each(['placed', 'grown'])(
-    'a plant %s mid-wave blocks at once but does not attack for ROOTING_SECONDS',
+    'a plant %s mid-wave blocks at once but does not attack for rules.rootingSeconds',
     (how) => {
       const world = createWorld(duel('1S/E1'))
       const build = how === 'placed' ? [] : [place('bramblet', 4, 0)]

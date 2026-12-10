@@ -4,6 +4,12 @@
  *
  * THE RULES (this comment is the specification; the tests pin it down)
  *
+ * Numbers: a world plays by world.defs (GameDefs), fixed when it is created: createWorld(level, seed,
+ * defs) defaults to the shipping DEFS of src/data/defs.ts. Plant, insect and bonus numbers below come
+ * from defs.plants, defs.insects and defs.bonuses; the shared rule numbers are written rules.name and
+ * come from defs.rules (RulesDef). The sim's own tests run on a frozen copy (fixtures.ts), so retuning
+ * src/data never touches them.
+ *
  * step(world, commands) does exactly this, in this order:
  *  1. If the phase is 'won' or 'lost': every command of a known type is rejected with reason 'over' and
  *     nothing else happens (the tick does not advance).
@@ -32,10 +38,10 @@
  *     f. Deaths, in insect id order: every insect at hp <= 0 is removed, its bounty is paid and 'died' is
  *        emitted with the source of the killing blow.
  *     g. Waves: each started wave whose waveRemaining just reached 0 is cleared: pay
- *        WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE * (index + 1), add JAR_PER_WAVE to the jar (capped at
- *        JAR_FULL), emit 'waveCleared'. While the jar is full and some offered bonus is below its cap,
- *        the jar empties into one charge of the bonus with the lowest charges / cap (ties: tray order)
- *        and 'chargeGained' is emitted.
+ *        rules.waveClearBase + rules.waveClearPerWave * (index + 1), add rules.jarPerWave to the jar
+ *        (capped at rules.jarFull), emit 'waveCleared'. While the jar is full and some offered bonus is
+ *        below its cap, the jar empties into one charge of the bonus with the lowest charges / cap (ties:
+ *        tray order) and 'chargeGained' is emitted.
  *        When no insect is alive and none is pending: if that was the last wave the phase becomes 'won'
  *        ('won' is emitted, wave = waves.length); otherwise the phase becomes 'calm', wave advances to
  *        the next index, zones are removed and every plant's cooldown, rooting and the bonus cooldown
@@ -47,23 +53,23 @@
  * Placement (checkPlace), reasons tested in this order: over, tray, bounds, terrain (not buildable, an
  * entrance, or the apple), occupied, insect (some insect has from === cell or to === cell), blocks (in
  * the flow field with the cell blocked, some entrance or some insect's `to` cell cannot reach the apple),
- * reroutes (for some live insect, newFlow[to] - flow[to] > MID_WAVE_DETOUR_CAP, or the same for the
+ * reroutes (for some live insect, newFlow[to] - flow[to] > rules.midWaveDetourCap, or the same for the
  * entrance cell of some spawn still pending), dew.
  * A placed plant blocks at once. Placed in calm it is ready at once and its cost is recorded in
- * spentNow; placed during a wave it roots for ROOTING_SECONDS and its cost goes to spentBefore.
+ * spentNow; placed during a wave it roots for rules.rootingSeconds and its cost goes to spentBefore.
  *
  * Growing a wall into an attacker costs the price difference, never changes the route, and is always
- * allowed when affordable; during a wave the grown plant roots for ROOTING_SECONDS. The plant keeps its
- * id and cell.
+ * allowed when affordable; during a wave the grown plant roots for rules.rootingSeconds. The plant keeps
+ * its id and cell.
  *
- * Selling is possible only in calm and returns spentNow + floor(spentBefore * SELL_REFUND).
+ * Selling is possible only in calm and returns spentNow + floor(spentBefore * rules.sellRefund).
  *
  * Calling: in calm it starts wave `world.wave`: every plant's spentNow is folded into spentBefore, all
  * the wave's spawns are scheduled (group delay + i * spacing after the current tick, the first insect
  * of an undelayed group on the very next battle tick, a group with spacing 0 all on one tick) and the
  * phase becomes 'wave'. During a wave it is
  * a rush, allowed only when level.allowRush, spawningDone and another wave remains: the next wave is
- * scheduled on top of the current one and RUSH_BONUS dew is paid at once. Emits 'waveStarted'.
+ * scheduled on top of the current one and rules.rushBonus dew is paid at once. Emits 'waveStarted'.
  *
  * Bonuses can be dropped only during a wave, when a charge is left and the shared cooldown is over.
  * The drop cell is the cell (x, y); a burn dropped on a non-walkable cell starts from the nearest
@@ -102,7 +108,8 @@
  *    lower insect id. The 'attack' event of a ring has arm -1 and reach 0.
  *  - Slows are computed from where insects stand before they move in that tick.
  *  - Rooting and cooldown run down before the attack check, so a plant placed mid-wave on tick T first
- *    attacks in the battle of tick T + ROOTING - 1 and first slows on tick T + ROOTING.
+ *    attacks in the battle of tick T + ROOTING - 1 and first slows on tick T + ROOTING, where ROOTING =
+ *    secondsToTicks(rules.rootingSeconds).
  *  - A grow follows the same money rule as a placement: its cost goes to spentNow in calm and to
  *    spentBefore during a wave. It resets the plant's cooldown and bornTick and never bumps gridVersion.
  *  - Checks that fail before a number is known report 0: GrowCheck.cost for every reason but 'dew',
@@ -113,7 +120,7 @@
  *    steps d to g are skipped) but the tick counter still advances by one.
  *  - A wave emptied by a leak is cleared and paid like one emptied by a kill. Waves cleared on the same
  *    tick are handled in index order and the jar may pour between them. 'waveCleared'.jar is the amount
- *    actually added (less than JAR_PER_WAVE when the jar hit its cap).
+ *    actually added (less than rules.jarPerWave when the jar hit its cap).
  *  - The jar is checked in step g of every battle tick, not only on a clear, so a full jar pours on the
  *    tick a bonus is used and frees a slot. A bonus offered with 0 charges has no room, ever.
  *  - The bonus cooldown and each zone's ttl run down once per battle tick, at the end of step d. A zone
@@ -131,7 +138,8 @@
  *    row from the top left.
  *  - hashWorld covers all gameplay state including ids, gridVersion, the grid (walkable, plantAt, flow)
  *    and the four stats counters ids are derived from (plantsPlaced, kills, leaks, bonusesUsed). Left
- *    out: the level itself (terrain, apple, entrances, seed), so hashes compare worlds of one level;
+ *    out: the level itself (terrain, apple, entrances, seed) and the defs, so hashes compare worlds of one
+ *    level played by one set of definitions;
  *    routes, which follow from flow; events; the rest of stats; and the insect fields nothing in the sim
  *    reads back (maxHp, inSpray, inFire).
  *  - A command whose type the sim does not know is ignored without an event, in every phase: it is not
@@ -142,8 +150,9 @@
  *    coordinate that is not a number (a BigInt, say), may throw, and a throw from inside step() leaves
  *    the commands before it applied and the tick not advanced. Numbers of any value (NaN, infinities,
  *    fractions) and unknown ids are always refused cleanly.
- *  - Plant, insect and bonus numbers are read from src/data whenever they are needed, never cached, so
- *    a balance harness may change them between (not during) games.
+ *  - Plant, insect, bonus and rule numbers are read from world.defs whenever they are needed, never
+ *    copied or cached. DEFS holds the very objects src/data exports, so a balance harness may change
+ *    them in place between (not during) games and the next world sees it.
  *  - nextWavePreview returns the level's own array of groups; callers must not change it.
  */
 export { checkBonus } from './bonuses.ts'
@@ -159,3 +168,4 @@ export {
   plantById,
   validateLevel,
 } from './world.ts'
+export type { GameDefs, RulesDef } from './types.ts'

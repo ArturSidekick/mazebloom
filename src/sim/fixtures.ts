@@ -1,0 +1,333 @@
+/**
+ * Frozen definitions for the sim's own tests: the plants, insects, bonuses, rule numbers and the three
+ * levels exactly as src/data shipped them at commit eb5604c. The rule tests pin these numbers, so the
+ * shipping data can be retuned without touching a test.
+ *
+ * Tests only: index.ts does not export this file and no non-test code may import it. Never edit a number
+ * here to follow a balance change; change one only to write a new rule test, and then expect to update
+ * the expectations that hang on it.
+ */
+import type {
+  BonusDef,
+  BonusId,
+  GameDefs,
+  InsectDef,
+  InsectId,
+  LevelDef,
+  PlantDef,
+  PlantId,
+  RulesDef,
+  SpawnGroup,
+  WaveDef,
+} from './types.ts'
+
+/** Freezes `value` and everything reachable from it, so a test cannot change a fixture for the next. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key])
+  }
+  return value
+}
+
+const PLANTS: Record<PlantId, PlantDef> = {
+  bramblet: {
+    id: 'bramblet',
+    name: 'Bramblet',
+    role: 'Wall',
+    blurb: 'A cheap hedge. Bends the trail, and can grow into any attacker later.',
+    cost: 10,
+    wall: true,
+    attack: { kind: 'none' },
+  },
+  lancegrass: {
+    id: 'lancegrass',
+    name: 'Lancegrass',
+    role: 'Piercer',
+    blurb: 'Thrusts a blade down its row or column and skewers the first three bugs in line.',
+    cost: 60,
+    wall: false,
+    attack: { kind: 'line', damage: 10, range: 4, interval: 1.0, maxTargets: 3 },
+  },
+  coilvine: {
+    id: 'coilvine',
+    name: 'Coilvine',
+    role: 'Bruiser',
+    blurb: 'One heavy lash at the toughest bug in the eight cells around it. Loves a U-turn.',
+    cost: 75,
+    wall: false,
+    attack: { kind: 'ring', damage: 28, interval: 1.4, targets: 1 },
+  },
+  gumweed: {
+    id: 'gumweed',
+    name: 'Gumweed',
+    role: 'Slower',
+    blurb: 'Sticky sap halves the speed of every bug near it. Deals no damage.',
+    cost: 50,
+    wall: false,
+    attack: { kind: 'slow', radius: 1.5, factor: 0.5 },
+  },
+}
+
+const INSECTS: Record<InsectId, InsectDef> = {
+  ant: {
+    id: 'ant',
+    name: 'Garden Ant',
+    blurb: 'Steady and numerous. Tests whether your lines cover the trail.',
+    hp: 27,
+    speed: 1.2,
+    bounty: 2,
+    bites: 1,
+    armour: 0,
+    size: 0.5,
+  },
+  rove: {
+    id: 'rove',
+    name: 'Rove Beetle',
+    blurb: 'Fast and frail. Slips past short lines and slow plants.',
+    hp: 18,
+    speed: 2.6,
+    bounty: 2,
+    bites: 1,
+    armour: 0,
+    size: 0.55,
+  },
+  shield: {
+    id: 'shield',
+    name: 'Shield Bug',
+    blurb: 'Slow and armoured: shrugs 6 off every hit. Needs heavy blows, spray or fire.',
+    hp: 120,
+    speed: 0.8,
+    bounty: 8,
+    bites: 3,
+    armour: 6,
+    size: 0.7,
+  },
+  aphid: {
+    id: 'aphid',
+    name: 'Aphid',
+    blurb: 'Tiny, and never alone. A pack swamps anything that hits one bug at a time.',
+    hp: 8,
+    speed: 1.5,
+    bounty: 1,
+    bites: 1,
+    armour: 0,
+    size: 0.3,
+  },
+}
+
+const BONUSES: Record<BonusId, BonusDef> = {
+  spray: {
+    id: 'spray',
+    name: 'Bug Spray',
+    blurb: 'A lingering cloud that drifts over walls. Best dropped across the folds of a maze.',
+    effect: { kind: 'cloud', radius: 1.75, duration: 6, dps: 15 },
+  },
+  fire: {
+    id: 'fire',
+    name: 'Fire',
+    blurb: 'A struck match. Flames race along the trail and bugs that flee stay alight.',
+    effect: { kind: 'burn', cells: 9, duration: 4, dps: 30, ablazeDuration: 2, ablazeDps: 10 },
+  },
+}
+
+const RULES: RulesDef = {
+  sellRefund: 0.75,
+  waveClearBase: 10,
+  waveClearPerWave: 2,
+  rushBonus: 15,
+  rootingSeconds: 2,
+  midWaveDetourCap: 0,
+  jarFull: 100,
+  jarPerWave: 40,
+  bonusCooldownSeconds: 2,
+}
+
+/** Plants, insects, bonuses and rules for tests. The testkit's createWorld uses it by default. */
+export const TEST_DEFS: GameDefs = deepFreeze({
+  plants: PLANTS,
+  insects: INSECTS,
+  bonuses: BONUSES,
+  rules: RULES,
+})
+
+/** Shorthand for the rule numbers of TEST_DEFS. */
+export const TEST_RULES: RulesDef = TEST_DEFS.rules
+
+const CODES: Record<string, InsectId> = { A: 'ant', R: 'rove', S: 'shield', P: 'aphid' }
+
+/**
+ * Compact wave notation, one string per spawn group:
+ *
+ *   count Type [@spacing] [+delay] [/Eentrance]
+ *
+ *   '6A@1.2'        six Garden Ants, 1.2 s apart, from entrance 1, starting at once
+ *   '5R@0.6+6'      five Rove Beetles, 0.6 s apart, starting 6 s into the wave
+ *   '16P@0.2/E2'    a pack of sixteen Aphids from entrance 2
+ *
+ * Types: A Garden Ant, R Rove Beetle, S Shield Bug, P Aphid. Entrances are numbered from 1.
+ */
+export function wave(...groups: string[]): WaveDef {
+  return { groups: groups.map(parseGroup) }
+}
+
+function parseGroup(text: string): SpawnGroup {
+  const m = /^(\d+)([A-Z])(?:@(\d*\.?\d+))?(?:\+(\d*\.?\d+))?(?:\/E(\d+))?$/.exec(text.trim())
+  if (!m) throw new Error(`bad wave group "${text}"`)
+  const insect = CODES[m[2]!]
+  if (!insect) throw new Error(`unknown insect code "${m[2]}" in "${text}"`)
+  return {
+    insect,
+    count: Number(m[1]),
+    spacing: m[3] === undefined ? 1 : Number(m[3]),
+    delay: m[4] === undefined ? 0 : Number(m[4]),
+    entrance: m[5] === undefined ? 0 : Number(m[5]) - 1,
+  }
+}
+
+const LEVELS: LevelDef[] = [
+  {
+    id: 'first-furrow',
+    name: 'First Furrow',
+    blurb: 'One burrow, one fence, three gaps. Learn to bend the trail.',
+    cols: 9,
+    rows: 9,
+    terrain: [
+      '....#....',
+      '.........',
+      '....#....',
+      '....#....',
+      '.........',
+      '....#....',
+      '....#....',
+      '....#....',
+      '.........',
+    ],
+    entrances: [{ x: 0, y: 4 }],
+    apple: { x: 8, y: 4 },
+    startDew: 110,
+    appleBites: 20,
+    plants: ['bramblet', 'lancegrass'],
+    bonuses: [{ id: 'spray', charges: 2 }],
+    allowRush: false,
+    waves: [
+      wave('6A@1.2'),
+      wave('10A@1.0', '6A@0.8+8'),
+      wave('10A@1.0', '5R@0.6+4', '8A@0.8+9'),
+      wave('12A@0.7', '6R@0.5+5', '1S+8', '6A@0.7+10'),
+      wave('8R@0.5', '16A@0.8+3', '6R@0.5+10', '10A@0.8+15'),
+      wave('14A@0.8', '1S+4', '8R@0.5+8', '14A@0.8+11', '8R@0.5+20'),
+    ],
+  },
+  {
+    id: 'twin-burrows',
+    name: 'Twin Burrows',
+    blurb: 'Two trails and a pond between them. Merge them, or fight on two fronts.',
+    cols: 11,
+    rows: 9,
+    terrain: [
+      '..........#',
+      '...........',
+      '...........',
+      '.....~~....',
+      '.....~~....',
+      '.....~~....',
+      '...........',
+      '...........',
+      '..........#',
+    ],
+    entrances: [
+      { x: 0, y: 1 },
+      { x: 0, y: 7 },
+    ],
+    apple: { x: 10, y: 4 },
+    startDew: 180,
+    appleBites: 20,
+    plants: ['bramblet', 'lancegrass', 'coilvine'],
+    bonuses: [
+      { id: 'spray', charges: 2 },
+      { id: 'fire', charges: 1 },
+    ],
+    allowRush: true,
+    waves: [
+      wave('8A@1.0/E1'),
+      wave('8A@1.0/E2', '4R@0.8+10/E1'),
+      wave('12P@0.2/E1', '10A@1.0+2/E2'),
+      wave('2S@4/E1', '12A@0.8/E2', '6R@0.5+6/E1'),
+      wave('16P@0.2/E2', '12A@0.7/E1', '3S@4+4/E2'),
+      wave('8R@0.5/E1', '8R@0.5/E2', '14A@0.7+4/E1', '16P@0.2+8/E2', '8A@0.7+10/E2', '4S@4+6/E1'),
+      wave(
+        '3S@4/E1',
+        '3S@4+2/E2',
+        '14A@0.7/E2',
+        '20P@0.2+6/E1',
+        '8R@0.5+10/E2',
+        '10A@0.7+12/E1',
+        '3S@4+14/E2',
+      ),
+    ],
+  },
+  {
+    id: 'rockery',
+    name: 'Rockery',
+    blurb: 'Two corners, three rock bars. Funnel both trails into one fold, if you dare.',
+    cols: 13,
+    rows: 10,
+    terrain: [
+      '.............',
+      '.............',
+      '.............',
+      '..###...###..',
+      '.............',
+      '.............',
+      '.....###.....',
+      '.............',
+      '.............',
+      '.............',
+    ],
+    entrances: [
+      { x: 0, y: 0, heading: 2 },
+      { x: 12, y: 0, heading: 2 },
+    ],
+    apple: { x: 6, y: 9 },
+    startDew: 225,
+    appleBites: 20,
+    plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed'],
+    bonuses: [
+      { id: 'spray', charges: 2 },
+      { id: 'fire', charges: 1 },
+    ],
+    allowRush: true,
+    waves: [
+      wave('6A@0.9/E1'),
+      wave('10A@0.9/E2', '4R@0.8/E1'),
+      wave('16P@0.2/E1', '6R@0.5+2/E2', '12A@0.8+6/E1'),
+      wave('2S@4/E1', '2S@4+2/E2', '14A@0.8+2/E2', '6R@0.5+6/E1'),
+      wave('10R@0.4/E1', '10R@0.4/E2', '12A@0.7+3/E1', '12A@0.7+3/E2', '2S@4+4/E1', '2S@4+6/E2'),
+      wave('2S@4/E2', '20P@0.2+2/E1', '14A@0.7+4/E1', '2S@4+6/E1', '8R@0.5+10/E2', '12A@0.7+8/E2'),
+      wave(
+        '20A@0.7/E1',
+        '20A@0.7/E2',
+        '4S@4+2/E1',
+        '24P@0.2+8/E2',
+        '4S@4+4/E2',
+        '10R@0.4+12/E1',
+        '16P@0.2+14/E1',
+      ),
+      wave(
+        '4S@4/E1',
+        '4S@4/E2',
+        '18A@0.7+2/E1',
+        '12R@0.4+6/E2',
+        '24P@0.2+8/E1',
+        '18A@0.7+8/E2',
+        '3S@4+12/E2',
+        '3S@4+12/E1',
+        '20P@0.2+16/E2',
+      ),
+    ],
+  },
+]
+
+/** First Furrow, Twin Burrows and Rockery as they shipped. Frozen: spread a copy to vary one. */
+export const TEST_LEVELS: readonly LevelDef[] = deepFreeze(LEVELS)

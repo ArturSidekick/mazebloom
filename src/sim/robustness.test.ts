@@ -6,21 +6,8 @@
  * would. A test that fails is a finding against THE RULES in index.ts, not a broken test.
  */
 import { beforeAll, describe, expect, it } from 'vitest'
-import { BONUSES } from '../data/bonuses.ts'
-import { INSECTS } from '../data/insects.ts'
-import { LEVELS, wave } from '../data/levels.ts'
-import { PLANTS } from '../data/plants.ts'
-import {
-  BONUS_COOLDOWN_SECONDS,
-  JAR_FULL,
-  JAR_PER_WAVE,
-  ROOTING_SECONDS,
-  RUSH_BONUS,
-  SELL_REFUND,
-  WAVE_CLEAR_BASE,
-  WAVE_CLEAR_PER_WAVE,
-  secondsToTicks,
-} from './constants.ts'
+import { secondsToTicks } from './constants.ts'
+import { TEST_DEFS, TEST_LEVELS, TEST_RULES, wave } from './fixtures.ts'
 import { UNREACHABLE, computeFlow, neighbour, tracePath } from './grid.ts'
 import {
   checkBonus,
@@ -29,7 +16,7 @@ import {
   checkPlace,
   checkSell,
   cloneWorld,
-  createWorld,
+  createWorld as publicCreateWorld,
   hashWorld,
   nextWavePreview,
   plantAtCell,
@@ -54,6 +41,9 @@ import {
 // Helpers
 // ---------------------------------------------------------------------------------------------------
 
+/** The public createWorld, always on the frozen test definitions (fixtures.ts), never the shipping ones. */
+const createWorld = (level: LevelDef, seed?: number): World => publicCreateWorld(level, seed, TEST_DEFS)
+
 /** A command built from anything at all, the way a careless or hostile caller would. */
 const loose = (fields: Record<string, unknown>) => fields as unknown as Command
 
@@ -69,9 +59,9 @@ function deepFreeze<T>(value: T): T {
 const frozen = (level: LevelDef, over: Partial<LevelDef> = {}): LevelDef =>
   deepFreeze({ ...structuredClone(level), ...over })
 
-const REAL = LEVELS.map((level) => frozen(level))
+const REAL = TEST_LEVELS.map((level) => frozen(level))
 /** Careless play is eaten within a few waves; an apple that lasts lets the late waves and 'won' happen. */
-const ENDLESS = LEVELS.map((level) => frozen(level, { appleBites: 1_000_000 }))
+const ENDLESS = TEST_LEVELS.map((level) => frozen(level, { appleBites: 1_000_000 }))
 
 /** A level drawn as text: terrain characters plus 'E' (entrances, in reading order) and 'A' (the apple). */
 function field(rows: string[], over: Partial<LevelDef> = {}): LevelDef {
@@ -279,9 +269,10 @@ function predict(world: World, c: Command): string {
 
 // --- the audit: everything that must hold after any step ----------------------------------------------
 
-const ROOT_TICKS = secondsToTicks(ROOTING_SECONDS)
+const ROOT_TICKS = secondsToTicks(TEST_RULES.rootingSeconds)
 const SLOW_FACTORS = new Set<number>([1])
-for (const def of Object.values(PLANTS)) if (def.attack.kind === 'slow') SLOW_FACTORS.add(def.attack.factor)
+for (const def of Object.values(TEST_DEFS.plants))
+  if (def.attack.kind === 'slow') SLOW_FACTORS.add(def.attack.factor)
 
 const whole = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n)
 const within = (n: unknown, lo: number, hi: number) => whole(n) && n >= lo && n <= hi
@@ -324,8 +315,8 @@ function audit(world: World): string | null {
     return 'dew does not add up'
   if (!within(world.bites, 0, level.appleBites)) return `bites ${world.bites}`
   if ((world.bites === 0) !== (world.phase === 'lost')) return `bites ${world.bites} in phase ${world.phase}`
-  if (!within(world.jar, 0, JAR_FULL)) return `jar ${world.jar}`
-  if (!within(world.bonusCooldown, 0, secondsToTicks(BONUS_COOLDOWN_SECONDS)))
+  if (!within(world.jar, 0, TEST_RULES.jarFull)) return `jar ${world.jar}`
+  if (!within(world.bonusCooldown, 0, secondsToTicks(TEST_RULES.bonusCooldownSeconds)))
     return `bonusCooldown ${world.bonusCooldown}`
   if (Object.keys(world.charges).length !== level.bonuses.length) return 'charges of a bonus not offered'
   let room = false
@@ -334,7 +325,7 @@ function audit(world: World): string | null {
     if (!within(charges, 0, offered.charges)) return `charges of ${offered.id}: ${charges}`
     if (charges! < offered.charges) room = true
   }
-  if (world.jar === JAR_FULL && room && world.phase !== 'lost') return 'a full jar was not poured'
+  if (world.jar === TEST_RULES.jarFull && room && world.phase !== 'lost') return 'a full jar was not poured'
   for (const value of Object.values(world.stats)) if (!whole(value) || value < 0) return 'stats'
 
   // The grid agrees with the terrain and the plants; flow and routes are fresh.
@@ -359,7 +350,7 @@ function audit(world: World): string | null {
   // Plants.
   for (let i = 0; i < world.plants.length; i++) {
     const plant = world.plants[i]!
-    const def = PLANTS[plant.kind]
+    const def = world.defs.plants[plant.kind]
     if (!def || !level.plants.includes(plant.kind)) return `a "${plant.kind}" on a level without it`
     if (!whole(plant.id) || plant.id < 0 || plant.id >= world.stats.plantsPlaced)
       return `plant id ${plant.id}`
@@ -389,7 +380,7 @@ function audit(world: World): string | null {
   const gone = world.stats.kills + world.stats.leaks
   for (let i = 0; i < world.insects.length; i++) {
     const insect = world.insects[i]!
-    const def = INSECTS[insect.kind]
+    const def = world.defs.insects[insect.kind]
     if (!def) return `unknown insect "${insect.kind}"`
     if (!whole(insect.id) || insect.id < 0 || insect.id >= gone + world.insects.length)
       return `insect id ${insect.id}`
@@ -416,7 +407,7 @@ function audit(world: World): string | null {
     if (!SLOW_FACTORS.has(insect.slow)) return `slow ${insect.slow}`
     let ablazeCap = 0
     for (const offered of level.bonuses) {
-      const effect = BONUSES[offered.id].effect
+      const effect = world.defs.bonuses[offered.id].effect
       if (effect.kind === 'burn') ablazeCap = Math.max(ablazeCap, secondsToTicks(effect.ablazeDuration))
     }
     if (!within(insect.ablaze, 0, ablazeCap)) return `ablaze ${insect.ablaze}`
@@ -433,7 +424,7 @@ function audit(world: World): string | null {
     const zone = world.zones[i]!
     const offered = Object.hasOwn(world.charges, zone.bonus)
     if (!offered) return `a zone of "${zone.bonus}"`
-    const effect = BONUSES[zone.bonus].effect
+    const effect = world.defs.bonuses[zone.bonus].effect
     if (!whole(zone.id) || zone.id < 0 || zone.id >= world.stats.bonusesUsed) return `zone id ${zone.id}`
     if (i > 0 && zone.id <= world.zones[i - 1]!.id) return 'zones out of id order'
     if (zone.duration !== secondsToTicks(effect.duration)) return `zone duration ${zone.duration}`
@@ -828,7 +819,7 @@ function barrage(world: World, rng: Rng): void {
     bonus.cells.reverse()
     bonus.cells.push(-1)
     plantAtCell(world, x, y)
-    if (Object.hasOwn(PLANTS, plant ?? '')) plantCoverage(world, plant, x, y).push(-1)
+    if (Object.hasOwn(TEST_DEFS.plants, plant ?? '')) plantCoverage(world, plant, x, y).push(-1)
   }
   checkCall(world)
   nextWavePreview(world)
@@ -1137,7 +1128,7 @@ describe('purity: check* and plantCoverage never change the world', () => {
         for (const plant of plants) {
           said.add(`place:${checkPlace(world, plant, x, y).reason}`)
           said.add(`grow:${checkGrow(world, x, y, plant).reason}`)
-          if (Object.hasOwn(PLANTS, plant)) plantCoverage(world, plant, x, y)
+          if (Object.hasOwn(TEST_DEFS.plants, plant)) plantCoverage(world, plant, x, y)
         }
         said.add(`sell:${checkSell(world, x, y).reason}`)
         for (const bonus of bonuses) said.add(`bonus:${checkBonus(world, bonus, x, y).reason}`)
@@ -1263,7 +1254,7 @@ describe('purity: check* and plantCoverage never change the world', () => {
       expect(Object.isFrozen(level)).toBe(true)
       expect(Object.isFrozen(level.waves[0]!.groups[0])).toBe(true)
     }
-    expect(JSON.stringify(REAL)).toBe(JSON.stringify(LEVELS))
+    expect(JSON.stringify(REAL)).toBe(JSON.stringify(TEST_LEVELS))
   })
 
   it('the sim only appends to world.events', () => {
@@ -1741,8 +1732,8 @@ describe('selling a grown plant', () => {
     waves: [wave('1A'), wave('1A'), wave('1A')],
     startDew: 200,
   })
-  const wallCost = PLANTS.bramblet.cost
-  const lanceCost = PLANTS.lancegrass.cost
+  const wallCost = TEST_DEFS.plants.bramblet.cost
+  const lanceCost = TEST_DEFS.plants.lancegrass.cost
   const calm = (world: World) => world.phase === 'calm'
 
   it('in the calm it was planted and grown: everything comes back', () => {
@@ -1768,7 +1759,7 @@ describe('selling a grown plant', () => {
     ])
     expect(checkSell(world, 3, 2)).toMatchObject({ ok: false, reason: 'wave' })
     until(world, calm)
-    const refund = Math.floor(lanceCost * SELL_REFUND)
+    const refund = Math.floor(lanceCost * TEST_RULES.sellRefund)
     expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund })
     const dew = world.dew
     step(world, [{ type: 'sell', x: 3, y: 2 }])
@@ -1781,12 +1772,12 @@ describe('selling a grown plant', () => {
     step(world, [{ type: 'place', plant: 'bramblet', x: 3, y: 2 }, { type: 'call' }])
     until(world, calm)
     step(world, [{ type: 'grow', x: 3, y: 2, into: 'lancegrass' }])
-    const refund = lanceCost - wallCost + Math.floor(wallCost * SELL_REFUND)
+    const refund = lanceCost - wallCost + Math.floor(wallCost * TEST_RULES.sellRefund)
     expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund })
     // One more wave and the growth is old money too.
     step(world, [{ type: 'call' }])
     until(world, calm)
-    expect(checkSell(world, 3, 2).refund).toBe(Math.floor(lanceCost * SELL_REFUND))
+    expect(checkSell(world, 3, 2).refund).toBe(Math.floor(lanceCost * TEST_RULES.sellRefund))
   })
 
   it('grown during a wave: refused while it lasts, 75% after', () => {
@@ -1797,7 +1788,7 @@ describe('selling a grown plant', () => {
       { type: 'sell', x: 3, y: 2 },
     ])
     expect(types(events).slice(0, 2)).toEqual(['grown', 'rejected'])
-    const refund = Math.floor(lanceCost * SELL_REFUND)
+    const refund = Math.floor(lanceCost * TEST_RULES.sellRefund)
     expect(checkSell(world, 3, 2)).toEqual({ ok: false, reason: 'wave', refund })
     until(world, calm)
     expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund })
@@ -1828,7 +1819,7 @@ describe('selling a grown plant', () => {
 })
 
 describe('the end of a level', () => {
-  const clearBonus = (index: number) => WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE * (index + 1)
+  const clearBonus = (index: number) => TEST_RULES.waveClearBase + TEST_RULES.waveClearPerWave * (index + 1)
 
   it('won on the very tick the last insect bites: bite, waveCleared, won', () => {
     const level = field(['E...A'], { appleBites: 2 })
@@ -1842,9 +1833,14 @@ describe('the end of a level', () => {
     })
     expect(types(events)).toEqual(['bite', 'waveCleared', 'won'])
     expect(events[0]).toMatchObject({ bites: 1, bitesLeft: 1 })
-    expect(events[1]).toEqual({ type: 'waveCleared', wave: 0, bonus: clearBonus(0), jar: JAR_PER_WAVE })
+    expect(events[1]).toEqual({
+      type: 'waveCleared',
+      wave: 0,
+      bonus: clearBonus(0),
+      jar: TEST_RULES.jarPerWave,
+    })
     expect(events[2]).toEqual({ type: 'won', bitesLeft: 1 })
-    expect(world).toMatchObject({ phase: 'won', bites: 1, wave: 1, jar: JAR_PER_WAVE })
+    expect(world).toMatchObject({ phase: 'won', bites: 1, wave: 1, jar: TEST_RULES.jarPerWave })
     expect(world.dew).toBe(level.startDew + clearBonus(0))
     expect(world.stats).toMatchObject({ kills: 0, leaks: 1 })
     expect(world.tick).toBe(before.tick + 1)
@@ -1964,13 +1960,13 @@ describe('rushing', () => {
     const world = createWorld(level, 1)
     step(world, [{ type: 'call' }])
     expect(world.spawningDone).toBe(true)
-    expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: RUSH_BONUS })
+    expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: TEST_RULES.rushBonus })
     expect(nextWavePreview(world)).toBe(level.waves[1]!.groups)
 
     // Rush onto the last wave: allowed, paid at once.
     const rushed = tick(world, [{ type: 'call' }])
-    expect(rushed[0]).toEqual({ type: 'waveStarted', wave: 1, rush: true, bonus: RUSH_BONUS })
-    expect(world.dew).toBe(level.startDew + RUSH_BONUS)
+    expect(rushed[0]).toEqual({ type: 'waveStarted', wave: 1, rush: true, bonus: TEST_RULES.rushBonus })
+    expect(world.dew).toBe(level.startDew + TEST_RULES.rushBonus)
     expect(world.wave).toBe(1)
     expect(world.spawningDone).toBe(true)
     expect(nextWavePreview(world)).toBeNull()
@@ -1981,7 +1977,7 @@ describe('rushing', () => {
       const events = tick(world, [{ type: 'call' }])
       expect(events[0]).toEqual({ type: 'rejected', command: 'call', reason: 'fighting', x: -1, y: -1 })
     }
-    expect(world.dew).toBe(level.startDew + RUSH_BONUS)
+    expect(world.dew).toBe(level.startDew + TEST_RULES.rushBonus)
     expect(world.wave).toBe(1)
     expect(world.waveRemaining).toEqual([1, 1])
   })
@@ -1997,13 +1993,25 @@ describe('rushing', () => {
     const order = seen.filter((e) => e.type === 'waveCleared' || e.type === 'won' || e.type === 'bite')
     expect(order).toEqual([
       { type: 'bite', insect: 1, kind: 'ant', bites: 1, bitesLeft: 49 },
-      { type: 'waveCleared', wave: 1, bonus: WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE * 2, jar: JAR_PER_WAVE },
+      {
+        type: 'waveCleared',
+        wave: 1,
+        bonus: TEST_RULES.waveClearBase + TEST_RULES.waveClearPerWave * 2,
+        jar: TEST_RULES.jarPerWave,
+      },
       { type: 'bite', insect: 0, kind: 'shield', bites: 3, bitesLeft: 46 },
-      { type: 'waveCleared', wave: 0, bonus: WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE, jar: JAR_PER_WAVE },
+      {
+        type: 'waveCleared',
+        wave: 0,
+        bonus: TEST_RULES.waveClearBase + TEST_RULES.waveClearPerWave,
+        jar: TEST_RULES.jarPerWave,
+      },
       { type: 'won', bitesLeft: 46 },
     ])
-    expect(world).toMatchObject({ phase: 'won', wave: 2, jar: 2 * JAR_PER_WAVE })
-    expect(world.dew).toBe(level.startDew + RUSH_BONUS + 2 * WAVE_CLEAR_BASE + 3 * WAVE_CLEAR_PER_WAVE)
+    expect(world).toMatchObject({ phase: 'won', wave: 2, jar: 2 * TEST_RULES.jarPerWave })
+    expect(world.dew).toBe(
+      level.startDew + TEST_RULES.rushBonus + 2 * TEST_RULES.waveClearBase + 3 * TEST_RULES.waveClearPerWave,
+    )
     expect(audit(world)).toBeNull()
   })
 
@@ -2027,8 +2035,9 @@ describe('rushing', () => {
       expect(ledger.insects.size).toBe(total)
       expect(world.stats.leaks).toBe(total)
       expect(crowd).toBeGreaterThan(20)
-      let dew = level.startDew + rushes * RUSH_BONUS
-      for (let i = 0; i < level.waves.length; i++) dew += WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE * (i + 1)
+      let dew = level.startDew + rushes * TEST_RULES.rushBonus
+      for (let i = 0; i < level.waves.length; i++)
+        dew += TEST_RULES.waveClearBase + TEST_RULES.waveClearPerWave * (i + 1)
       expect(world.dew).toBe(dew)
     }
   }, 60_000)
@@ -2065,7 +2074,7 @@ describe('performance', () => {
    * garden is worth.
    */
   function garden(count: number): World {
-    const level = frozen(LEVELS[2]!, { startDew: 5000, appleBites: 1_000_000 })
+    const level = frozen(TEST_LEVELS[2]!, { startDew: 5000, appleBites: 1_000_000 })
     const world = createWorld(level, 1)
     const kinds: PlantId[] = ['lancegrass', 'coilvine', 'gumweed', 'lancegrass', 'bramblet']
     const { cols, rows } = world

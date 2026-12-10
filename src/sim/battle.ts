@@ -1,7 +1,4 @@
 /** One tick of battle: steps a to g of THE RULES in index.ts, in that order. */
-import { BONUSES } from '../data/bonuses.ts'
-import { INSECTS } from '../data/insects.ts'
-import { PLANTS } from '../data/plants.ts'
 import { TICK_DT, secondsToTicks } from './constants.ts'
 import { DIR_X, DIR_Y, neighbour, nextHeading, type Heading } from './grid.ts'
 import { armLength } from './placement.ts'
@@ -87,7 +84,7 @@ function spawnDue(world: World): void {
 function spawn(world: World, due: PendingSpawn): void {
   const { cols, rows } = world
   const from = world.entranceCells[due.entrance]!
-  const def = INSECTS[due.insect]
+  const def = world.defs.insects[due.insect]
   // Every insect ever spawned is alive, killed or leaked, so this count never repeats an id.
   const id = world.stats.kills + world.stats.leaks + world.insects.length
   const first = nextHeading(world.flow, cols, rows, from, world.entranceHeadings[due.entrance]!)
@@ -123,10 +120,11 @@ function spawn(world: World, due: PendingSpawn): void {
 
 function applySlows(world: World): void {
   const { insects, plants } = world
+  const defs = world.defs.plants
   for (let i = 0; i < insects.length; i++) insects[i]!.slow = 1
   for (let p = 0; p < plants.length; p++) {
     const plant = plants[p]!
-    const attack = PLANTS[plant.kind].attack
+    const attack = defs[plant.kind].attack
     if (attack.kind !== 'slow' || plant.rooting > 0) continue
     const r2 = attack.radius * attack.radius
     const px = plant.x + 0.5
@@ -145,11 +143,12 @@ function applySlows(world: World): void {
 /** Returns false when a bite ended the level. */
 function moveInsects(world: World): boolean {
   const { insects, flow, cols, rows, appleCell } = world
+  const defs = world.defs.insects
   const count = insects.length
   let kept = 0
   for (let i = 0; i < count; i++) {
     const insect = insects[i]!
-    const def = INSECTS[insect.kind]
+    const def = defs[insect.kind]
     const distance = def.speed * insect.slow * TICK_DT
     insect.progress += distance
     insect.walked += distance
@@ -221,12 +220,13 @@ function damage(index: number, insect: Insect, amount: number, source: number): 
 
 function applyZones(world: World): void {
   const { insects, zones } = world
+  const bonuses = world.defs.bonuses
 
   let anyCloud = false
   let anyBurn = false
   for (let z = 0; z < zones.length; z++) {
     const zone = zones[z]!
-    const effect = BONUSES[zone.bonus].effect
+    const effect = bonuses[zone.bonus].effect
     if (effect.kind === 'cloud') {
       anyCloud = true
       continue
@@ -245,7 +245,7 @@ function applyZones(world: World): void {
   // An insect does not remember which fire lit it; with several burn bonuses the hottest afterburn counts.
   let ablazeDps = 0
   for (const offered of world.level.bonuses) {
-    const effect = BONUSES[offered.id].effect
+    const effect = bonuses[offered.id].effect
     if (effect.kind === 'burn') ablazeDps = Math.max(ablazeDps, effect.ablazeDps)
   }
 
@@ -258,7 +258,7 @@ function applyZones(world: World): void {
       let dps = 0
       for (let z = 0; z < zones.length; z++) {
         const zone = zones[z]!
-        const effect = BONUSES[zone.bonus].effect
+        const effect = bonuses[zone.bonus].effect
         if (effect.kind !== 'cloud') continue
         const dx = insect.x - zone.x
         const dy = insect.y - zone.y
@@ -299,13 +299,14 @@ function applyZones(world: World): void {
 
 function plantsAttack(world: World): void {
   const { plants, insects } = world
+  const { plants: plantDefs, insects: insectDefs } = world.defs
   let bucketed = false
   for (let p = 0; p < plants.length; p++) {
     const plant = plants[p]!
     if (plant.rooting > 0) plant.rooting -= 1
     if (plant.cooldown > 0) plant.cooldown -= 1
     if (plant.rooting > 0 || plant.cooldown > 0 || insects.length === 0) continue
-    const attack = PLANTS[plant.kind].attack
+    const attack = plantDefs[plant.kind].attack
     if (attack.kind !== 'line' && attack.kind !== 'ring') continue
     if (!bucketed) {
       bucketInsects(world)
@@ -344,7 +345,7 @@ function plantsAttack(world: World): void {
     for (let t = 0; t < picked; t++) {
       const index = candIndex[t]!
       const insect = insects[index]!
-      const dealt = Math.max(1, attack.damage - INSECTS[insect.kind].armour)
+      const dealt = Math.max(1, attack.damage - insectDefs[insect.kind].armour)
       damage(index, insect, dealt, BY_PLANT)
       emit(world, {
         type: 'hit',
@@ -417,6 +418,7 @@ function busiestArm(world: World, plant: Plant, range: number): Heading | -1 {
 /** Leaves the live insects in the 8 cells around `plant` as candidates: toughest species, then nearest the apple. */
 function gatherRing(world: World, plant: Plant): void {
   const { cols, rows, insects, flow } = world
+  const defs = world.defs.insects
   candCount = 0
   for (let cy = plant.y - 1; cy <= plant.y + 1; cy++) {
     if (cy < 0 || cy >= rows) continue
@@ -426,7 +428,7 @@ function gatherRing(world: World, plant: Plant): void {
         const insect = insects[i]!
         if (insect.hp <= 0) continue
         candIndex[candCount] = i
-        candMajor[candCount] = -INSECTS[insect.kind].hp
+        candMajor[candCount] = -defs[insect.kind].hp
         candMinor[candCount] = flow[insect.to]! + 1 - insect.progress
         candCount += 1
       }
@@ -462,6 +464,7 @@ function sortBest(n: number): void {
 
 function resolveDeaths(world: World): void {
   const insects = world.insects
+  const defs = world.defs.insects
   const count = insects.length
   let kept = 0
   for (let i = 0; i < count; i++) {
@@ -470,7 +473,7 @@ function resolveDeaths(world: World): void {
       insects[kept++] = insect
       continue
     }
-    const bounty = INSECTS[insect.kind].bounty
+    const bounty = defs[insect.kind].bounty
     world.dew += bounty
     world.stats.dewEarned += bounty
     world.stats.kills += 1

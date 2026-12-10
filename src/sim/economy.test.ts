@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
-import { checkGrow, checkSell, createWorld, step } from './index.ts'
-import { drawLevel, only, run, runUntil } from './testkit.ts'
+import { TEST_LEVELS, wave } from './fixtures.ts'
+import { checkGrow, checkSell, step } from './index.ts'
+import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
 import type { Command, PlantId, World } from './types.ts'
 
 const CALL: Command = { type: 'call' }
@@ -15,7 +15,7 @@ const lane = (...waves: string[]) =>
 
 describe('costs', () => {
   it("planting costs the plant's price", () => {
-    const world = createWorld(LEVELS[2]!)
+    const world = createWorld(TEST_LEVELS[2]!)
     step(world, [
       place('bramblet', 5, 5),
       place('lancegrass', 6, 5),
@@ -39,7 +39,7 @@ describe('costs', () => {
   })
 
   it('growing costs the price difference', () => {
-    const world = createWorld(LEVELS[2]!)
+    const world = createWorld(TEST_LEVELS[2]!)
     step(world, [place('bramblet', 5, 5), place('bramblet', 6, 5), place('bramblet', 7, 5)])
     expect(checkGrow(world, 5, 5, 'lancegrass').cost).toBe(50)
     expect(checkGrow(world, 5, 5, 'coilvine').cost).toBe(65)
@@ -58,7 +58,7 @@ describe('costs', () => {
 
 describe('refunds', () => {
   it('selling in the calm it was placed returns everything: a free undo', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     run(world, 50, [place('lancegrass', 2, 2), place('bramblet', 3, 3)])
     expect(checkSell(world, 2, 2)).toEqual({ ok: true, reason: null, refund: 60 })
     world.events.length = 0
@@ -171,7 +171,7 @@ describe('income', () => {
   })
 
   it('a refused command costs nothing', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     world.dew = 59
     step(world, [
       place('lancegrass', 2, 2),

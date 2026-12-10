@@ -2,11 +2,12 @@
  * Spec conformance. Written as an adversarial review and kept as the regression suite.
  *
  * Every expectation here is worked out by hand from THE RULES (header of index.ts), the doc comments in
- * types.ts and the numbers in src/data. Nothing is taken from the implementer's tests or testkit.
+ * types.ts and the numbers in fixtures.ts (a frozen copy of the shipping data, so retuning src/data does
+ * not move these expectations). Nothing is taken from the implementer's tests or testkit.
  * Where a test can only be derived from the implementer's own DECISIONS block (the rules are silent), the
  * test name says "(decision)".
  *
- * Numbers used throughout (src/data):
+ * Numbers used throughout (TEST_DEFS in fixtures.ts):
  *   ant 27 hp, 1.2 cells/s (0.02 cells per tick), bounty 2, 1 bite
  *   rove 18 hp, 2.6 cells/s, bounty 2          aphid 8 hp, 1.5 cells/s (0.025 per tick), bounty 1
  *   shield 120 hp, 0.8 cells/s (1/75 per tick), bounty 8, 3 bites, armour 6
@@ -16,15 +17,15 @@
  *   tick, ablaze 120 ticks at 10 dps = 1/6 per tick
  */
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
 import { TICK_DT } from './constants.ts'
+import { TEST_DEFS, TEST_LEVELS } from './fixtures.ts'
 import {
   checkBonus,
   checkCall,
   checkGrow,
   checkPlace,
   checkSell,
-  createWorld,
+  createWorld as publicCreateWorld,
   nextWavePreview,
   plantCoverage,
   step,
@@ -32,6 +33,9 @@ import {
 import type { Command, InsectId, LevelDef, PlantId, SimEvent, SpawnGroup, World } from './types.ts'
 
 // --- fixtures (my own; deliberately not the implementer's testkit) -------------------------------------
+
+/** The public createWorld, always on the frozen test definitions (fixtures.ts), never the shipping ones. */
+const createWorld = (level: LevelDef, seed?: number): World => publicCreateWorld(level, seed, TEST_DEFS)
 
 const ALL_PLANTS: PlantId[] = ['bramblet', 'lancegrass', 'coilvine', 'gumweed']
 
@@ -92,7 +96,7 @@ function duo(appleX: number, over: Partial<LevelDef> = {}): LevelDef {
 
 /** First Furrow's bed (fence in column 4 with gaps in rows 1, 4 and 8) with waves of one ant. */
 function fence(over: Partial<LevelDef> = {}): LevelDef {
-  const first = LEVELS[0]!
+  const first = TEST_LEVELS[0]!
   return lab(first.terrain, { entrances: [{ x: 0, y: 4 }], apple: { x: 8, y: 4 }, ...over })
 }
 
@@ -170,7 +174,7 @@ function movesToArrive(speed: number, cells: number): number {
 
 describe('conformance: step frame and calm', () => {
   it('a fresh First Furrow world starts calm with the level numbers and the straight 8-step route', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     expect(world.level.id).toBe('first-furrow')
     expect(world.phase).toBe('calm')
     expect(world.tick).toBe(0)
@@ -186,7 +190,7 @@ describe('conformance: step frame and calm', () => {
   })
 
   it('in calm only commands and tick += 1 happen: nothing moves, nothing spawns', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     for (let i = 0; i < 5; i++) expect(tick(world)).toEqual([])
     expect(world.tick).toBe(5)
     expect(world.phase).toBe('calm')
@@ -198,7 +202,7 @@ describe('conformance: step frame and calm', () => {
 
 describe('conformance: commands are applied in array order (2)', () => {
   it('place then sell undoes itself; sell then place rejects the sale and keeps the plant', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     const undo = tick(world, [place('lancegrass', 1, 1), { type: 'sell', x: 1, y: 1 }])
     expect(undo).toEqual([
       { type: 'placed', plant: 0, kind: 'lancegrass', cell: 10, midWave: false },
@@ -217,7 +221,7 @@ describe('conformance: commands are applied in array order (2)', () => {
   })
 
   it('the real beds: Twin Burrows routes are 13 and 13 steps, Rockery 15 and 15, heading kept while it helps', () => {
-    const twin = createWorld(LEVELS[1]!)
+    const twin = createWorld(TEST_LEVELS[1]!)
     expect(twin.entranceHeadings).toEqual([1, 1])
     // (0,1) east along row 1 to (10,1), then south; (0,7) east along row 7 to (10,7), then north.
     expect(twin.routes).toEqual([
@@ -226,7 +230,7 @@ describe('conformance: commands are applied in array order (2)', () => {
     ])
     expect(twin.dew).toBe(180)
     expect(twin.charges).toEqual({ spray: 2, fire: 1 })
-    const rockery = createWorld(LEVELS[2]!)
+    const rockery = createWorld(TEST_LEVELS[2]!)
     expect(rockery.entranceHeadings).toEqual([2, 2])
     // (0,0) south down column 0 to (0,9), then east; (12,0) south down column 12, then west. Apple (6,9) = 123.
     expect(rockery.routes).toEqual([
@@ -319,7 +323,7 @@ describe('conformance: spawn timing (3a, Calling)', () => {
   })
 
   it('First Furrow wave 1 for real: six ants 72 ticks apart, each bites after 8 steps, then calm and 12 dew', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     const log: Logged[] = []
     tick(world, [CALL], log)
     for (let i = 0; i < 2000 && world.phase === 'wave'; i++) tick(world, [], log)
@@ -1023,7 +1027,7 @@ describe('conformance: plant attacks (3e)', () => {
   })
 
   it('plantCoverage on the real beds: arms of 4, water passes, rock and plants stop, ring of 8, aura by radius', () => {
-    const twin = createWorld(LEVELS[1]!)
+    const twin = createWorld(TEST_LEVELS[1]!)
     expect(twin.level.id).toBe('twin-burrows')
     // Lancegrass (4,4) on an 11-wide bed: N (4,3)..(4,0), E over the pond (5,4) (6,4) to (8,4), S, W.
     expect(plantCoverage(twin, 'lancegrass', 4, 4)).toEqual([
@@ -1033,13 +1037,13 @@ describe('conformance: plant attacks (3e)', () => {
     expect(plantCoverage(twin, 'coilvine', 0, 0)).toEqual([1, 11, 12])
     expect(plantCoverage(twin, 'bramblet', 4, 4)).toEqual([])
 
-    const furrow = createWorld(LEVELS[0]!)
+    const furrow = createWorld(TEST_LEVELS[0]!)
     // Lancegrass (2,3): N (2,2) (2,1) (2,0); E (3,3) then the rock (4,3); S (2,4)..(2,7); W (1,3) (0,3).
     expect(plantCoverage(furrow, 'lancegrass', 2, 3)).toEqual([20, 11, 2, 30, 38, 47, 56, 65, 28, 27])
     tick(furrow, [place('bramblet', 2, 5)])
     expect(plantCoverage(furrow, 'lancegrass', 2, 3)).toEqual([20, 11, 2, 30, 38, 28, 27])
 
-    const rockery = createWorld(LEVELS[2]!)
+    const rockery = createWorld(TEST_LEVELS[2]!)
     // Gumweed radius 1.5 from (5,5): the 8 neighbours (distance 1 or 1.414); distance 2 is out.
     expect(plantCoverage(rockery, 'gumweed', 5, 5)).toEqual([56, 57, 58, 69, 71, 82, 83, 84])
   })
@@ -1262,7 +1266,7 @@ describe('conformance: deaths, wave clears and the jar (3f, 3g)', () => {
 
 describe('conformance: placement reasons and their order', () => {
   it('tray, bounds, terrain, occupied and dew, each beating the ones after it', () => {
-    const world = createWorld(LEVELS[0]!) // plants: bramblet, lancegrass; dew 110
+    const world = createWorld(TEST_LEVELS[0]!) // plants: bramblet, lancegrass; dew 110
     const refused = (reason: string) => ({ ok: false, reason, routes: null })
     // tray beats bounds.
     expect(checkPlace(world, 'coilvine', 1, 1)).toEqual(refused('tray'))
@@ -1303,7 +1307,7 @@ describe('conformance: placement reasons and their order', () => {
   })
 
   it('a refused placement changes nothing and emits "rejected" with the reason', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     const events = tick(world, [place('bramblet', 4, 0), place('coilvine', 1, 1), place('bramblet', 20, 1)])
     expect(events).toEqual([
       { type: 'rejected', command: 'place', reason: 'terrain', x: 4, y: 0 },
@@ -1319,7 +1323,7 @@ describe('conformance: placement reasons and their order', () => {
   })
 
   it('a plant placed in calm blocks at once, is ready, records spentNow and re-routes: 8, 14, 16, then blocks', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     // Closing the middle gap (4,4): up to the gap in row 1, 7 + 7 = 14 steps.
     const preview = checkPlace(world, 'bramblet', 4, 4)
     expect(preview.ok).toBe(true)
@@ -1506,7 +1510,7 @@ describe('conformance: placing during a wave (insect, blocks, reroutes)', () => 
   })
 
   it('reroutes beats dew; dew is still last during a wave', () => {
-    const world = createWorld(LEVELS[0]!) // dew 110
+    const world = createWorld(TEST_LEVELS[0]!) // dew 110
     tick(world, [place('lancegrass', 1, 1), CALL]) // 50 left
     runTo(world, 110)
     expect(world.dew).toBe(50)
@@ -1564,7 +1568,7 @@ describe('conformance: placing during a wave (insect, blocks, reroutes)', () => 
 
 describe('conformance: growing', () => {
   it('costs the price difference, keeps id and cell, never touches the route', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     tick(world, [place('bramblet', 1, 1)])
     expect(world.dew).toBe(100)
     expect(checkGrow(world, 1, 1, 'lancegrass')).toEqual({ ok: true, reason: null, cost: 50 })
@@ -1584,7 +1588,7 @@ describe('conformance: growing', () => {
   })
 
   it('reasons: bounds, empty, notWall, notAttacker, dew', () => {
-    const world = createWorld(LEVELS[0]!) // tray: bramblet, lancegrass; dew 110
+    const world = createWorld(TEST_LEVELS[0]!) // tray: bramblet, lancegrass; dew 110
     tick(world, [place('bramblet', 1, 1), place('lancegrass', 2, 1)]) // 40 left
     expect(world.dew).toBe(40)
     expect(checkGrow(world, 9, 9, 'lancegrass').reason).toBe('bounds')
@@ -1694,13 +1698,13 @@ describe('conformance: selling and refunds across calms', () => {
   })
 
   it('placing and calling in one step ends the free-undo window at once', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     tick(world, [place('bramblet', 1, 1), CALL])
     expect(world.plants[0]).toMatchObject({ spentNow: 0, spentBefore: 10, rooting: 0, rootingTotal: 0 })
   })
 
   it('nothing can be sold during a wave, but the refund is still reported; reasons bounds and empty', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     expect(checkSell(world, 1, 1)).toEqual({ ok: false, reason: 'empty', refund: 0 })
     expect(checkSell(world, -1, 1)).toEqual({ ok: false, reason: 'bounds', refund: 0 })
     tick(world, [place('lancegrass', 1, 1), CALL])
@@ -1718,7 +1722,7 @@ describe('conformance: selling and refunds across calms', () => {
 
 describe('conformance: calling and rushing', () => {
   it('Twin Burrows for real: no rush while wave 1 is still spawning, 15 dew at once after its last spawn', () => {
-    const world = createWorld(LEVELS[1]!) // wave 1: 8 ants 60 ticks apart from entrance 1; dew 180
+    const world = createWorld(TEST_LEVELS[1]!) // wave 1: 8 ants 60 ticks apart from entrance 1; dew 180
     expect(world.level.id).toBe('twin-burrows')
     expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: false, bonus: 0 })
     const log: Logged[] = []
@@ -1764,7 +1768,7 @@ describe('conformance: calling and rushing', () => {
   })
 
   it('First Furrow does not allow a rush at any point of a wave', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(TEST_LEVELS[0]!)
     tick(world, [CALL])
     runTo(world, 365) // every ant of wave 1 has spawned (last on tick 360)
     expect(world.spawningDone).toBe(true)
@@ -1873,7 +1877,7 @@ describe('conformance: calling and rushing', () => {
 
 describe('conformance: bonuses', () => {
   it('reasons: tray, bounds, calm, charges, cooldown, in that order', () => {
-    const world = createWorld(LEVELS[0]!) // offers spray x2 only
+    const world = createWorld(TEST_LEVELS[0]!) // offers spray x2 only
     // Calm: tray and bounds still come first.
     expect(checkBonus(world, 'fire', 4, 4).reason).toBe('tray')
     expect(checkBonus(world, 'fire', -3, 4).reason).toBe('tray')
@@ -1991,7 +1995,7 @@ describe('conformance: bonuses', () => {
   })
 
   it('Twin Burrows: fire dropped on the pond or a rock snaps to the nearest walkable cell', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TEST_LEVELS[1]!)
     tick(world, [CALL])
     // Pond cell (5,4) = 49: only (4,4) = 48 is 1 away and walkable.
     // From 48: N 37, S 59, W 47; from 37: N 26, W 36; from 59: S 70, W 58; from 47: W 46.

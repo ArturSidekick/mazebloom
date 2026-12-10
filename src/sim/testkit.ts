@@ -1,11 +1,25 @@
 /**
  * Helpers for the sim's own tests: small hand-drawn levels and a few ways to run a world.
  * Not part of the public surface (index.ts does not export it).
+ *
+ * Tests build worlds with createWorld and validateLevel from here, not from index.ts: these default to
+ * the frozen TEST_DEFS, so no rule test depends on the shipping balance in src/data.
  */
-import { wave } from '../data/levels.ts'
+import { TEST_DEFS, wave } from './fixtures.ts'
 import { nextFloat, nextInt, type Rng } from './rng.ts'
 import { step } from './step.ts'
-import type { BonusId, Cell, Command, LevelDef, PlantId, SimEvent, World } from './types.ts'
+import type { BonusId, Cell, Command, GameDefs, LevelDef, PlantId, SimEvent, World } from './types.ts'
+import { createWorld as createWorldWith, validateLevel as validateLevelWith } from './world.ts'
+
+/** createWorld, playing by TEST_DEFS unless told otherwise. */
+export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = TEST_DEFS): World {
+  return createWorldWith(level, seed, defs)
+}
+
+/** validateLevel against TEST_DEFS unless told otherwise. */
+export function validateLevel(level: LevelDef, defs: GameDefs = TEST_DEFS): string[] {
+  return validateLevelWith(level, defs)
+}
 
 /**
  * A level drawn as text. As in LevelDef.terrain, plus 'E' for an entrance (numbered in reading order)

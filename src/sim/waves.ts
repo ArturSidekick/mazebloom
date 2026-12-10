@@ -1,12 +1,5 @@
 /** Calling waves, scheduling their spawns, and what happens when a wave is cleared. */
-import {
-  JAR_FULL,
-  JAR_PER_WAVE,
-  RUSH_BONUS,
-  WAVE_CLEAR_BASE,
-  WAVE_CLEAR_PER_WAVE,
-  secondsToTicks,
-} from './constants.ts'
+import { secondsToTicks } from './constants.ts'
 import type { BonusId, CallCheck, PendingSpawn, SpawnGroup, World } from './types.ts'
 import { emit, isOver, reject } from './world.ts'
 
@@ -16,7 +9,7 @@ export function checkCall(world: World): CallCheck {
   if (world.phase === 'calm') return { ok: true, reason: null, rush: false, bonus: 0 }
   const canRush = world.level.allowRush && world.spawningDone && world.wave + 1 < world.level.waves.length
   if (!canRush) return { ok: false, reason: 'fighting', rush: false, bonus: 0 }
-  return { ok: true, reason: null, rush: true, bonus: RUSH_BONUS }
+  return { ok: true, reason: null, rush: true, bonus: world.defs.rules.rushBonus }
 }
 
 /**
@@ -78,11 +71,12 @@ function schedule(world: World, wave: number): void {
  * Step g. `cleared` holds the waves whose waveRemaining reached 0 during this tick.
  */
 export function resolveWaves(world: World, cleared: number[]): void {
+  const rules = world.defs.rules
   if (cleared.length > 1) cleared.sort((a, b) => a - b)
   for (let i = 0; i < cleared.length; i++) {
     const wave = cleared[i]!
-    const bonus = WAVE_CLEAR_BASE + WAVE_CLEAR_PER_WAVE * (wave + 1)
-    const jar = Math.min(JAR_PER_WAVE, JAR_FULL - world.jar)
+    const bonus = rules.waveClearBase + rules.waveClearPerWave * (wave + 1)
+    const jar = Math.min(rules.jarPerWave, rules.jarFull - world.jar)
     world.dew += bonus
     world.stats.dewEarned += bonus
     world.jar += jar
@@ -112,7 +106,8 @@ export function resolveWaves(world: World, cleared: number[]): void {
 
 /** A full jar becomes one charge of the offered bonus that is furthest below its cap. */
 function pourJar(world: World): void {
-  while (world.jar >= JAR_FULL) {
+  const full = world.defs.rules.jarFull
+  while (world.jar >= full) {
     let best: BonusId | null = null
     let bestCharges = 0
     let bestCap = 1
