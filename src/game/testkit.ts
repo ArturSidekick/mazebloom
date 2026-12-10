@@ -6,11 +6,11 @@
  * Tests only: no shipped file may import this (isolation.test.ts checks). Never edit a number here to
  * follow a balance change.
  */
-import { TEST_DEFS, TEST_LEVELS, TEST_RULES, wave } from '../sim/fixtures.ts'
+import { TEST_AREAS, TEST_CAMPAIGN, TEST_DEFS, TEST_LEVELS, TEST_RULES, wave } from '../sim/fixtures.ts'
 import { createWorld as createWorldWith } from '../sim/index.ts'
 import type { GameDefs, LevelDef, World } from '../sim/types.ts'
 
-export { TEST_DEFS, TEST_LEVELS, TEST_RULES, wave }
+export { TEST_AREAS, TEST_CAMPAIGN, TEST_DEFS, TEST_LEVELS, TEST_RULES, wave }
 
 /** First Furrow, Twin Burrows and Rockery as they shipped at commit eb5604c (frozen). */
 export const FIRST: LevelDef = TEST_LEVELS[0]!
@@ -35,3 +35,56 @@ export const LONE_ANTS: LevelDef = {
 
 /** One wave of one ant: an unplanted bed wins it with a bite to spare. */
 export const ONE_ANT: LevelDef = { ...LONE_ANTS, id: 'one-ant', name: 'One Ant', waves: [wave('1A')] }
+
+/** Lone Ants with dew to spare and every tier open: for buying upgrades. */
+export const TIERS: LevelDef = { ...LONE_ANTS, id: 'tiers', name: 'Tiers', startDew: 1000, maxTier: 3 }
+
+/** Tiers capped at tier 2: the third tier exists but is refused ('cap'). */
+export const CAPPED: LevelDef = { ...TIERS, id: 'capped', name: 'Capped', maxTier: 2 }
+
+/** A 7 x 3 bed whose straight trail crosses three flagstones; One Ant's tray, dew and wave. */
+export const PAVED: LevelDef = {
+  ...ONE_ANT,
+  id: 'paved',
+  name: 'Paved',
+  cols: 7,
+  rows: 3,
+  terrain: ['.......', '..===..', '.......'],
+  entrances: [{ x: 0, y: 1 }],
+  apple: { x: 6, y: 1 },
+}
+
+/** Lone Ants with a Dare of at most two plants. */
+export const DARE_PLANTS: LevelDef = {
+  ...LONE_ANTS,
+  id: 'dare-plants',
+  name: 'Dare',
+  dare: { kind: 'maxPlants', count: 2 },
+}
+
+/** Lone Ants with a Dare of at most 100 dew committed. */
+export const DARE_DEW: LevelDef = {
+  ...LONE_ANTS,
+  id: 'dare-dew',
+  name: 'Dare',
+  dare: { kind: 'maxDew', amount: 100 },
+}
+
+/** One Ant whose ant has twice its hp. */
+export const SCALED: LevelDef = {
+  ...ONE_ANT,
+  id: 'scaled',
+  name: 'Scaled',
+  waves: [{ ...ONE_ANT.waves[0]!, hpScale: 2 }],
+}
+
+/**
+ * Twin Burrows with one wave that sends all four species from each burrow: eight groups, so each of the
+ * Call slab's two chips names four species (the fullest a chip gets on these definitions).
+ */
+export const FOUR_SPECIES: LevelDef = {
+  ...TWIN,
+  id: 'four-species',
+  name: 'Four Species',
+  waves: [wave('1A/E1', '1R/E1', '1S/E1', '1P/E1', '1A/E2', '1R/E2', '1S/E2', '1P/E2')],
+}

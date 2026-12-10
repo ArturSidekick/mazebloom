@@ -2,14 +2,15 @@
  * The canvas renderer: it owns every pixel on the game canvas and nothing else. It reads the world,
  * listens to its events and never changes either. A frame is painted back to front:
  *
- *   lawn and bed (cached) > pond ripple > burrows > coverage tints > trail > zones > plants > insects >
- *   apple > effects > burrow badges > ghost, selection ring, hints
+ *   lawn and bed with rocks, ponds and paving (cached) > pond ripple > burrows > coverage tints and the
+ *   upgrade preview > trail > zones > plants > tier pips > insects > apple > effects > burrow badges >
+ *   ghost, selection ring, hints
  *
  * Each layer lives in its own file; this one wires them together and owns the canvas size, the screen
  * shake and the few caches that depend on the world. Every number comes from the world drawn
  * (world.defs), never from src/data: a level on other definitions is drawn by them.
  */
-import { plantById, plantCoverage } from '../sim/index.ts'
+import { coverageOf, plantById } from '../sim/index.ts'
 import type { World } from '../sim/types.ts'
 import { createBackground } from './background.ts'
 import { createEffects } from './effects.ts'
@@ -44,11 +45,14 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   let now = 0
   let reduced = false
 
-  // Coverage of the selected plant, recomputed only when the plant, its kind or the grid changes.
+  // Coverage of the selected plant, recomputed only when the plant, its kind, its tier or the grid
+  // changes. A grow and an Undo change the kind without touching the grid and can leave the tier at 1;
+  // an upgrade changes the tier alone. So the key is all four: plant id, gridVersion, kind and tier.
   let coverage: readonly number[] = NO_CELLS
   let coverageWorld: World | null = null
   let coveragePlant = -1
   let coverageKind = ''
+  let coverageTier = 0
   let coverageVersion = -1
 
   function selectedCoverage(world: World, id: number): readonly number[] {
@@ -59,15 +63,16 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       coverageWorld !== world ||
       coveragePlant !== id ||
       coverageKind !== plant.kind ||
+      coverageTier !== plant.tier ||
       coverageVersion !== world.gridVersion
     ) {
       coverageWorld = world
       coveragePlant = id
       coverageKind = plant.kind
+      coverageTier = plant.tier
       coverageVersion = world.gridVersion
-      coverage = world.defs.plants[plant.kind].wall
-        ? NO_CELLS
-        : plantCoverage(world, plant.kind, plant.x, plant.y)
+      // The standing plant's own cells: coverageOf reads its kind, cell and tier, never tier 1 by habit.
+      coverage = world.defs.plants[plant.kind].wall ? NO_CELLS : coverageOf(world, plant)
     }
     return coverage
   }
@@ -102,7 +107,8 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       const cam = view.camera
       now = view.time
       reduced = view.reducedMotion
-      // A paused game holds its particles and turning insects; idle sway keeps running on view.time.
+      // A paused game holds its particles and turning insects; idle sway keeps running on view.time
+      // (unless the player asked for less motion).
       const step = view.paused || !(dt > 0) ? 0 : dt
       effects.update(step)
 
@@ -123,15 +129,18 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
         ctx.translate(shakeX, shakeY)
       }
 
+      // With reduced motion the idle clock stands still for every sprite (presentation.md): no sway, no
+      // breathing, no blink. What moves because the game moves (a walk, a strike, a pop) still moves.
+      const idle = reduced ? 0 : view.time
       background.draw(ctx, world, cam, width, height, dpr)
-      background.drawLive(ctx, world, cam, reduced ? 0 : view.time)
-      entities.drawBurrows(ctx, world, cam, view.time)
+      background.drawLive(ctx, world, cam, idle)
+      entities.drawBurrows(ctx, world, cam, idle)
       ghost.drawUnder(ctx, world, view, selectedCoverage(world, view.selectedPlant))
       if (view.showTrail) trail.draw(ctx, world, view)
       drawZones(ctx, world, cam, view.time, reduced)
-      entities.drawPlants(ctx, world, cam, view.time, dpr)
+      entities.drawPlants(ctx, world, cam, idle, dpr, reduced)
       entities.drawInsects(ctx, world, cam, view.time, step)
-      entities.drawApple(ctx, world, cam, view.time, effects.flinch())
+      entities.drawApple(ctx, world, cam, idle, effects.flinch())
       effects.draw(ctx, view)
       trail.drawBadges(ctx, world, view, width, height)
       ghost.drawOver(ctx, world, view, width, height, dpr)

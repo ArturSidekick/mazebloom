@@ -6,7 +6,23 @@
 import { TEST_DEFS, wave } from '../src/game/testkit.ts'
 import type { GameDefs, LevelDef } from '../src/sim/types.ts'
 
-export { FIRST, LONE_ANTS, ONE_ANT, ROCKERY, TEST_DEFS, TEST_RULES, TWIN, wave } from '../src/game/testkit.ts'
+export {
+  CAPPED,
+  DARE_DEW,
+  DARE_PLANTS,
+  FIRST,
+  FOUR_SPECIES,
+  LONE_ANTS,
+  ONE_ANT,
+  PAVED,
+  ROCKERY,
+  SCALED,
+  TEST_DEFS,
+  TEST_RULES,
+  TIERS,
+  TWIN,
+  wave,
+} from '../src/game/testkit.ts'
 
 /**
  * A practice level that wears the campaign's first id but none of its numbers, on definitions unlike
@@ -17,6 +33,7 @@ export const ODD_FIRST: LevelDef = {
   id: 'first-furrow',
   name: 'Odd Furrow',
   blurb: '',
+  area: 1,
   cols: 9,
   rows: 9,
   terrain: [
@@ -38,12 +55,17 @@ export const ODD_FIRST: LevelDef = {
   bonuses: [{ id: 'spray', charges: 5 }],
   allowRush: false,
   waves: [wave('1A')],
+  // An odd Crisp that its 7-bite apple can reach, so a browser test can earn it.
+  crispBites: 6,
 }
 
 /** TEST_DEFS with a Bramblet at 7 dew. */
 export const ODD_DEFS: GameDefs = {
   ...TEST_DEFS,
-  plants: { ...TEST_DEFS.plants, bramblet: { ...TEST_DEFS.plants.bramblet, cost: 7 } },
+  plants: {
+    ...TEST_DEFS.plants,
+    bramblet: { ...TEST_DEFS.plants.bramblet, tiers: [{ ...TEST_DEFS.plants.bramblet.tiers[0]!, cost: 7 }] },
+  },
 }
 
 /**
@@ -57,7 +79,9 @@ export const STRIKING_HEDGE_DEFS: GameDefs = {
     bramblet: {
       ...TEST_DEFS.plants.bramblet,
       wall: false,
-      attack: { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 },
+      tiers: [
+        { cost: 10, attack: { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 }, note: '' },
+      ],
     },
   },
 }

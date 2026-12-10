@@ -14,6 +14,7 @@ export type Armed = { kind: 'plant'; plant: PlantId } | { kind: 'bonus'; bonus: 
  *   cells it would strike from there (sim.plantCoverage). `grow` is true when the cell holds a wall that
  *   this plant would be grown from (then `check` is irrelevant and `growOk` says whether it is allowed).
  * - bonus: `check` carries the centre, radius and burning cells to light up.
+ * NEW: `breaksDare` on both kinds; a plant ghost is always tier 1 (coverage = plantCoverage(..., 1)).
  */
 export type Ghost =
   | {
@@ -25,8 +26,25 @@ export type Ghost =
       coverage: number[]
       grow: boolean
       growOk: boolean
+      /**
+       * NEW. True when placing it here would go through AND break the Dare:
+       * check.ok && sim.wouldBreakDare(world, { type: 'place', plant, x, y }), or for a grow
+       * growOk && sim.wouldBreakDare(world, { type: 'grow', x, y, into: plant }). The ghost then wears
+       * the cracked star, so the mark the tray slot shows is also where the finger is. Never set on a
+       * ghost the sim would refuse: that one already wears its cross and reason. False, like the HUD's
+       * marks, until the 'stars' card has been seen (PlayingHud.goals is null).
+       */
+      breaksDare: boolean
     }
-  | { kind: 'bonus'; bonus: BonusId; x: number; y: number; check: BonusCheck }
+  | {
+      kind: 'bonus'
+      bonus: BonusId
+      x: number
+      y: number
+      check: BonusCheck
+      /** NEW. check.ok && sim.wouldBreakDare(world, { type: 'bonus', bonus, x, y }): the cracked star at the drop point. */
+      breaksDare: boolean
+    }
 
 export interface ViewState {
   camera: Camera
@@ -42,6 +60,14 @@ export interface ViewState {
   pointer: { x: number; y: number } | null
   /** Id of the selected plant (draw its coverage and a selection ring), or -1. */
   selectedPlant: number
+  /**
+   * NEW. The next tier's coverage of the selected plant, or null. The shell sets it for as long as a
+   * plant with an upgrade on offer is selected (not only on hover: a finger has none), from
+   * plantCoverage(world, kind, x, y, tier + 1). The renderer draws the plant's current coverage as
+   * usual and OUTLINES the cells the upgrade would add, so a longer blade or a wider aura is seen
+   * before it is paid for. HudHandlers.previewUpgrade only brightens it.
+   */
+  upgradePreview: number[] | null
   /** Cells to pulse as a hint (the tutorial points at them). */
   hintCells: number[]
   /** Draw the route trail from each entrance and its step count. */

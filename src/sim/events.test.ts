@@ -11,7 +11,9 @@ const duel = () => drawLevel(['E.......E', '....A....'], { waves: [wave('1P/E1')
 const heard: Record<SimEvent['type'], boolean> = {
   placed: false,
   grown: false,
+  upgraded: false,
   sold: false,
+  reverted: false,
   attack: false,
   hit: false,
   spawned: false,
@@ -72,8 +74,8 @@ describe('events', () => {
     expect(take(world)).toEqual([
       { type: 'waveStarted', wave: 0, rush: false, bonus: 0 },
       { type: 'spawned', insect: 0, kind: 'aphid', entrance: 0 },
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 4, arm: 3, reach: 4, targets: [0] },
-      { type: 'hit', insect: 0, ...aphid, damage: 10, blocked: 0 },
+      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 3, reach: 4, targets: [0] },
+      { type: 'hit', insect: 0, plant: 0, ...aphid, damage: 10, blocked: 0 },
       { type: 'died', insect: 0, kind: 'aphid', ...aphid, bounty: 1, source: 'plant' },
       { type: 'waveCleared', wave: 0, bonus: 12, jar: 40 },
     ])
@@ -86,8 +88,8 @@ describe('events', () => {
       { type: 'waveStarted', wave: 1, rush: false, bonus: 0 },
       { type: 'bonusUsed', bonus: 'spray', zone: 0, x: 8.5, y: 0.5, radius: 1.75, cells: [] },
       { type: 'spawned', insect: 1, kind: 'ant', entrance: 1 },
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 4, arm: 1, reach: 4, targets: [1] },
-      { type: 'hit', insect: 1, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0 },
+      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 1, reach: 4, targets: [1] },
+      { type: 'hit', insect: 1, plant: 0, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0 },
       { type: 'chargeGained', bonus: 'spray' },
     ])
 
@@ -99,8 +101,8 @@ describe('events', () => {
     const ant = world.insects[0]!
     step(world)
     expect(take(world)).toEqual([
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 4, arm: 1, reach: 3, targets: [1] },
-      { type: 'hit', insect: 1, x: ant.x, y: 0.5, damage: 10, blocked: 0 },
+      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 1, reach: 3, targets: [1] },
+      { type: 'hit', insect: 1, plant: 0, x: ant.x, y: 0.5, damage: 10, blocked: 0 },
       { type: 'died', insect: 1, kind: 'ant', x: ant.x, y: 0.5, bounty: 2, source: 'plant' },
       { type: 'waveCleared', wave: 1, bonus: 14, jar: 40 },
       { type: 'won', bitesLeft: 20 },
@@ -124,7 +126,43 @@ describe('events', () => {
     ])
   })
 
-  it('between them, those two games emitted every event type', () => {
+  it('an upgrade in calm, its undo, and an upgrade during a wave, event by event', () => {
+    const world = createWorld(duel())
+    // The aphid dies to the first thrust, as above: the Lancegrass has stood through a call.
+    step(world, [{ type: 'place', plant: 'lancegrass', x: 4, y: 0 }, { type: 'call' }])
+    take(world)
+    expect(world.phase).toBe('calm')
+
+    step(world, [{ type: 'upgrade', x: 4, y: 0 }])
+    expect(take(world)).toEqual([
+      { type: 'upgraded', plant: 0, kind: 'lancegrass', cell: 4, tier: 2, cost: 40, midWave: false },
+    ])
+
+    // A sell on a plant with spending of this calm and of an earlier one takes this calm's back.
+    step(world, [{ type: 'sell', x: 4, y: 0 }])
+    expect(take(world)).toEqual([
+      {
+        type: 'reverted',
+        plant: 0,
+        cell: 4,
+        from: 'lancegrass',
+        fromTier: 2,
+        kind: 'lancegrass',
+        tier: 1,
+        refund: 40,
+      },
+    ])
+
+    // Upgraded after the call, it roots: the ant that appears in its east arm is not struck.
+    step(world, [{ type: 'call' }, { type: 'upgrade', x: 4, y: 0 }])
+    expect(take(world)).toEqual([
+      { type: 'waveStarted', wave: 1, rush: false, bonus: 0 },
+      { type: 'upgraded', plant: 0, kind: 'lancegrass', cell: 4, tier: 2, cost: 40, midWave: true },
+      { type: 'spawned', insect: 1, kind: 'ant', entrance: 1 },
+    ])
+  })
+
+  it('between them, those games emitted every event type', () => {
     expect(Object.entries(heard).filter(([, was]) => !was)).toEqual([])
   })
 

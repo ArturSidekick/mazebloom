@@ -57,6 +57,9 @@ describe('CSS colour tokens', () => {
       '--row',
       // the size of a crowded tray card's icon, which its column and its box share
       '--card-icon',
+      // the line heights of the top bar's left block, which are tighter while the goals stand under them
+      '--name-line',
+      '--wave-line',
       // set by the HUD from TypeScript: the tray's plant columns, the tutorial caption's band
       '--plant-cols',
       '--band',

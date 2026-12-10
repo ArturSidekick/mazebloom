@@ -59,6 +59,9 @@ function plant(over: Partial<Plant> = {}): Plant {
     lastAttackTick: -1,
     lastArm: -1,
     bornTick: 0,
+    tier: 1,
+    kindBefore: 'lancegrass',
+    tierBefore: 1,
     ...over,
   }
 }
@@ -84,6 +87,7 @@ function insect(over: Partial<Insect> = {}): Insect {
     entrance: 0,
     lane: 0,
     walked: 3,
+    deathBy: null,
     ...over,
   }
 }
@@ -99,6 +103,24 @@ describe('fillPlantPose', () => {
     )
     expect(fillPlantPose(pose, born, 100 + 11, 0, upright, 0).pop).toBe(1)
     expect(fillPlantPose(pose, born, 5000, 0, upright, 0).pop).toBe(1)
+  })
+
+  it('carries the tier of its plant, and tier 1 before any plant filled it', () => {
+    const pose = newPlantPose()
+    expect(pose.tier).toBe(1)
+    for (const tier of [3, 2, 1]) {
+      expect(fillPlantPose(pose, plant({ tier }), 50, 0, upright, 0).tier).toBe(tier)
+    }
+  })
+
+  it('pops again when the tick it was born moves: an upgrade and an undo pop like a placement', () => {
+    const pose = newPlantPose()
+    const old = plant({ bornTick: 100, tier: 1 })
+    expect(fillPlantPose(pose, old, 900, 0, upright, 0).pop).toBe(1)
+    // What the sim does on an upgrade (and on an undo): the tier changes and bornTick is now.
+    const raised = plant({ bornTick: 900, tier: 2 })
+    expect(fillPlantPose(pose, raised, 900, 0, upright, 0).pop).toBe(0)
+    expect(fillPlantPose(pose, raised, 911, 0, upright, 0).pop).toBe(1)
   })
 
   it('is idle when the plant never attacked, and again once the animation is over', () => {
@@ -381,11 +403,22 @@ describe('health bars', () => {
   it('take the weakest blow from the plants that deal one', () => {
     const blows: number[] = []
     for (const id of PLANT_IDS) {
-      const attack = PLANTS[id].attack
-      if (attack.kind === 'line' || attack.kind === 'ring') blows.push(attack.damage)
+      for (const { attack } of PLANTS[id].tiers) {
+        if (attack.kind === 'line' || attack.kind === 'ring') blows.push(attack.damage)
+      }
     }
     expect(blows.length).toBeGreaterThan(0)
     expect(weakestHit(PLANTS)).toBe(Math.min(...blows))
+  })
+
+  it('take it over every tier, not the first alone: a later tier may strike lighter and faster', () => {
+    const defs = structuredClone(TEST_DEFS)
+    const first = weakestHit(defs.plants)
+    defs.plants.coilvine.tiers[2]!.attack = { kind: 'ring', damage: first / 4, interval: 0.3, targets: 1 }
+    expect(weakestHit(defs.plants)).toBe(first / 4)
+    // A slow field and a wall deal no blow at any tier.
+    defs.plants.gumweed.tiers[1]!.attack = { kind: 'slow', radius: 2, factor: 0.01 }
+    expect(weakestHit(defs.plants)).toBe(first / 4)
   })
 })
 

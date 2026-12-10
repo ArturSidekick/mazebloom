@@ -5,7 +5,7 @@
  * the field as a drag. For that to work they never keep the pointer: touch-action is none (hud.css), the
  * implicit touch capture is released at once, and nothing here calls preventDefault.
  */
-import { bonusIcon, dewIcon, insectIcon, plantIcon } from '../render/art/index.ts'
+import { bonusIcon, dewIcon, insectIcon, plantIcon, traitIcon } from '../render/art/index.ts'
 import type { BonusId, InsectId, PlantId } from '../sim/types.ts'
 import {
   attrSetter,
@@ -14,8 +14,11 @@ import {
   decorative,
   disabledSetter,
   el,
+  fitName,
+  fitNames,
   fluid,
   hiddenSetter,
+  type FitName,
   styleSetter,
   textSetter,
 } from './dom.ts'
@@ -24,12 +27,15 @@ import {
   callAria,
   callTitle,
   chipsKey,
+  fitChips,
   groupChips,
   listKey,
   percent,
   pips,
   plantAria,
+  type BurrowGroup,
 } from './format.ts'
+import { costTag, marks } from './marks.ts'
 import type { HudHandlers, PlayingHud, TrayBonus, TrayPlant, UiTarget } from './types.ts'
 
 /** Most plants that stand in one row of the tray; more go in two rows. */
@@ -44,13 +50,23 @@ export function trayPlantRows(plants: number): number {
 
 export interface Tray {
   root: HTMLElement
-  update(hud: PlayingHud): void
+  /**
+   * The box of the plant rows. The docked selection sheet lies exactly over it (selection.ts), so it
+   * keeps its size whether its cards show or not.
+   */
+  plants: HTMLElement
+  /** `layout` changes whenever sizes may have: the Call slab then fits its chips again. */
+  update(hud: PlayingHud, layout: number): void
+  /** True while the docked selection sheet stands in the plant rows' place: the cards are put away. */
+  setDocked(docked: boolean): void
   /** The control a tutorial caption points at, or null when it is not in the tray. */
   target(target: UiTarget): HTMLElement | null
 }
 
 interface Item<T> {
   root: HTMLButtonElement
+  /** Its name, fitted to the card (dom.ts, fitNames). */
+  name: FitName
   update(value: T): void
 }
 
@@ -84,24 +100,19 @@ function onPress(node: HTMLButtonElement, press: (event: PointerEvent) => void):
   })
 }
 
-function costTag(): { root: HTMLElement; set: (value: string) => void } {
-  const num = el('span', 'mb-num')
-  const root = el('span', 'mb-cost', decorative(dewIcon(14)), num)
-  return { root, set: textSetter(num) }
-}
-
 function plantItem(plant: PlantId, handlers: HudHandlers): Item<TrayPlant> {
   const key = el('kbd', 'mb-key')
-  const name = el('span', 'mb-card__name')
+  const name = fitName('mb-card__name')
   const cost = costTag()
   const icon = decorative(fluid(plantIcon(plant, 44)))
   icon.classList.add('mb-card__icon')
-  const root = button('mb-card mb-plant', decorative(key), icon, name, cost.root)
+  // the marks are drawings on the card: a card is pressed to arm, so it holds no second tap target
+  const worn = marks()
+  const root = button('mb-card mb-plant', decorative(key), icon, name.root, cost.root, worn.root)
   root.dataset.plant = plant
   onPress(root, (event) => handlers.pressPlant(plant, event))
 
   const setKey = textSetter(key)
-  const setName = textSetter(name)
   const setArmed = classSetter(root, 'is-armed')
   const setShort = classSetter(root, 'is-dim')
   const setLabel = attrSetter(root, 'aria-label')
@@ -109,12 +120,14 @@ function plantItem(plant: PlantId, handlers: HudHandlers): Item<TrayPlant> {
   const setHotkey = attrSetter(root, 'aria-keyshortcuts')
   return {
     root,
+    name,
     update(p) {
       setKey(p.hotkey)
-      setName(p.name)
+      name.set(p.name)
       cost.set(String(p.cost))
       setArmed(p.armed)
       setShort(!p.affordable && !p.armed)
+      worn.update(p.fresh, p.breaksDare)
       setLabel(plantAria(p))
       setPressed(p.armed ? 'true' : 'false')
       setHotkey(p.hotkey || null)
@@ -124,22 +137,23 @@ function plantItem(plant: PlantId, handlers: HudHandlers): Item<TrayPlant> {
 
 function bonusItem(bonus: BonusId, handlers: HudHandlers): Item<TrayBonus> {
   const key = el('kbd', 'mb-key')
-  const name = el('span', 'mb-card__name')
+  const name = fitName('mb-card__name')
   const sweep = el('span', 'mb-sweep')
   const icon = fluid(bonusIcon(bonus, 44))
   const pipRow = el('span', 'mb-pips')
+  const worn = marks()
   const root = button(
     'mb-card mb-bonus',
     decorative(key),
     decorative(el('span', 'mb-bonus__icon', icon, sweep)),
-    name,
+    name.root,
     decorative(pipRow),
+    worn.root,
   )
   root.dataset.bonus = bonus
   onPress(root, (event) => handlers.pressBonus(bonus, event))
 
   const setKey = textSetter(key)
-  const setName = textSetter(name)
   const setArmed = classSetter(root, 'is-armed')
   const setDim = classSetter(root, 'is-dim')
   const setCooling = classSetter(root, 'is-cooling')
@@ -150,14 +164,16 @@ function bonusItem(bonus: BonusId, handlers: HudHandlers): Item<TrayBonus> {
   let pipKey = ''
   return {
     root,
+    name,
     update(b) {
       setKey(b.hotkey)
-      setName(b.name)
+      name.set(b.name)
       setArmed(b.armed)
       setDim(!b.usable && !b.armed)
       const cooling = percent(b.cooldown)
       setCooling(cooling > 0)
       setSweep(String(cooling))
+      worn.update(b.fresh, b.breaksDare)
       setLabel(bonusAria(b))
       setPressed(b.armed ? 'true' : 'false')
       setHotkey(b.hotkey || null)
@@ -194,6 +210,27 @@ function syncList<Id extends string, T>(
   return rebuilt
 }
 
+/** One burrow's chip on the Call slab, with the parts the fitting measures and puts away. */
+interface ChipView {
+  root: HTMLElement
+  disc: HTMLElement
+  entries: HTMLElement[]
+  /** The "+N" for the species left out. */
+  tail: HTMLElement
+}
+
+const px = (value: string): number => parseFloat(value) || 0
+const widthOf = (node: Element): number => node.getBoundingClientRect().width
+
+/** Puts a part of the chips line away (hud.css, .is-out: out of the line, still measurable). */
+function setOut(node: Element, out: boolean): void {
+  node.classList.toggle('is-out', out)
+}
+
+function setText(node: Element, text: string): void {
+  if (node.textContent !== text) node.textContent = text
+}
+
 export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
   const plantRow = el('div', 'mb-tray__plants')
   plantRow.setAttribute('role', 'group')
@@ -219,7 +256,8 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
   const callDew = decorative(dewIcon(18))
   const callHead = el('span', 'mb-call__title', callTitleText, callDew)
   const callChips = el('span', 'mb-call__chips')
-  const call = button('mb-call', callHead, decorative(callChips))
+  const callMarks = marks()
+  const call = button('mb-call', callHead, decorative(callChips), callMarks.root)
   call.addEventListener('click', () => handlers.call())
   const setCallTitle = textSetter(callTitleText)
   const setCallKind = attrSetter(call, 'data-kind')
@@ -255,10 +293,79 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
     return icon
   }
   let chipKey = '\u0000'
+  let chipViews: ChipView[] = []
+  // the chip of the burrows left out: the dark disc that numbers a burrow, reading "+2"
+  const moreDisc = el('span', 'mb-chip__burrow mb-num')
+  // (not an .mb-chip: those are the burrows, one each, whether or not the line has room for them)
+  const more = el('span', 'mb-burrows is-out', moreDisc)
+  let fitKey = ''
+  let namesKey = ''
+
+  function chipView(group: BurrowGroup): ChipView {
+    const disc = el('span', 'mb-chip__burrow mb-num', String(group.entrance))
+    const entries = group.items.map((item) => {
+      const trait = item.traits[0]
+      return el(
+        'span',
+        'mb-chip__bugs',
+        insect(item.insect, group.entrance, item.size),
+        el('span', 'mb-num', String(item.count)),
+        // a bare glyph here; the pause sheet sets its label beside it
+        trait ? traitIcon(trait, 13) : null,
+        item.fresh ? el('i', 'mb-chip__new') : null,
+      )
+    })
+    const tail = el('span', 'mb-chip__more mb-num is-out', `+${Math.max(1, entries.length - 1)}`)
+    const chip = el('span', 'mb-chip', disc, ...entries, tail)
+    chip.dataset.burrow = String(group.entrance)
+    return { root: chip, disc, entries, tail }
+  }
+
+  /**
+   * Fits the chips into the slab's one line (format.ts, fitChips): measures every part, shows what
+   * fits and counts the rest in "+N". Parts that are put away stay measurable, so fitting again (a
+   * resize, another font) writes to the DOM only where the answer changed.
+   */
+  function fitLine(): void {
+    const first = chipViews[0]
+    if (!first) return
+    const line = getComputedStyle(callChips)
+    const chip = getComputedStyle(first.root)
+    const inner = px(chip.columnGap)
+    const edges =
+      px(chip.paddingLeft) + px(chip.paddingRight) + px(chip.borderLeftWidth) + px(chip.borderRightWidth)
+    setText(moreDisc, `+${Math.max(1, chipViews.length - 1)}`)
+    const fit = fitChips(
+      {
+        frames: chipViews.map((view) => edges + widthOf(view.disc) + inner),
+        entries: chipViews.map((view) => view.entries.map(widthOf)),
+        tail: Math.max(...chipViews.map((view) => widthOf(view.tail))),
+        more: widthOf(more),
+        gap: px(line.columnGap),
+        inner,
+      },
+      // half a pixel in hand: the parts are measured to a fraction and laid out to a device pixel
+      callChips.clientWidth - 0.5,
+    )
+    chipViews.forEach((view, i) => {
+      const shown = fit.species[i] ?? 0
+      setOut(view.root, i >= fit.species.length)
+      view.entries.forEach((entry, k) => setOut(entry, k >= shown))
+      const left = view.entries.length - shown
+      setOut(view.tail, left <= 0)
+      if (left > 0) setText(view.tail, `+${left}`)
+    })
+    setOut(more, fit.burrowsLeft === 0)
+    if (fit.burrowsLeft > 0) setText(moreDisc, `+${fit.burrowsLeft}`)
+  }
+
+  const setDocked = classSetter(plantRow, 'is-docked')
 
   return {
     root,
-    update(hud) {
+    plants: plantRow,
+    setDocked,
+    update(hud, layout) {
       let rebuilt = syncList(
         plantRow,
         plants,
@@ -303,31 +410,42 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
       const nextKey = showChips ? chipsKey(hud.nextWave) : ''
       if (nextKey !== chipKey) {
         chipKey = nextKey
-        rebuilt = true
-        callChips.replaceChildren(
-          ...groupChips(showChips && hud.nextWave ? hud.nextWave : []).map((group) =>
-            el(
-              'span',
-              'mb-chip',
-              el('span', 'mb-chip__burrow mb-num', String(group.entrance)),
-              ...group.items.map((item) =>
-                el(
-                  'span',
-                  'mb-chip__bugs',
-                  insect(item.insect, group.entrance, item.size),
-                  el('span', 'mb-num', String(item.count)),
-                ),
-              ),
-            ),
-          ),
-        )
+        chipViews = groupChips(showChips && hud.nextWave ? hud.nextWave : []).map(chipView)
+        // no chips, no "+N" either: the slab's text is then its title alone
+        const tail = chipViews.length > 0 ? [more] : []
+        callChips.replaceChildren(...chipViews.map((view) => view.root), ...tail)
+        fitKey = ''
       }
+      // The slab keeps its height whatever the wave and the font, so nothing here moves the field: no
+      // onLayout(). The line is fitted when the wave, the layout or the font changed, never per frame.
+      const nextFit = showChips ? `${chipKey}|${layout}` : ''
+      if (nextFit !== fitKey) {
+        fitKey = nextFit
+        if (showChips) fitLine()
+      }
+      // Names are fitted to their cards when a name, the layout or the font changed, never per frame. A
+      // fitted name keeps its card's size (dom.ts, fitName), so nothing here moves the field either.
+      const nextNames = listKey([
+        layout,
+        ...hud.plants.map((p) => `${p.plant}:${p.name}`),
+        ...hud.bonuses.map((b) => `${b.bonus}:${b.name}`),
+      ])
+      if (nextNames !== namesKey) {
+        namesKey = nextNames
+        fitNames([
+          ...hud.plants.map((p) => plants.get(p.plant)!.name),
+          ...hud.bonuses.map((b) => bonuses.get(b.bonus)!.name),
+        ])
+      }
+      callMarks.update(false, hud.call.breaksDare)
       if (rebuilt) onLayout()
     },
     target(target) {
       if (target.kind === 'call') return call
       if (target.kind === 'plant') return plants.get(target.plant)?.root ?? null
-      return bonuses.get(target.bonus)?.root ?? null
+      if (target.kind === 'bonus') return bonuses.get(target.bonus)?.root ?? null
+      // upgrade, sell and grow are controls of the selection (selection.ts)
+      return null
     },
   }
 }

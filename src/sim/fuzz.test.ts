@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { TEST_LEVELS, TEST_RULES } from './fixtures.ts'
+import { TEST_LEVELS, TEST_RULES, wave } from './fixtures.ts'
 import { UNREACHABLE, neighbour } from './grid.ts'
-import { checkPlace, step } from './index.ts'
+import { checkPlace, checkUpgrade, dareStatus, evaluateStars, step } from './index.ts'
 import { createRng, nextInt } from './rng.ts'
-import { createWorld, randomCommands } from './testkit.ts'
+import { createWorld, drawLevel, randomCommands } from './testkit.ts'
 import { TERRAIN_WALK, type World } from './types.ts'
 
 const TICKS = 40000
@@ -53,6 +53,14 @@ function broken(world: World): string | null {
     if (plant.spentNow < 0 || plant.spentBefore < 0) return 'plant spending'
     if (world.phase === 'wave' && plant.spentNow !== 0) return 'spentNow during a wave'
     if (!level.plants.includes(plant.kind)) return `a ${plant.kind} on a level without it`
+    // Tiers: one the plant has, never above the level's cap, and paid for tier by tier.
+    const tiers = world.defs.plants[plant.kind].tiers
+    if (!Number.isInteger(plant.tier) || plant.tier < 1 || plant.tier > tiers.length)
+      return `tier ${plant.tier}`
+    if (level.maxTier !== undefined && plant.tier > level.maxTier) return `tier ${plant.tier} above the cap`
+    let price = 0
+    for (let t = 0; t < plant.tier; t++) price += tiers[t]!.cost
+    if (plant.spentNow + plant.spentBefore !== price) return `a ${plant.kind} that cost something else`
   }
 
   // Insects: in id order, on walkable ground, always able to reach the apple.
@@ -88,6 +96,25 @@ function broken(world: World): string | null {
     return 'a wave with nothing in it'
   if ((world.wave === level.waves.length) !== (world.phase === 'won')) return `wave ${world.wave}`
   if (world.zones.some((zone) => zone.ttl <= 0)) return 'an expired zone'
+
+  // The counters: every insect that left a burrow walks, was killed or bit; every drop is booked under
+  // its own bonus; the plants' damage is the tray's damage; the peaks cover what stands in a fight.
+  const stats = world.stats
+  if (stats.spawned !== stats.kills + stats.leaks + world.insects.length) return `spawned ${stats.spawned}`
+  let drops = 0
+  for (const uses of stats.bonusUses) drops += uses
+  if (drops !== stats.bonusesUsed) return 'bonusUses'
+  let byPlants = 0
+  for (const dealt of stats.damageByPlant) byPlants += dealt
+  if (Math.abs(byPlants - stats.damageBySource.plant) > 1e-6 * (1 + byPlants)) return 'damageByPlant'
+  if (stats.wavesCleared > world.wave || stats.rushes > world.wave) return 'wavesCleared or rushes'
+  if (world.phase !== 'calm' && stats.peakPlants < world.plants.length) return 'peakPlants'
+  if (stats.peakAttackers > stats.peakPlants || stats.plantsUprooted > stats.plantsSold) return 'peaks'
+  if (stats.peakInsects > stats.spawned) return 'peakInsects'
+  // The stars are read off the same world.
+  const stars = evaluateStars(world)
+  if (stars.win !== (world.phase === 'won')) return 'the Win star'
+  if (stars.dare !== (dareStatus(world)?.state === 'earned')) return 'the Dare star'
   return null
 }
 
@@ -166,12 +193,71 @@ describe('fuzz', () => {
     30000,
   )
 
+  it('a small rich bed capped at the second tier: upgrades, undos and the cap, invariants intact', () => {
+    // The fixture levels have no tier cap, and careless play on them is too poor to take a purchase
+    // back. Here dew is plenty, the bed is small, and with no rush every wave ends in a calm.
+    const level = drawLevel(['E....A', '......', '......'], {
+      maxTier: 2,
+      allowRush: false,
+      startDew: 2000,
+      appleBites: 1_000_000,
+      waves: Array.from({ length: 12 }, () => wave('2A@0.5')),
+      dare: { kind: 'neverSell' },
+    })
+    const script = createRng(2468)
+    let world = createWorld(level, 1)
+    let wins = 0
+    let checked = 0
+    for (let t = 0; t < TICKS; t++) {
+      const commands = randomCommands(script, world)
+      // What checkUpgrade promises is what the step delivers, cap and all.
+      const first = commands[0]
+      const aimed = first?.type === 'upgrade' ? first : null
+      const promised = aimed ? checkUpgrade(world, aimed.x, aimed.y) : null
+      const plant = aimed ? world.plants.find((p) => p.x === aimed.x && p.y === aimed.y) : undefined
+      const dew = world.dew
+      step(world, commands)
+      const outcome = world.events[0]
+      if (promised) {
+        checked += 1
+        if (promised.ok) {
+          expect(outcome).toMatchObject({
+            type: 'upgraded',
+            plant: plant?.id,
+            tier: promised.tier,
+            cost: promised.cost,
+          })
+          expect(promised.tier).toBeLessThanOrEqual(2)
+        } else {
+          expect(outcome).toMatchObject({ type: 'rejected', command: 'upgrade', reason: promised.reason })
+          // Refused, it cost nothing: with no other command in the step, dew can only have been earned.
+          if (commands.length === 1) expect(world.dew).toBeGreaterThanOrEqual(dew)
+        }
+      }
+      for (const event of world.events) {
+        seen.add(event.type === 'rejected' ? `${event.command}:${event.reason}` : event.type)
+      }
+      world.events.length = 0
+      const problem = broken(world)
+      if (problem) throw new Error(`tick ${world.tick}: ${problem} after ${JSON.stringify(commands)}`)
+      if (world.phase === 'won') {
+        wins += 1
+        world = createWorld(level, wins + 1)
+      }
+    }
+    expect(wins).toBeGreaterThan(1)
+    expect(checked).toBeGreaterThan(100)
+  }, 30000)
+
   it('between them, the runs saw every kind of event and nearly every refusal', () => {
-    const events =
-      'placed grown sold attack hit spawned died bite waveStarted waveCleared bonusUsed chargeGained lost won'
+    const events = [
+      'placed grown upgraded sold reverted attack hit spawned died bite waveStarted waveCleared',
+      'bonusUsed chargeGained lost won',
+    ].join(' ')
     const refusals = [
       'place:tray place:bounds place:terrain place:occupied place:insect place:blocks place:reroutes place:dew',
       'grow:bounds grow:empty grow:notWall grow:notAttacker grow:dew',
+      'upgrade:bounds upgrade:empty upgrade:top upgrade:cap upgrade:dew',
       'sell:bounds sell:empty sell:wave',
       'bonus:tray bonus:bounds bonus:calm bonus:charges bonus:cooldown',
       'call:fighting',

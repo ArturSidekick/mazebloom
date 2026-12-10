@@ -1,7 +1,7 @@
 {
   "name": "mazebloom",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "e2e": "playwright test",
     "balance": "node src/bot/run.ts",
+    "balance:search": "node src/bot/run.ts --research",
     "check": "npm run typecheck && npm run lint && npm run test && vite build"
   },
   "devDependencies": {

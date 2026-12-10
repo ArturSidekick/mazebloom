@@ -64,7 +64,7 @@ describe('the maze rule on First Furrow', () => {
     checkPlace(world, 'lancegrass', 4, 8)
     checkGrow(world, 4, 4, 'lancegrass')
     checkSell(world, 4, 4)
-    plantCoverage(world, 'lancegrass', 4, 4)
+    plantCoverage(world, 'lancegrass', 4, 4, 1)
     expect(JSON.stringify(world)).toBe(before)
   })
 
@@ -358,19 +358,49 @@ describe('growing', () => {
 describe('checkSell reasons, in order', () => {
   it('over (beats bounds), bounds (beats empty), empty', () => {
     const world = createWorld(firstFurrow)
-    expect(checkSell(world, -1, 0)).toEqual({ ok: false, reason: 'bounds', refund: 0 })
-    expect(checkSell(world, 3, 3.5)).toEqual({ ok: false, reason: 'bounds', refund: 0 })
-    expect(checkSell(world, 3, 3)).toEqual({ ok: false, reason: 'empty', refund: 0 })
+    expect(checkSell(world, -1, 0)).toEqual({
+      ok: false,
+      reason: 'bounds',
+      refund: 0,
+      undo: false,
+      becomes: null,
+    })
+    expect(checkSell(world, 3, 3.5)).toEqual({
+      ok: false,
+      reason: 'bounds',
+      refund: 0,
+      undo: false,
+      becomes: null,
+    })
+    expect(checkSell(world, 3, 3)).toEqual({
+      ok: false,
+      reason: 'empty',
+      refund: 0,
+      undo: false,
+      becomes: null,
+    })
     world.phase = 'lost'
-    expect(checkSell(world, -1, 0)).toEqual({ ok: false, reason: 'over', refund: 0 })
+    expect(checkSell(world, -1, 0)).toEqual({
+      ok: false,
+      reason: 'over',
+      refund: 0,
+      undo: false,
+      becomes: null,
+    })
   })
 
   it('wave: nothing may be sold while a wave lasts, but the refund is still shown', () => {
     const world = createWorld(firstFurrow)
     run(world, 1, [place('lancegrass', 2, 2)])
-    expect(checkSell(world, 2, 2)).toEqual({ ok: true, reason: null, refund: 60 })
+    expect(checkSell(world, 2, 2)).toEqual({ ok: true, reason: null, refund: 60, undo: false, becomes: null })
     run(world, 1, [{ type: 'call' }])
-    expect(checkSell(world, 2, 2)).toEqual({ ok: false, reason: 'wave', refund: 45 })
+    expect(checkSell(world, 2, 2)).toEqual({
+      ok: false,
+      reason: 'wave',
+      refund: 45,
+      undo: false,
+      becomes: null,
+    })
     expect(checkSell(world, 3, 3).reason).toBe('empty')
   })
 })
@@ -388,45 +418,45 @@ describe('plantCoverage', () => {
 
   it('line: four arms N, E, S, W, stopping before rocks and plants, passing over water', () => {
     const world = garden()
-    expect(plantCoverage(world, 'lancegrass', 4, 3)).toEqual(
+    expect(plantCoverage(world, 'lancegrass', 4, 3, 1)).toEqual(
       cells([4, 2], [4, 1], [5, 3], [6, 3], [7, 3], [8, 3], [4, 4], [3, 3], [2, 3], [1, 3], [0, 3]),
     )
   })
 
   it('line: arms stop at the edge of the field and at the range', () => {
     const world = garden()
-    expect(plantCoverage(world, 'lancegrass', 0, 0)).toEqual(
+    expect(plantCoverage(world, 'lancegrass', 0, 0, 1)).toEqual(
       cells([1, 0], [2, 0], [3, 0], [0, 1], [0, 2], [0, 3], [0, 4]),
     )
   })
 
   it('is the same for a preview on an empty cell and for the plant once it stands there', () => {
     const world = garden()
-    const preview = plantCoverage(world, 'lancegrass', 4, 3)
+    const preview = plantCoverage(world, 'lancegrass', 4, 3, 1)
     run(world, 1, [place('lancegrass', 4, 3)])
-    expect(plantCoverage(world, 'lancegrass', 4, 3)).toEqual(preview)
+    expect(plantCoverage(world, 'lancegrass', 4, 3, 1)).toEqual(preview)
   })
 
   it('ring: the in-bounds neighbours, walkable or not', () => {
     const world = garden()
-    expect(plantCoverage(world, 'coilvine', 4, 4)).toEqual(
+    expect(plantCoverage(world, 'coilvine', 4, 4, 1)).toEqual(
       cells([3, 3], [4, 3], [5, 3], [3, 4], [5, 4], [3, 5], [4, 5], [5, 5]),
     )
-    expect(plantCoverage(world, 'coilvine', 0, 0)).toEqual(cells([1, 0], [0, 1], [1, 1]))
-    expect(plantCoverage(world, 'coilvine', 8, 6)).toEqual(cells([7, 5], [8, 5], [7, 6]))
+    expect(plantCoverage(world, 'coilvine', 0, 0, 1)).toEqual(cells([1, 0], [0, 1], [1, 1]))
+    expect(plantCoverage(world, 'coilvine', 8, 6, 1)).toEqual(cells([7, 5], [8, 5], [7, 6]))
   })
 
   it('slow: every other cell whose centre is within the radius', () => {
     const world = garden()
     // Radius 1.5 reaches the diagonals (1.41) but not two cells straight out (2).
-    expect(plantCoverage(world, 'gumweed', 4, 3)).toEqual(
+    expect(plantCoverage(world, 'gumweed', 4, 3, 1)).toEqual(
       cells([3, 2], [4, 2], [5, 2], [3, 3], [5, 3], [3, 4], [4, 4], [5, 4]),
     )
   })
 
   it('wall: none; off the field: none', () => {
     const world = garden()
-    expect(plantCoverage(world, 'bramblet', 4, 3)).toEqual([])
-    expect(plantCoverage(world, 'lancegrass', -1, 3)).toEqual([])
+    expect(plantCoverage(world, 'bramblet', 4, 3, 1)).toEqual([])
+    expect(plantCoverage(world, 'lancegrass', -1, 3, 1)).toEqual([])
   })
 })

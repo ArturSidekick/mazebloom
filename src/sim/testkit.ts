@@ -22,9 +22,10 @@ export function validateLevel(level: LevelDef, defs: GameDefs = TEST_DEFS): stri
 }
 
 /**
- * A level drawn as text. As in LevelDef.terrain, plus 'E' for an entrance (numbered in reading order)
- * and 'A' for the apple, both on soil. Defaults are generous so a test only states what it is about:
- * plenty of dew, every plant, both bonuses, rushing allowed, one wave of one ant.
+ * A level drawn as text. As in LevelDef.terrain ('=' is paving), plus 'E' for an entrance (numbered in
+ * reading order) and 'A' for the apple, both on soil; to stand one on paving, pass `terrain` in `over`.
+ * Defaults are generous so a test only states what it is about: plenty of dew, every plant, both
+ * bonuses, rushing allowed, no tier cap, one wave of one ant, area 1, Crisp at 17 bites, no Dare.
  */
 export function drawLevel(rows: string[], over: Partial<LevelDef> = {}): LevelDef {
   const entrances: Cell[] = []
@@ -39,6 +40,7 @@ export function drawLevel(rows: string[], over: Partial<LevelDef> = {}): LevelDe
     id: 'test',
     name: 'Test',
     blurb: '',
+    area: 1,
     cols: rows[0]!.length,
     rows: rows.length,
     terrain: rows.map((line) => line.replace(/[EA]/g, '.')),
@@ -53,6 +55,7 @@ export function drawLevel(rows: string[], over: Partial<LevelDef> = {}): LevelDe
     ],
     allowRush: true,
     waves: [wave('1A')],
+    crispBites: 17,
     ...over,
   }
 }
@@ -101,8 +104,9 @@ const ANY_PLANT: readonly PlantId[] = [
 const ANY_BONUS: readonly BonusId[] = ['spray', 'fire']
 
 /**
- * A tick's worth of commands from a careless player: mostly nothing, otherwise anything at all, legal or
- * not, anywhere on the field or one cell outside it. Driven by its own `rng`, never by the world's.
+ * A tick's worth of commands from a careless player: mostly nothing, otherwise anything at all (upgrades
+ * included), legal or not, anywhere on the field or one cell outside it. Driven by its own `rng`, never
+ * by the world's.
  */
 export function randomCommands(rng: Rng, world: World): Command[] {
   const commands: Command[] = []
@@ -123,12 +127,14 @@ export function randomCommands(rng: Rng, world: World): Command[] {
         y = Math.floor(cell / world.cols)
       }
       commands.push({ type: 'place', plant: ANY_PLANT[nextInt(rng, ANY_PLANT.length)]!, x, y })
-    } else if (kind < 8) {
-      // Mostly aim at a real plant, so growing and selling actually happen.
+    } else if (kind < 8 || kind === 11) {
+      // Mostly aim at a real plant, so growing, selling and upgrading actually happen. The upgrade takes
+      // the one slot that sent nothing before, so the odds of every older command stay as they were.
       const plant = world.plants[nextInt(rng, world.plants.length + 1)]
       const at = plant ?? { x, y }
       if (kind === 6) commands.push({ type: 'grow', x: at.x, y: at.y, into: ANY_PLANT[nextInt(rng, 6)]! })
-      else commands.push({ type: 'sell', x: at.x, y: at.y })
+      else if (kind === 7) commands.push({ type: 'sell', x: at.x, y: at.y })
+      else commands.push({ type: 'upgrade', x: at.x, y: at.y })
     } else if (kind < 10) commands.push({ type: 'bonus', bonus: ANY_BONUS[nextInt(rng, 2)]!, x, y })
     // From calm the call comes from the roll above, so calm lasts long enough to build and sell in.
     else if (world.phase !== 'calm' && kind === 10) commands.push({ type: 'call' })

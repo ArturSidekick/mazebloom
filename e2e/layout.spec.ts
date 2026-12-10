@@ -7,6 +7,7 @@ import { FIRST, TWIN } from './fixtures.ts'
 import {
   cellPoint,
   boot,
+  closeSelection,
   expect,
   plantList,
   practice,
@@ -314,7 +315,7 @@ function wallSpots(level: LevelDef): [number, number][] {
   ]
 }
 
-test('the selection panel stays on screen and off the top bar, wherever the plant stands', async ({
+test('the selection stays on screen and off the top bar and the plant, wherever the plant stands', async ({
   page,
   hasTouch,
 }, testInfo) => {
@@ -324,7 +325,7 @@ test('the selection panel stays on screen and off the top bar, wherever the plan
       await page.setViewportSize(size)
       // the shipping level as practice, with the purse topped up so every wall can be paid for whatever
       // the balance: what is looked at here is its shape
-      const purse = level.startDew + wallSpots(level).length * DEFS.plants.bramblet.cost
+      const purse = level.startDew + wallSpots(level).length * DEFS.plants.bramblet.tiers[0]!.cost
       await start(page, { ...level, startDew: purse })
       await resize(page, size)
       // each wall on the buildable cell nearest its spot that the maze rule lets it have
@@ -362,7 +363,9 @@ test('the selection panel stays on screen and off the top bar, wherever the plan
               .getAnimations()
               .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
             await Promise.all(pops.map((a) => a.finished.catch(() => null)))
-            const panel = document.querySelector('.mb-sel')!.getBoundingClientRect()
+            const sel = document.querySelector<HTMLElement>('.mb-sel')!
+            const panel = sel.getBoundingClientRect()
+            const plantRows = document.querySelector('.mb-tray__plants')!.getBoundingClientRect()
             const free = (selector: string): boolean => {
               const node = document.querySelector(selector)!
               const r = node.getBoundingClientRect()
@@ -371,6 +374,11 @@ test('the selection panel stays on screen and off the top bar, wherever the plan
             }
             const point = window.__game.cellPoint(px!, py!)!
             return {
+              mode: sel.dataset.mode,
+              // the docked sheet lies exactly over the tray's plant rows: the same box, never taller
+              dockBox: [panel.left, panel.top, panel.width, panel.height].map((v, i) =>
+                Math.abs(v - [plantRows.left, plantRows.top, plantRows.width, plantRows.height][i]!),
+              ),
               onScreen:
                 panel.left >= 0 && panel.top >= 0 && panel.right <= innerWidth && panel.bottom <= innerHeight,
               pause: free('.mb-pause'),
@@ -401,11 +409,16 @@ test('the selection panel stays on screen and off the top bar, wherever the plan
           bites: true,
           coversPlant: false,
         })
-        // beside its plant: clear of the cell, and no farther than the tail reaches
-        expect(seen.gap, at).toBeGreaterThanOrEqual(20)
-        expect(seen.gap, at).toBeLessThanOrEqual(80)
+        if (seen.mode === 'dock') {
+          // a narrow screen: the sheet takes the plant rows' own box, so it never reaches the field
+          for (const off of seen.dockBox) expect(off, `${at}: the docked sheet's box`).toBeLessThanOrEqual(1)
+        } else {
+          // beside its plant: clear of the cell, and no farther than the tail reaches
+          expect(seen.gap, at).toBeGreaterThanOrEqual(20)
+          expect(seen.gap, at).toBeLessThanOrEqual(80)
+        }
         // closed again, so the next wall is not under the panel
-        await press(page, '.mb-sel__close', hasTouch)
+        await closeSelection(page, hasTouch)
         await expect(page.locator('.mb-sel')).toBeHidden()
       }
     }
@@ -517,7 +530,7 @@ test('after the window changes shape mid-level, cells are where the hook says an
   await pressCell(page, 8, 6, hasTouch)
   await expect.poll(async () => (await state(page)).selected).toBe(1)
   await expect(page.locator('.mb-sel')).toBeVisible()
-  await press(page, '.mb-sel__close', hasTouch)
+  await closeSelection(page, hasTouch)
 
   // and back again
   await resize(page, before)

@@ -1,12 +1,16 @@
 /**
  * What the player is aiming, and what the game points at: the placement ghost with its coverage and its
- * verdict, bonus previews, the selected plant's ring and coverage, and tutorial hints.
+ * verdict, bonus previews, the selected plant's ring and coverage, the cells its next tier would add,
+ * and tutorial hints.
  *
  * Legality never rests on colour: a legal cell gets teal corner brackets and a tick, an illegal one gets
- * red hatching and a cross.
+ * red hatching and a cross (over rock, water and paving alike: the sim refuses all three as terrain).
+ * A ghost that would go through and break the level's Dare also wears the cracked star, a shape. The
+ * cells an upgrade would add are outlined in dashes with a plus inside and are not filled, so they are
+ * told from the filled cells the plant covers today without any colour.
  */
 import type { PlantId, World } from '../sim/types.ts'
-import { drawBonusIcon, drawPlant } from './art/index.ts'
+import { MARK_FLOOR_PX, drawBonusIcon, drawPlant, drawStar } from './art/index.ts'
 import type { PlantPose } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import { cellCentreToScreen, fieldSize, gridToScreen } from './camera.ts'
@@ -95,6 +99,156 @@ export function drawCoverage(
     ctx.stroke()
   }
   ctx.restore()
+}
+
+/**
+ * The cells of `next` that `current` does not hold, written into `out`: what an upgrade would add to a
+ * plant's coverage. Most upgrades add none (a heavier blow covers the same cells).
+ */
+export function addedCells(out: number[], current: readonly number[], next: readonly number[]): number[] {
+  out.length = 0
+  for (let i = 0; i < next.length; i++) {
+    const c = next[i]!
+    if (!current.includes(c) && !out.includes(c)) out.push(c)
+  }
+  return out
+}
+
+/** Adds the cells of `cells` that are (or are not) walkable to the current path; says whether any were. */
+function cellsPath(
+  ctx: Ctx,
+  cam: Camera,
+  world: World,
+  cells: readonly number[],
+  walkable: boolean,
+): boolean {
+  ctx.beginPath()
+  let any = false
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i]!
+    if ((world.walkable[c] === 1) !== walkable) continue
+    cellPath(ctx, cam, c, 0.09, 0.14)
+    any = true
+  }
+  return any
+}
+
+/**
+ * The upgrade preview: the cells the next tier would add, outlined and left empty. Where an insect can
+ * stand the outline is bold and carries a plus; elsewhere it is faint, as coverage is, because nothing
+ * will ever be hit there. It does not move: a promise, not an alarm.
+ */
+export function drawUpgradePreview(ctx: Ctx, cam: Camera, world: World, cells: readonly number[]): void {
+  if (cells.length === 0) return
+  const s = cam.cell
+  ctx.save()
+  ctx.lineCap = 'butt'
+  ctx.lineJoin = 'round'
+  ctx.setLineDash([s * 0.17, s * 0.11])
+  if (cellsPath(ctx, cam, world, cells, false)) {
+    ctx.globalAlpha = 0.45
+    ctx.strokeStyle = PALETTE.teal
+    ctx.lineWidth = Math.max(1.5, s * 0.04)
+    ctx.stroke()
+    ctx.globalAlpha = 1
+  }
+  if (cellsPath(ctx, cam, world, cells, true)) {
+    const edge = Math.max(1, inkWidth(cam) * 0.45)
+    const width = Math.max(2, s * 0.055)
+    ctx.strokeStyle = PALETTE.ink
+    ctx.lineWidth = width + 2 * edge
+    ctx.stroke()
+    ctx.strokeStyle = PALETTE.tealLight
+    ctx.lineWidth = width
+    ctx.stroke()
+    ctx.setLineDash([])
+    // The plus: "this cell is added". A mark, so it keeps its floor on a small cell.
+    const arm = Math.max(MARK_FLOOR_PX / 2, s * 0.1)
+    ctx.beginPath()
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]!
+      if (world.walkable[c] !== 1) continue
+      const p = cellCentreToScreen(cam, c)
+      ctx.moveTo(p.x - arm, p.y)
+      ctx.lineTo(p.x + arm, p.y)
+      ctx.moveTo(p.x, p.y - arm)
+      ctx.lineTo(p.x, p.y + arm)
+    }
+    strokeInked(ctx, PALETTE.tealLight, width, edge)
+  }
+  ctx.setLineDash([])
+  ctx.restore()
+}
+
+/**
+ * The cracked star on a paper disc: "this would break the Dare". The same mark the tray slot and the
+ * goal wear, set where the finger is. A shape, so it needs no colour to be read.
+ */
+export function dareBadge(ctx: Ctx, x: number, y: number, r: number): void {
+  ctx.beginPath()
+  ctx.arc(x, y, r, 0, TAU)
+  ctx.fillStyle = PALETTE.cream
+  ctx.fill()
+  ctx.strokeStyle = PALETTE.ink
+  ctx.lineWidth = dareOutline(r)
+  ctx.stroke()
+  // The star's cell is 1.55 radii wide: its points stay clear of the disc's outline.
+  const k = r * 1.55
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(k, k)
+  drawStar(ctx, 1 / k, 'cracked')
+  ctx.restore()
+}
+
+/** The cracked star's natural radius as a share of the cell, its floor in CSS px, and its corner inset. */
+const DARE_SHARE = 0.21
+const DARE_FLOOR = 9
+const DARE_INSET = 0.14
+
+/** Where the star on a cell sits: its centre and radius. */
+export interface DareSpot {
+  x: number
+  y: number
+  r: number
+}
+
+/**
+ * The star in the top-left corner of the cell whose corner is (x, y), reaching no further into the cell
+ * than it does at its natural size. On a small cell its floor makes it larger than that share, and it
+ * then hangs out over the corner instead of covering the ghost; it stays on the canvas.
+ */
+export function dareSpot(
+  out: DareSpot,
+  x: number,
+  y: number,
+  cell: number,
+  width: number,
+  height: number,
+): DareSpot {
+  const r = Math.max(DARE_FLOOR, DARE_SHARE * cell)
+  const d = (DARE_INSET + DARE_SHARE) * cell - r
+  // The disc with its outline, and no more: the room round the bed is the shell's, and a wider margin
+  // here would push the star back over the ghost.
+  const keep = r + dareOutline(r) / 2
+  out.x = Math.max(keep, Math.min(width - keep, x + d))
+  out.y = Math.max(keep, Math.min(height - keep, y + d))
+  out.r = r
+  return out
+}
+
+function dareOutline(r: number): number {
+  return Math.max(1.5, r * 0.18)
+}
+
+/** Whether the sim would let the aimed item through. */
+function ghostOk(ghost: Ghost): boolean {
+  return ghost.kind === 'plant' ? (ghost.grow ? ghost.growOk : ghost.check.ok) : ghost.check.ok
+}
+
+/** The star is for a ghost that would go through; a refused one already wears its cross. */
+function breaksDare(ghost: Ghost): boolean {
+  return ghost.breaksDare && ghostOk(ghost)
 }
 
 /** Corner brackets round a cell: "here". */
@@ -186,7 +340,10 @@ function growGlyph(ctx: Ctx, x: number, y: number, r: number, ok: boolean): void
 }
 
 export interface GhostLayer {
-  /** Under the plants: coverage of the aimed and of the selected plant, the touch crosshair. */
+  /**
+   * Under the plants: coverage of the aimed and of the selected plant, the cells the selected plant's
+   * next tier would add (view.upgradePreview less that coverage), the touch crosshair.
+   */
   drawUnder(ctx: Ctx, world: World, view: ViewState, selectedCoverage: readonly number[]): void
   /** Over everything: the ghost itself, bonus previews, the selection ring, the bubble, hints. */
   drawOver(ctx: Ctx, world: World, view: ViewState, width: number, height: number, dpr: number): void
@@ -200,7 +357,10 @@ const SPRITE_CELLS = 1.5
  * to show a whole plant see-through is to draw it aside first. Without one the ghost is drawn solid.
  */
 export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): GhostLayer {
+  // A ghost is always tier 1: the pose is never given another.
   const pose: PlantPose = newPlantPose()
+  const added: number[] = []
+  const spot: DareSpot = { x: 0, y: 0, r: 0 }
   let scratch: HTMLCanvasElement | null = null
   let scratchCtx: Ctx | null = null
   let scratchTried = false
@@ -249,8 +409,10 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     ghost: Extract<Ghost, { kind: 'plant' }>,
     time: number,
     dpr: number,
+    width: number,
+    height: number,
   ): void {
-    const ok = ghost.grow ? ghost.growOk : ghost.check.ok
+    const ok = ghostOk(ghost)
     const colour = ok ? PALETTE.teal : PALETTE.danger
     const p = gridToScreen(cam, ghost.x, ghost.y)
     const s = cam.cell
@@ -264,6 +426,11 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     const r = Math.max(8, 0.19 * s)
     if (ghost.grow) growGlyph(ctx, p.x + s * 0.86, p.y + s * 0.14, r, ok)
     else verdictBadge(ctx, p.x + s * 0.86, p.y + s * 0.14, r, ok)
+    // The verdict has the right corner; the star takes the left.
+    if (breaksDare(ghost)) {
+      const star = dareSpot(spot, p.x, p.y, s, width, height)
+      dareBadge(ctx, star.x, star.y, star.r)
+    }
   }
 
   function ghostSpray(
@@ -293,10 +460,19 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     ctx.lineWidth = Math.max(2, cam.cell * 0.05)
     ctx.stroke()
     ctx.setLineDash([])
-    verdictBadge(ctx, c.x, c.y, Math.max(8, 0.19 * cam.cell), ok)
+    const b = Math.max(8, 0.19 * cam.cell)
+    verdictBadge(ctx, c.x, c.y, b, ok)
+    // At the drop point, beside the verdict.
+    if (breaksDare(ghost)) dareBadge(ctx, c.x - 2.3 * b, c.y, Math.max(9, 0.21 * cam.cell))
   }
 
-  function ghostFire(ctx: Ctx, cam: Camera, ghost: Extract<Ghost, { kind: 'bonus' }>): void {
+  function ghostFire(
+    ctx: Ctx,
+    cam: Camera,
+    ghost: Extract<Ghost, { kind: 'bonus' }>,
+    width: number,
+    height: number,
+  ): void {
     const check = ghost.check
     const ok = check.ok
     const cells = check.cells
@@ -326,11 +502,15 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     const r = Math.max(8, 0.19 * cam.cell)
     brackets(ctx, cam, check.x - 0.5, check.y - 0.5, ok ? PALETTE.teal : PALETTE.danger)
     verdictBadge(ctx, drop.x + 0.36 * cam.cell, drop.y - 0.36 * cam.cell, r, ok)
+    if (breaksDare(ghost)) {
+      const star = dareSpot(spot, drop.x - 0.5 * cam.cell, drop.y - 0.5 * cam.cell, cam.cell, width, height)
+      dareBadge(ctx, star.x, star.y, star.r)
+    }
   }
 
   function bubble(ctx: Ctx, view: ViewState, ghost: Ghost, width: number, height: number): void {
     const cam = view.camera
-    const ok = ghost.kind === 'plant' ? (ghost.grow ? ghost.growOk : ghost.check.ok) : ghost.check.ok
+    const ok = ghostOk(ghost)
     const target = gridToScreen(cam, ghost.x + 0.5, ghost.y + 0.5)
     const c = bubbleCentre(cam, view.pointer, target, width, height)
     const r = Math.max(26, BUBBLE_RADIUS * cam.cell)
@@ -373,6 +553,8 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     const b = Math.max(8, r * 0.3)
     if (ghost.kind === 'plant' && ghost.grow) growGlyph(ctx, c.x + r * 0.72, c.y - r * 0.72, b, ok)
     else verdictBadge(ctx, c.x + r * 0.72, c.y - r * 0.72, b, ok)
+    // The finger covers the cell, so the bubble wears the star too.
+    if (breaksDare(ghost)) dareBadge(ctx, c.x - r * 0.72, c.y - r * 0.72, Math.max(9, r * 0.34))
   }
 
   return {
@@ -380,15 +562,18 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
       const cam = view.camera
       const ghost = view.ghost
       drawCoverage(ctx, cam, world, selectedCoverage)
+      if (view.upgradePreview) {
+        drawUpgradePreview(ctx, cam, world, addedCells(added, selectedCoverage, view.upgradePreview))
+      }
       if (!ghost) return
       if (view.touch) {
-        const ok = ghost.kind === 'plant' ? (ghost.grow ? ghost.growOk : ghost.check.ok) : ghost.check.ok
+        const ok = ghostOk(ghost)
         ctx.save()
         crosshair(ctx, cam, ghost.x, ghost.y, ok ? PALETTE.teal : PALETTE.danger)
         ctx.restore()
       }
       if (ghost.kind === 'plant') {
-        drawCoverage(ctx, cam, world, ghost.coverage, !(ghost.grow ? ghost.growOk : ghost.check.ok))
+        drawCoverage(ctx, cam, world, ghost.coverage, !ghostOk(ghost))
       }
     },
 
@@ -422,9 +607,9 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
 
       const ghost = view.ghost
       if (ghost) {
-        if (ghost.kind === 'plant') ghostPlant(ctx, cam, ghost, view.time, dpr)
+        if (ghost.kind === 'plant') ghostPlant(ctx, cam, ghost, view.time, dpr, width, height)
         else if (ghost.check.radius > 0) ghostSpray(ctx, cam, ghost, view.time, still)
-        else ghostFire(ctx, cam, ghost)
+        else ghostFire(ctx, cam, ghost, width, height)
         if (view.touch) bubble(ctx, view, ghost, width, height)
       }
 

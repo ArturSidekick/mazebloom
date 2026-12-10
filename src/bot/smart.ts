@@ -13,8 +13,7 @@
  * forecast replays those purchases and calls too. Without that the forecast is of a fight that will not
  * happen.
  */
-import { BONUSES } from '../data/bonuses.ts'
-import { JAR_FULL, JAR_PER_WAVE, secondsToTicks } from '../sim/constants.ts'
+import { secondsToTicks } from '../sim/constants.ts'
 import { tracePath } from '../sim/grid.ts'
 import { checkBonus, cloneWorld, step } from '../sim/index.ts'
 import type { BonusId, Command, Insect, World } from '../sim/types.ts'
@@ -57,7 +56,13 @@ interface Forecast {
  * it) and `first` (the drop to try, if any); after that the pilot's clone plays on, and nothing more is
  * dropped.
  */
-function forecast(world: World, pilot: Pilot | null, own: Command[], first: Command | null): Forecast {
+function forecast(
+  world: World,
+  pilot: Pilot | null,
+  own: Command[],
+  first: Command | null,
+  counter: { stepped: number },
+): Forecast {
   const copy = cloneWorld(world)
   copy.events.length = 0
   const ahead = pilot ? pilot.clone() : null
@@ -66,6 +71,7 @@ function forecast(world: World, pilot: Pilot | null, own: Command[], first: Comm
   let commands = first ? [...own, first] : own
   for (let t = 0; t < MAX_ROLLOUT && copy.phase === 'wave'; t++) {
     step(copy, commands)
+    counter.stepped += 1
     for (const event of copy.events) {
       if (event.type === 'bite') biteTick.set(event.insect, copy.tick)
       else if (event.type === 'lost') lost = true
@@ -91,7 +97,7 @@ function better(a: Forecast, b: Forecast): boolean {
 
 /** Every charge is at its cap and the jar fills on the next clear: a charge held now is a charge lost. */
 function jarWouldOverflow(world: World): boolean {
-  if (world.jar + JAR_PER_WAVE < JAR_FULL) return false
+  if (world.jar + world.defs.rules.jarPerWave < world.defs.rules.jarFull) return false
   for (const offered of world.level.bonuses) {
     if ((world.charges[offered.id] ?? 0) < offered.charges) return false
   }
@@ -104,7 +110,7 @@ function jarWouldOverflow(world: World): boolean {
  */
 function candidates(world: World, bonus: BonusId, lead: Insect, leaking: Insect[]): number[] {
   const { cols, rows } = world
-  const effect = BONUSES[bonus].effect
+  const effect = world.defs.bonuses[bonus].effect
   const ahead = tracePath(world.flow, cols, rows, lead.to, lead.heading)
   const cells: number[] = []
   const add = (cell: number | undefined) => {
@@ -141,13 +147,24 @@ function candidates(world: World, bonus: BonusId, lead: Insect, leaking: Insect[
   return cells
 }
 
+export interface SmartOptions {
+  /** Counts every step() the forecasts make on copies (gate T counts the work a game costs). */
+  counter?: { stepped: number }
+  /** Whether a drop of this kind is still allowed (PlayOptions.maxDrops); absent = every kind. */
+  may?: (bonus: BonusId) => boolean
+}
+
 /**
  * A fresh policy for one game. Call it during a fight (every SMART_EVERY ticks is plenty); it returns the
  * drop to make now, or null. It keeps its forecast between calls, so one policy must see one game only.
  * A bot that changes the world during a fight passes its `pilot` (already past the coming tick) and
  * `own`, the commands the pilot decided for the coming tick; nothing else may change the world.
  */
-export function createSmartBonus(): (world: World, pilot?: Pilot, own?: Command[]) => Command | null {
+export function createSmartBonus(
+  options: SmartOptions = {},
+): (world: World, pilot?: Pilot, own?: Command[]) => Command | null {
+  const counter = options.counter ?? { stepped: 0 }
+  const may = options.may ?? (() => true)
   let known: Forecast | null = null
   let knownWave = -1
   /** Per leaker: how many of its two looks it has had. */
@@ -157,10 +174,12 @@ export function createSmartBonus(): (world: World, pilot?: Pilot, own?: Command[
     // A rush or a purchase on this tick is in every forecast below, so the last one stays true.
     if (world.phase !== 'wave' || world.bonusCooldown > 0) return null
     let ready = false
-    for (const offered of world.level.bonuses) if ((world.charges[offered.id] ?? 0) > 0) ready = true
+    for (const offered of world.level.bonuses) {
+      if ((world.charges[offered.id] ?? 0) > 0 && may(offered.id)) ready = true
+    }
     if (!ready) return null
     if (known === null || knownWave !== world.wave) {
-      known = forecast(world, pilot ?? null, own, null)
+      known = forecast(world, pilot ?? null, own, null, counter)
       knownWave = world.wave
     }
     if (known.biteTick.size === 0) return null
@@ -187,13 +206,13 @@ export function createSmartBonus(): (world: World, pilot?: Pilot, own?: Command[
     let best: Command | null = null
     let bestEnd = known
     for (const offered of world.level.bonuses) {
-      if ((world.charges[offered.id] ?? 0) <= 0) continue
+      if ((world.charges[offered.id] ?? 0) <= 0 || !may(offered.id)) continue
       for (const cell of candidates(world, offered.id, lead, leaking)) {
         const x = cell % world.cols
         const y = (cell - x) / world.cols
         if (!checkBonus(world, offered.id, x, y).ok) continue
         const drop: Command = { type: 'bonus', bonus: offered.id, x, y }
-        const end = forecast(world, pilot ?? null, own, drop)
+        const end = forecast(world, pilot ?? null, own, drop, counter)
         if (better(end, bestEnd)) {
           best = drop
           bestEnd = end

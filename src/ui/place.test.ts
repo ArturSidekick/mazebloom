@@ -9,8 +9,14 @@ import {
   captionDock,
   captionSideBand,
   clearanceForCell,
+  DOCK_GROW_MAX,
+  selectionMode,
+  STRIP_BAND,
+  stripDock,
   TAIL_ROOM,
   EDGE_MARGIN,
+  panelBounds,
+  panelMaxHeight,
   placePanel,
   stageBesideCaption,
   type Placement,
@@ -195,6 +201,39 @@ describe('placePanel', () => {
   })
 })
 
+describe('the floating panel never lies on the top bar', () => {
+  // a low landscape phone: top bar 55 px, the fullest tray a column on the right
+  const screen = rect(0, 0, 844, 390)
+  const stage = rect(0, 55, 484, 335)
+
+  it('may lie over the tray, never above the stage', () => {
+    expect(panelBounds(screen, stage)).toEqual(rect(0, 55, 844, 335))
+    // a phone held upright: the tray below the stage is in bounds, the top bar is not
+    expect(panelBounds(rect(0, 0, 500, 900), rect(0, 60, 500, 600))).toEqual(rect(0, 60, 500, 840))
+  })
+
+  it('is never taller than its bounds hold', () => {
+    expect(panelMaxHeight(panelBounds(screen, stage))).toBe(335 - 2 * EDGE_MARGIN)
+    expect(panelMaxHeight(rect(0, 0, 100, 10))).toBe(0)
+  })
+
+  it('stands below the top bar beside a plant in the middle of a stage too narrow for it', () => {
+    // the panel cannot fit beside the plant inside the stage, so it lies over the tray; and a panel
+    // as tall as its bounds allow is clamped into them, not into the whole window
+    const bounds = panelBounds(screen, stage)
+    const panel = { width: 268, height: panelMaxHeight(bounds) }
+    const anchor = { x: 242, y: 196 }
+    const spot = placePanel(anchor, panel, stage, bounds, clearanceForCell(30))
+    expect(spot.y).toBeGreaterThanOrEqual(stage.y)
+    expect(spot.y + panel.height).toBeLessThanOrEqual(screen.y + screen.height)
+    expect(spot.clear).toBe(true)
+    // before: with the whole window as bounds, the same panel rose over the top bar
+    const taller = { width: 268, height: 330 }
+    const old = placePanel(anchor, taller, stage, screen, clearanceForCell(30))
+    expect(old.y).toBeLessThan(stage.y)
+  })
+})
+
 describe('arrowToward', () => {
   const bubble = rect(100, 70, 300, 60)
 
@@ -259,5 +298,51 @@ describe('captionDock', () => {
     expect(stageBesideCaption(tall)).toEqual(rect(0, 57 + CAPTION_TOP_BAND, 390, 601 - CAPTION_TOP_BAND))
     const low = rect(10, 55, 650, 335)
     expect(stageBesideCaption(low)).toEqual(rect(10 + CAPTION_SIDE_BAND, 55, 650 - CAPTION_SIDE_BAND, 335))
+  })
+})
+
+describe('the selection layout', () => {
+  it('docks the selection in the tray on a narrow screen and floats it beside the plant on a wide one', () => {
+    expect(selectionMode(true, 0)).toBe('dock')
+    expect(selectionMode(false, 0)).toBe('float')
+    expect(selectionMode(false, 3)).toBe('float')
+  })
+
+  it('docks a wall with as many grow options as the row holds, and floats one with more', () => {
+    expect(selectionMode(true, DOCK_GROW_MAX)).toBe('dock')
+    expect(selectionMode(true, DOCK_GROW_MAX + 1)).toBe('float')
+  })
+})
+
+describe("the strip with the padlock's words", () => {
+  const stage = rect(0, 57, 360, 340)
+  const cell = 34
+  const bottom = stage.y + stage.height
+
+  it('lies along the bottom edge, above the docked sheet, while the plant stands clear of it', () => {
+    expect(stripDock({ y: stage.y + cell / 2, cell }, stage)).toBe('bottom')
+    expect(stripDock({ y: stage.y + stage.height / 2, cell }, stage)).toBe('bottom')
+  })
+
+  it('moves to the top edge when the selected plant stands in the last row', () => {
+    expect(stripDock({ y: bottom - cell / 2, cell }, stage)).toBe('top')
+  })
+
+  it('never lies over the selected plant, whichever row of the bed it stands in', () => {
+    for (let row = 0; row * cell + cell <= stage.height; row++) {
+      const anchor = { y: stage.y + row * cell + cell / 2, cell }
+      const dock = stripDock(anchor, stage)
+      const band =
+        dock === 'bottom' ? rect(0, bottom - STRIP_BAND, 360, STRIP_BAND) : rect(0, stage.y, 360, STRIP_BAND)
+      const plantTop = anchor.y - cell / 2
+      const plantBottom = anchor.y + cell / 2
+      const overlap = Math.min(plantBottom, band.y + band.height) - Math.max(plantTop, band.y)
+      expect(overlap, `row ${row}`).toBeLessThanOrEqual(0)
+    }
+  })
+
+  it('turns exactly where the cell would reach into the band', () => {
+    expect(stripDock({ y: bottom - STRIP_BAND - cell / 2, cell }, stage)).toBe('bottom')
+    expect(stripDock({ y: bottom - STRIP_BAND - cell / 2 + 1, cell }, stage)).toBe('top')
   })
 })

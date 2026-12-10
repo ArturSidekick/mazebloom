@@ -1,4 +1,4 @@
-/** One tick of battle: steps a to g of THE RULES in index.ts, in that order. */
+/** One tick of battle: steps a to i of THE RULES in index.ts, in that order. */
 import { TICK_DT, secondsToTicks } from './constants.ts'
 import { DIR_X, DIR_Y, neighbour, nextHeading, type Heading } from './grid.ts'
 import { armLength } from './placement.ts'
@@ -9,13 +9,6 @@ import { emit } from './world.ts'
 
 // Scratch buffers, shared by every world: step() never re-enters and each use resets what it reads.
 // They only grow, so a long session settles into no allocation at all.
-
-/** Per insect index: what brought it to 0 hp this tick (index into SOURCES). */
-let killSource = new Uint8Array(64)
-const SOURCES: readonly DamageSource[] = ['plant', 'spray', 'fire']
-const BY_PLANT = 0
-const BY_SPRAY = 1
-const BY_FIRE = 2
 
 /** Insects bucketed by cell: first insect index per cell, then a chain through `nextInCell`. */
 let cellHead = new Int32Array(0)
@@ -42,9 +35,8 @@ function sizeScratch(world: World): void {
     burnAblaze = new Int32Array(cells)
   }
   const insects = world.insects.length + world.pending.length
-  if (killSource.length < insects) {
+  if (nextInCell.length < insects) {
     const capacity = insects * 2
-    killSource = new Uint8Array(capacity)
     nextInCell = new Int32Array(capacity)
     candIndex = new Int32Array(capacity)
     candMajor = new Float64Array(capacity)
@@ -58,6 +50,7 @@ export function battleTick(world: World): void {
   spawnDue(world)
   applySlows(world)
   if (!moveInsects(world)) return
+  countCrowd(world)
   applyZones(world)
   plantsAttack(world)
   resolveDeaths(world)
@@ -85,17 +78,22 @@ function spawn(world: World, due: PendingSpawn): void {
   const { cols, rows } = world
   const from = world.entranceCells[due.entrance]!
   const def = world.defs.insects[due.insect]
-  // Every insect ever spawned is alive, killed or leaked, so this count never repeats an id.
-  const id = world.stats.kills + world.stats.leaks + world.insects.length
+  // Insects that ever appeared: a count that only grows, so it never repeats an id.
+  const id = world.stats.spawned
+  world.stats.spawned += 1
   const first = nextHeading(world.flow, cols, rows, from, world.entranceHeadings[due.entrance]!)
   // The maze rule keeps every entrance connected, so `first` is a real heading; the fallback only
   // keeps a hand-broken world from crashing.
   const heading = first < 0 ? world.entranceHeadings[due.entrance]! : (first as Heading)
+  // Its own maximum for life: the species' hp times its wave's scale. One multiplication, and not even
+  // that on a wave without a scale, so such a wave is unchanged to the last bit.
+  const scale = world.level.waves[due.wave]!.hpScale
+  const hp = scale === undefined ? def.hp : def.hp * scale
   const insect: Insect = {
     id,
     kind: due.insect,
-    hp: def.hp,
-    maxHp: def.hp,
+    hp,
+    maxHp: hp,
     x: (from % cols) + 0.5,
     y: Math.floor(from / cols) + 0.5,
     from,
@@ -107,6 +105,7 @@ function spawn(world: World, due: PendingSpawn): void {
     ablaze: 0,
     inSpray: false,
     inFire: false,
+    deathBy: null,
     wave: due.wave,
     entrance: due.entrance,
     lane: nextRange(world.rng, -1, 1),
@@ -116,7 +115,7 @@ function spawn(world: World, due: PendingSpawn): void {
   emit(world, { type: 'spawned', insect: id, kind: due.insect, entrance: due.entrance })
 }
 
-// --- b. slows ------------------------------------------------------------------------------------------
+// --- b. speed ------------------------------------------------------------------------------------------
 
 function applySlows(world: World): void {
   const { insects, plants } = world
@@ -124,7 +123,7 @@ function applySlows(world: World): void {
   for (let i = 0; i < insects.length; i++) insects[i]!.slow = 1
   for (let p = 0; p < plants.length; p++) {
     const plant = plants[p]!
-    const attack = defs[plant.kind].attack
+    const attack = defs[plant.kind].tiers[plant.tier - 1]!.attack
     if (attack.kind !== 'slow' || plant.rooting > 0) continue
     const r2 = attack.radius * attack.radius
     const px = plant.x + 0.5
@@ -173,6 +172,8 @@ function moveInsects(world: World): boolean {
     if (arrived) {
       world.bites = Math.max(0, world.bites - def.bites)
       world.stats.leaks += 1
+      // What it still had when it bit: a finer measure of a leak than the bites.
+      world.stats.hpLeaked += insect.hp
       leaveWave(world, insect.wave)
       emit(world, {
         type: 'bite',
@@ -210,13 +211,41 @@ function leaveWave(world: World, wave: number): void {
   if (left === 0) cleared.push(wave)
 }
 
-// --- d. zones ------------------------------------------------------------------------------------------
+// --- d. the crowd --------------------------------------------------------------------------------------
 
-function damage(index: number, insect: Insect, amount: number, source: number): void {
-  if (insect.hp <= 0) return
-  insect.hp -= amount
-  if (insect.hp <= 0) killSource[index] = source
+/**
+ * The most live insects the field has held, taken after the move and before anything of this tick hurts
+ * one. A tick the losing bite ended never comes here.
+ */
+function countCrowd(world: World): void {
+  const insects = world.insects
+  let live = 0
+  for (let i = 0; i < insects.length; i++) if (insects[i]!.hp > 0) live += 1
+  if (live > world.stats.peakInsects) world.stats.peakInsects = live
 }
+
+// --- the Damage rule -----------------------------------------------------------------------------------
+
+/**
+ * The one way an insect loses hp. A dead insect is not hurt again, so the first blow that takes it to 0
+ * is the one that killed it. Only hp that was there is counted, so the totals by source add up to the hp
+ * insects really lost; the hp itself drops by the whole amount, as it always did.
+ *
+ * `tray` is the tray index of the plant kind that dealt it (level.plants), for the source 'plant' only.
+ */
+function damage(world: World, insect: Insect, amount: number, source: DamageSource, tray = -1): void {
+  if (insect.hp <= 0) return
+  const taken = Math.min(amount, insect.hp)
+  insect.hp -= amount
+  const stats = world.stats
+  stats.damageBySource[source] += taken
+  // Every standing plant's kind is in the tray; the test only keeps a hand-broken world from growing a
+  // stray entry.
+  if (tray >= 0) stats.damageByPlant[tray]! += taken
+  if (insect.hp <= 0) insect.deathBy = source
+}
+
+// --- e. zones ------------------------------------------------------------------------------------------
 
 function applyZones(world: World): void {
   const { insects, zones } = world
@@ -266,7 +295,7 @@ function applyZones(world: World): void {
       }
       if (dps > 0) {
         insect.inSpray = true
-        damage(i, insect, dps * TICK_DT, BY_SPRAY)
+        damage(world, insect, dps * TICK_DT, 'spray')
       }
     }
 
@@ -274,11 +303,11 @@ function applyZones(world: World): void {
     if (burning > 0) {
       insect.inFire = true
       insect.ablaze = burnAblaze[insect.cell]!
-      damage(i, insect, burning * TICK_DT, BY_FIRE)
+      damage(world, insect, burning * TICK_DT, 'fire')
     } else if (insect.ablaze > 0) {
       insect.inFire = true
       insect.ablaze -= 1
-      damage(i, insect, ablazeDps * TICK_DT, BY_FIRE)
+      damage(world, insect, ablazeDps * TICK_DT, 'fire')
     }
   }
 
@@ -295,7 +324,7 @@ function applyZones(world: World): void {
   if (world.bonusCooldown > 0) world.bonusCooldown -= 1
 }
 
-// --- e. plants -----------------------------------------------------------------------------------------
+// --- g. plants -----------------------------------------------------------------------------------------
 
 function plantsAttack(world: World): void {
   const { plants, insects } = world
@@ -306,7 +335,7 @@ function plantsAttack(world: World): void {
     if (plant.rooting > 0) plant.rooting -= 1
     if (plant.cooldown > 0) plant.cooldown -= 1
     if (plant.rooting > 0 || plant.cooldown > 0 || insects.length === 0) continue
-    const attack = plantDefs[plant.kind].attack
+    const attack = plantDefs[plant.kind].tiers[plant.tier - 1]!.attack
     if (attack.kind !== 'line' && attack.kind !== 'ring') continue
     if (!bucketed) {
       bucketInsects(world)
@@ -338,18 +367,29 @@ function plantsAttack(world: World): void {
         if (cells > reach) reach = cells
       }
     }
+    // Where the plant's kind sits in the tray: the index its damage is booked under.
+    const tray = world.level.plants.indexOf(plant.kind)
     plant.cooldown = secondsToTicks(attack.interval)
     plant.lastAttackTick = world.tick
     plant.lastArm = arm
-    emit(world, { type: 'attack', plant: plant.id, kind: plant.kind, cell: plant.cell, arm, reach, targets })
+    emit(world, {
+      type: 'attack',
+      plant: plant.id,
+      kind: plant.kind,
+      tier: plant.tier,
+      cell: plant.cell,
+      arm,
+      reach,
+      targets,
+    })
     for (let t = 0; t < picked; t++) {
-      const index = candIndex[t]!
-      const insect = insects[index]!
+      const insect = insects[candIndex[t]!]!
       const dealt = Math.max(1, attack.damage - insectDefs[insect.kind].armour)
-      damage(index, insect, dealt, BY_PLANT)
+      damage(world, insect, dealt, 'plant', tray)
       emit(world, {
         type: 'hit',
         insect: insect.id,
+        plant: plant.id,
         x: insect.x,
         y: insect.y,
         damage: dealt,
@@ -415,10 +455,12 @@ function busiestArm(world: World, plant: Plant, range: number): Heading | -1 {
   return best
 }
 
-/** Leaves the live insects in the 8 cells around `plant` as candidates: toughest species, then nearest the apple. */
+/**
+ * Leaves the live insects in the 8 cells around `plant` as candidates: toughest (the highest maximum hp,
+ * which follows the hp really there on a scaled wave), then nearest the apple.
+ */
 function gatherRing(world: World, plant: Plant): void {
   const { cols, rows, insects, flow } = world
-  const defs = world.defs.insects
   candCount = 0
   for (let cy = plant.y - 1; cy <= plant.y + 1; cy++) {
     if (cy < 0 || cy >= rows) continue
@@ -428,7 +470,7 @@ function gatherRing(world: World, plant: Plant): void {
         const insect = insects[i]!
         if (insect.hp <= 0) continue
         candIndex[candCount] = i
-        candMajor[candCount] = -defs[insect.kind].hp
+        candMajor[candCount] = -insect.maxHp
         candMinor[candCount] = flow[insect.to]! + 1 - insect.progress
         candCount += 1
       }
@@ -460,7 +502,7 @@ function sortBest(n: number): void {
   }
 }
 
-// --- f. deaths -----------------------------------------------------------------------------------------
+// --- h. deaths -----------------------------------------------------------------------------------------
 
 function resolveDeaths(world: World): void {
   const insects = world.insects
@@ -485,7 +527,9 @@ function resolveDeaths(world: World): void {
       x: insect.x,
       y: insect.y,
       bounty,
-      source: SOURCES[killSource[i]!]!,
+      // Nothing reaches 0 hp but through the Damage rule, which names what did it; the fallback only
+      // keeps a world whose hp was edited by hand from sending a source that is none.
+      source: insect.deathBy ?? 'plant',
     })
   }
   insects.length = kept

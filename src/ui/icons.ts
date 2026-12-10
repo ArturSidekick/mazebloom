@@ -2,10 +2,15 @@
  * Control glyphs (pause, sound, lock, ...) as small inline SVGs. They are drawn in code like the rest of
  * the art, take their colour from the text colour, and share one stroke weight so they sit with the ink
  * outlines around them.
+ *
+ * Pictures of the game's things (plants, bugs, stars, the padlock of a final purchase, what a Dare
+ * counts) are not here: they come from the art library (render/art). These are the marks of the HUD's
+ * own controls: `undo` is the arrow the sell button wears when its press takes a purchase back, and
+ * `timer` stands before the seconds a status has left.
  */
 const NS = 'http://www.w3.org/2000/svg'
 
-export type GlyphId = 'pause' | 'play' | 'sound' | 'muted' | 'lock' | 'close' | 'cross'
+export type GlyphId = 'pause' | 'play' | 'sound' | 'muted' | 'lock' | 'close' | 'cross' | 'undo' | 'timer'
 
 interface Shape {
   /** Path data in a 24 x 24 box. */
@@ -25,6 +30,10 @@ const GLYPHS: Record<GlyphId, Shape[]> = {
   lock: [{ d: 'M6 11h12v9H6z', fill: true }, { d: 'M8.5 11V8a3.5 3.5 0 017 0v3' }],
   close: [{ d: 'M6.5 6.5l11 11M17.5 6.5l-11 11' }],
   cross: [{ d: 'M7 7l10 10M17 7L7 17' }],
+  // an arrow that leaves to the left and comes back round: the way a purchase is taken back
+  undo: [{ d: 'M9.5 5.5L4.5 10.5l5 5M5 10.5h8.5a5 5 0 010 10H10' }],
+  // the ring that runs down round a rooting plant on the field, with a hand in it
+  timer: [{ d: 'M12 4.5a7.5 7.5 0 100 15 7.5 7.5 0 000-15zM12 8.2V12l2.8 1.9' }],
 }
 
 export function glyph(id: GlyphId, size = 22): SVGSVGElement {

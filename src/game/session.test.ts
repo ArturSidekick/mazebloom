@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { TICK_DT } from '../sim/constants.ts'
 import { plantAtCell, step } from '../sim/index.ts'
 import type { Command, GameDefs, LevelDef, SimEvent } from '../sim/types.ts'
-import { resultInfo, waveNumber } from './screen.ts'
+import { NO_STARS, resultInfo, waveNumber } from './screen.ts'
 import {
   createSession,
   DEW_SOUND_DELAY,
@@ -35,7 +35,7 @@ interface Rig {
   stop: { next: number }
 }
 
-function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
+function rig(level: LevelDef = FIRST, tutorial = false, seed = 1, taught: readonly string[] = []): Rig {
   const drawn: string[][] = []
   const heard: string[][] = []
   const heardBy: GameDefs[] = []
@@ -70,7 +70,7 @@ function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
       outcomes.push(outcome)
     },
   }
-  const session = createSession(level, { seed, tutorial, defs: TEST_DEFS }, deps)
+  const session = createSession(level, { seed, tutorial, taught, defs: TEST_DEFS }, deps)
   return {
     session,
     drawn,
@@ -183,6 +183,22 @@ describe('a session', () => {
     session.clock.paused = false
     session.frame(FRAME, false)
     expect(session.world.phase).toBe('wave')
+  })
+
+  it('a held frame (a card over the field) runs no tick and keeps commands waiting, but the picture runs on', () => {
+    const { session } = rig()
+    session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    for (let i = 0; i < 30; i++) session.frame(FRAME, false, true)
+    expect(session.world.tick).toBe(0)
+    expect(session.world.plants).toHaveLength(0)
+    expect(session.time).toBeCloseTo(30 * FRAME)
+    session.frame(FRAME, false)
+    expect(session.world.plants).toHaveLength(1)
+    // the refused second plant says so, and its toast leaves on held frames too
+    expect(session.toast).not.toBeNull()
+    for (let i = 0; i < Math.ceil(TOAST_SECONDS / FRAME) + 2; i++) session.frame(FRAME, false, true)
+    expect(session.toast).toBeNull()
   })
 
   it('holds the sim for a hit-stop, but not under reduced motion', () => {
@@ -370,7 +386,15 @@ describe('advance()', () => {
     // the sim leaves wave = waves.length behind; the screen never shows a wave past the last
     expect(r.session.world.wave).toBe(4)
     expect(waveNumber(r.session.world)).toBe(4)
-    expect(resultInfo(r.session.world, { newBest: true, nextLevelId: 'next' })).toMatchObject({
+    const meta = {
+      newBest: true,
+      nextLevelId: 'next',
+      before: NO_STARS,
+      starsTotal: 1,
+      starsMax: 3,
+      opened: null,
+    }
+    expect(resultInfo(r.session.world, meta)).toMatchObject({
       won: true,
       bitesLeft: 16,
       waveNumber: 4,
@@ -483,9 +507,32 @@ describe('the tutorial in a session', () => {
     expect(session.caption()).toBeNull()
   })
 
-  it('can be skipped', () => {
+  it('says what it teaches, and only while it runs', () => {
+    expect(rig(FIRST, true, 1, ['plant:bramblet']).session.taught).toEqual(['plant:bramblet'])
+    expect(rig(FIRST, false, 1, ['plant:bramblet']).session.taught).toEqual([])
+  })
+
+  it('has ended once its last step is done, and never when there is none', () => {
+    expect(rig(FIRST, false).session.tutorialEnded()).toBe(false)
+    const { session } = rig(FIRST, true)
+    expect(session.tutorialEnded()).toBe(false)
+    session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+    session.command({ type: 'place', plant: 'lancegrass', x: 3, y: 5 })
+    for (let wave = 0; wave < 2; wave++) {
+      session.command({ type: 'call' })
+      session.advance(1)
+      while (session.world.phase === 'wave') session.advance(60)
+    }
+    expect(session.tutorialEnded()).toBe(false)
+    session.advance(420)
+    expect(session.caption()).toBeNull()
+    expect(session.tutorialEnded()).toBe(true)
+  })
+
+  it('can be skipped, and has then ended', () => {
     const { session } = rig(FIRST, true)
     session.skipTutorial()
+    expect(session.tutorialEnded()).toBe(true)
     expect(session.caption()).toBeNull()
     expect(session.hints()).toEqual([])
     session.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })

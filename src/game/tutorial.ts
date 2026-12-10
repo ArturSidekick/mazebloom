@@ -65,6 +65,12 @@ export interface TutorialState {
   /** Goes up with every new caption, so the HUD can pop it in. */
   captionId: number
   skipped: boolean
+  /**
+   * The arrival keys this tutorial teaches (TAUGHT[level.id], handed in by app.ts: the shell may not
+   * import src/data). The shell marks them seen when the tutorial ends (tutorialEnded), played through
+   * or skipped; while it runs, their cards are not shown.
+   */
+  taught: readonly string[]
 }
 
 export const NO_UI: TutorialUi = { armed: null, selected: -1 }
@@ -153,7 +159,20 @@ function mark(world: World): TutorialMark {
   }
 }
 
-export function createTutorial(steps: readonly TutorialStep[]): TutorialState {
+/** The tutorials there are, by the id of the level they are written for (also their id in the save). */
+export const TUTORIALS: Readonly<Record<string, readonly TutorialStep[]>> = {
+  'first-furrow': FIRST_FURROW_TUTORIAL,
+}
+
+/** The tutorial written for `levelId`, or null. */
+export function tutorialFor(levelId: string): readonly TutorialStep[] | null {
+  return Object.hasOwn(TUTORIALS, levelId) ? TUTORIALS[levelId]! : null
+}
+
+export function createTutorial(
+  steps: readonly TutorialStep[],
+  taught: readonly string[] = [],
+): TutorialState {
   return {
     active: -1,
     finished: steps.map(() => false),
@@ -161,7 +180,18 @@ export function createTutorial(steps: readonly TutorialStep[]): TutorialState {
     since: { tick: 0, wave: 0, bonusesUsed: 0, plantsPlaced: 0 },
     captionId: 0,
     skipped: false,
+    taught: [...taught],
   }
+}
+
+/**
+ * The tutorial has ended: skipped, played through to its last step, or its level won. From then on
+ * what it taught counts as met (the shell marks state.taught seen once) and the save remembers it.
+ * A level lost before the last step does not end it: the next attempt runs it again.
+ */
+export function tutorialEnded(state: TutorialState, steps: readonly TutorialStep[], world: World): boolean {
+  if (state.skipped || world.phase === 'won') return true
+  return steps.length > 0 && state.finished[steps.length - 1] === true
 }
 
 /**

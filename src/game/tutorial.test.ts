@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import { checkGrow, step } from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
-import { createWorld, FIRST } from './testkit.ts'
+import { createWorld, FIRST, ONE_ANT, TWIN } from './testkit.ts'
 import {
   activeStep,
   countWords,
@@ -16,6 +16,9 @@ import {
   MAX_CAPTION_WORDS,
   NO_UI,
   skipTutorial,
+  tutorialEnded,
+  tutorialFor,
+  TUTORIALS,
   updateTutorial,
   type TutorialState,
   type TutorialStep,
@@ -345,5 +348,39 @@ describe('the tutorial engine', () => {
     expect(state.finished).toEqual([true, true])
     updateTutorial(state, always, world, NO_UI, 1)
     expect(activeStep(state, always)).toBeNull()
+  })
+
+  it('has ended when its last step is finished, when it is skipped, or when the level is won', () => {
+    const world = createWorld(LEVEL, 1)
+    const one: TutorialStep[] = [
+      { id: 'a', caption: 'a', start: () => true, done: ({ shown }) => shown >= 1 },
+    ]
+    const state = createTutorial(one)
+    updateTutorial(state, one, world, NO_UI, 0)
+    expect(tutorialEnded(state, one, world)).toBe(false)
+    updateTutorial(state, one, world, NO_UI, 1)
+    expect(tutorialEnded(state, one, world)).toBe(true)
+
+    const skipped = fresh()
+    expect(tutorialEnded(skipped.state, STEPS, skipped.world)).toBe(false)
+    skipTutorial(skipped.state)
+    expect(tutorialEnded(skipped.state, STEPS, skipped.world)).toBe(true)
+
+    const won = createWorld(ONE_ANT, 1)
+    step(won, [{ type: 'call' }])
+    for (let i = 0; i < 30000 && won.phase === 'wave'; i++) step(won, [])
+    expect(won.phase).toBe('won')
+    expect(tutorialEnded(createTutorial(STEPS), STEPS, won)).toBe(true)
+  })
+
+  it('keeps what it teaches, for the shell to mark seen when it ends', () => {
+    expect(createTutorial(STEPS).taught).toEqual([])
+    expect(createTutorial(STEPS, ['plant:bramblet']).taught).toEqual(['plant:bramblet'])
+  })
+
+  it('is found by the id of its level, and no other level has one', () => {
+    expect(tutorialFor(LEVEL.id)).toBe(STEPS)
+    expect(Object.keys(TUTORIALS)).toEqual([LEVEL.id])
+    expect(tutorialFor(TWIN.id)).toBeNull()
   })
 })

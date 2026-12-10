@@ -59,7 +59,7 @@ export const BAR_FADE_SECONDS = 0.3
 export const STURDY_HITS = 4
 
 export function newPlantPose(): PlantPose {
-  return { px: 0, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1 }
+  return { px: 0, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1 }
 }
 
 export function newInsectPose(): InsectPose {
@@ -89,6 +89,9 @@ export function fillPlantPose(
 ): PlantPose {
   pose.px = 1 / cam.cell
   pose.t = time + plantPhase(plant.id)
+  // The plant's own tier, never 1 by habit: a tier is drawn (art/plants.ts) and counted in pips.
+  pose.tier = plant.tier
+  // bornTick is also the tick of its last grow, upgrade or undo, so each of those pops like a placement.
   pose.pop = Math.max(0, Math.min(1, (tick - plant.bornTick) / (POP_SECONDS * TICK_RATE)))
   pose.rooting = plant.rootingTotal > 0 ? Math.max(0, Math.min(1, plant.rooting / plant.rootingTotal)) : 0
   const seconds = ATTACK_SECONDS[plant.kind]
@@ -189,14 +192,16 @@ export function laneOffset(
 }
 
 /**
- * The weakest blow any of `plants` deals (a world's defs.plants): an insect with no more health than this
- * never survives a hit.
+ * The weakest blow any of `plants` deals (a world's defs.plants), at any tier: an insect with no more
+ * health than this never survives a hit, whichever plant lands it and however far that plant has grown.
  */
 export function weakestHit(plants: Readonly<Record<PlantId, PlantDef>>): number {
   let least = Infinity
   for (const id in plants) {
-    const attack = plants[id as PlantId].attack
-    if (attack.kind === 'line' || attack.kind === 'ring') least = Math.min(least, attack.damage)
+    for (const tier of plants[id as PlantId].tiers) {
+      const attack = tier.attack
+      if (attack.kind === 'line' || attack.kind === 'ring') least = Math.min(least, attack.damage)
+    }
   }
   return least
 }

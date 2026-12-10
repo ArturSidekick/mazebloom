@@ -2,6 +2,75 @@
 
 Notable changes to Mazebloom. Versions follow the tags of this repository.
 
+## 0.2.0
+
+The first step of the full game: the core every later level stands on, played on the MVP's three
+levels. The web version stays the MVP for now; 0.2.0 runs from the repository.
+
+### The game
+
+- Three stars on every level: Win, Crisp (win with enough bites left) and a Dare (one challenge per
+  level: at most two attackers on First Furrow, at most five on Twin Burrows, at most 450 dew on
+  Rockery). The level select and the result sheet show them; once you have won a level the top bar
+  shows the two open goals, and a cracked star warns before a move would break the Dare (never on a
+  play-through that starts with the tutorial, even after Skip: the tutorial's own build may break it).
+- Two unwon levels of an area are open at a time: on a new save Twin Burrows is open beside First
+  Furrow, and a win opens the next.
+- Undo: a grow (or, on later levels, an upgrade) made in this calm on an older plant comes back in full
+  with one press, and the plant stays. Selling a plant set down in this calm still returns all its dew.
+- Arrival cards introduce each plant, insect, bonus and rule the first time you meet it, at most two
+  full cards at a time; the rest come as one short list. Everything you have met is in the Field guide,
+  from the level select or the pause sheet.
+- The pause sheet shows the Dare and the whole next wave. While a plant is in hand, a strip above the
+  tray says what it does. The Call button keeps one line per burrow; a wave too big for it ends in
+  "+N" and is listed in full on the pause sheet.
+- Settings: sound volume, motion (system, full or reduced), starting speed, and Reset progress (press
+  twice; it disarms after five seconds).
+- Saves move to a new format. An MVP save is carried over on first load: every win becomes a Win star,
+  and a Crisp star where its best result proves it (Dares are not granted); sound and the finished
+  tutorial carry over. The old save is left in place.
+- Plant names that are too wide for their card are drawn slightly smaller instead of being cut.
+
+### Under the hood
+
+- Plants have tiers in data (up to three), with an `upgrade` command and a cap per level; tiers 2 and 3
+  of the MVP attackers are derived from tier 1 by one rule and linted so that no step pays more per dew
+  than tier 1. Paving (walkable, not buildable), a per-wave hp scale and the stat counters the stars
+  read are in the simulation. None of these reaches the three MVP levels yet (they cap tiers at 1 and
+  have no paving); they are proven on test levels.
+- The level format gains areas, a tier cap, Crisp, a Dare and arrivals, and the campaign is checked by
+  its own rules (`validateCampaign`).
+- New balance gates: the sensible maze ends below Crisp and Crisp can be earned; every Dare is earned by
+  a registered build, also at 1.05 x insect hp, and is not free to the sensible build or a late player;
+  tier steps are linted; each level's balance run has a work budget. Every adversary sample with
+  hand-timed bonus drops carries the game it played, won or lost, and a test holds it to that game.
+- `npm run balance:search`: a round of searches that tries to beat the registered builds (about an hour
+  a level); it found nothing stronger on any of the three levels.
+- The browser suite fails on a console warning as well as an error, and the bots' builds are replayed
+  through the real game on desktop and phone with the same bites and the same stars as the headless
+  game.
+
+### Known limits
+
+- Difficulty is still tuned by bots and has not been playtested by people. The sound has been measured,
+  not heard, and the game has not been run on a real phone.
+- On Twin Burrows the Crisp star costs only the dew a careful player has left over: one more Lancegrass
+  in the last calm keeps every bite. Cheap mazes do well: on Twin Burrows and Rockery the small mazes
+  that earn the Dare, helped by bonuses, earn all three stars at once.
+- A build with no walls at all, but with attackers standing in the insects' lane, keeps 17 bites on
+  Twin Burrows, one more than the sensible maze the level is tuned for. On Rockery the same idea,
+  helped by bonuses, buying during fights and early calls, keeps every bite for about 1,000 dew. The
+  balance counts that as a maze (the attackers bend the trail, and one cell aside the same plants
+  lose), so it stands.
+- A player who never builds a maze, buys during fights, calls waves early and drops each bonus at a
+  well-chosen moment can still scrape a win on the last two levels (7 and 10 of 20 bites left).
+  Left to any ordinary bonus habit, the same builds lose.
+- In the bots' winning games Rockery's busiest moment has 44 insects on the field, just under the 45
+  the balance aims for to keep a fight readable. The game itself sets no cap: a long maze on Rockery
+  can hold 58 to 68 at once.
+- The balance sits on an edge: insects with 10% more health change little, with 12% more most winning
+  builds fall, the Dare builds first.
+
 ## 0.1.0-mvp
 
 The first playable version: a small game that proves the core loop.

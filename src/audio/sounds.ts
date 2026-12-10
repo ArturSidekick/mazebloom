@@ -450,6 +450,104 @@ export const RECIPES: Record<SoundId, Recipe> = {
       }
     },
   },
+  upgrade: {
+    duration: 0.29,
+    battle: false,
+    build(v) {
+      // A plant puts on a tier: three woody plucks climbing like rungs, the last one held, over a leafy
+      // rustle. Grow is one long glide an octave up with a high sparkle; this is three onsets, a fifth
+      // lower, and no sparkle, so the two are told apart by their shape and not only by their pitch.
+      noise(v, { filter: 'bandpass', freq: 1500, to: 3500, q: 0.8, attack: 0.04, decay: 0.12, peak: 0.05 })
+      for (const [i, step] of [-2, 0, 2].entries()) {
+        const last = i === 2
+        tone(v, {
+          at: i * 0.06,
+          freq: note(step),
+          to: note(step) * 1.01,
+          glide: 0.03,
+          decay: last ? 0.16 : 0.07,
+          peak: 0.12,
+          lowpass: 2400,
+        })
+      }
+    },
+  },
+  undo: {
+    duration: 0.27,
+    battle: false,
+    build(v) {
+      // The sell sound run backwards in spirit: low, dull, and swelling in to a soft stop, the way a
+      // reversed pluck does, while it rises back to where the plant was. The only sound of the set that
+      // swells instead of striking.
+      tone(v, {
+        freq: note(-3),
+        to: note(0),
+        glide: 0.2,
+        attack: 0.17,
+        decay: 0.08,
+        peak: 0.1,
+        lowpass: 1600,
+      })
+      fm(v, { at: 0.02, freq: note(7), ratio: 1.41, index: 1, attack: 0.13, decay: 0.05, peak: 0.04 })
+      noise(v, { filter: 'bandpass', freq: 3000, to: 1500, q: 0.9, attack: 0.14, decay: 0.05, peak: 0.03 })
+    },
+  },
+  star: {
+    duration: 0.36,
+    battle: false,
+    build(v) {
+      // One bright chime on one pitch: three in a row (the shell raises each a step) stay three strikes,
+      // not a tune, because nothing inside one moves.
+      fm(v, { freq: note(5), ratio: 2, index: 1.6, attack: 0.002, decay: 0.42, peak: 0.12 })
+      tone(v, { type: 'sine', freq: note(10), attack: 0.002, decay: 0.2, peak: 0.03 })
+      tone(v, { freq: note(0), attack: 0.004, decay: 0.3, peak: 0.05 })
+    },
+  },
+  arrival: {
+    duration: 0.29,
+    battle: false,
+    build(v) {
+      // A card turned over: the papery swish of the lift, the soft flap as it lands, a small soft bell.
+      // The bell is a sine FM voice on step 4 over its octave below, never a triangle pluck on step 2:
+      // that is the last rung of the upgrade, landing at the same moment, and the two must not share it.
+      noise(v, { filter: 'bandpass', freq: 700, to: 3200, q: 1.4, attack: 0.06, decay: 0.06, peak: 0.1 })
+      noise(v, {
+        filter: 'lowpass',
+        at: 0.11,
+        freq: 900,
+        q: 0.5,
+        attack: 0.002,
+        decay: 0.04,
+        peak: 0.08,
+        offset: 0.6,
+      })
+      fm(v, { at: 0.11, freq: note(4), ratio: 2, index: 0.6, attack: 0.006, decay: 0.15, peak: 0.08 })
+      tone(v, { type: 'sine', at: 0.11, freq: note(-1), decay: 0.12, peak: 0.07 })
+    },
+  },
+  areaOpen: {
+    duration: 1.55,
+    battle: false,
+    build(v) {
+      // The one big moment: a low swell like a gate swinging open, a breeze through it, then bells
+      // climbing past it onto an open, ringing fifth.
+      tone(v, { type: 'sine', freq: note(-5), attack: 0.3, decay: 1.1, peak: 0.1 })
+      tone(v, { type: 'sine', freq: note(-2), attack: 0.3, decay: 1.05, peak: 0.08 })
+      noise(v, { filter: 'lowpass', freq: 400, to: 3000, q: 0.6, attack: 0.35, decay: 0.5, peak: 0.05 })
+      for (const [i, step] of [3, 5, 7, 8, 10].entries()) {
+        fm(v, {
+          at: 0.22 + i * 0.08,
+          freq: note(step),
+          ratio: 2,
+          index: 1,
+          decay: 0.25 + i * 0.08,
+          peak: 0.06,
+        })
+      }
+      tone(v, { at: 0.62, freq: note(5), attack: 0.01, decay: 0.9, peak: 0.07 })
+      tone(v, { at: 0.62, freq: note(7), attack: 0.01, decay: 0.85, peak: 0.05 })
+    },
+  },
 }
 
 export const SOUND_IDS = Object.keys(RECIPES) as SoundId[]

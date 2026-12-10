@@ -16,12 +16,12 @@ import { reasonText } from './reasons.ts'
 import {
   activeStep,
   createTutorial,
-  FIRST_FURROW_TUTORIAL,
   hintCells,
   skipTutorial,
+  tutorialEnded,
+  tutorialFor,
   updateTutorial,
   type TutorialState,
-  type TutorialStep,
 } from './tutorial.ts'
 
 /** Seconds a toast stays up. */
@@ -51,6 +51,8 @@ export interface SessionOptions {
   defs: GameDefs
   /** Show this level's tutorial, if it has one. */
   tutorial: boolean
+  /** The arrival keys that tutorial teaches (TAUGHT[level.id], from app.ts); none by default. */
+  taught?: readonly string[]
   speed?: number
 }
 
@@ -87,8 +89,18 @@ export interface Session {
   caption(): PlayingHud['caption']
   hints(): number[]
   skipTutorial(): void
-  /** One frame of real time: runs the ticks that are due and hands their events on. */
-  frame(dt: number, reducedMotion: boolean): void
+  /**
+   * True once this attempt's tutorial has ended (skipped, played through, or its level won); false when
+   * the attempt has none. The shell then marks what it taught seen.
+   */
+  tutorialEnded(): boolean
+  /** The keys this attempt's tutorial teaches; empty without a tutorial. */
+  readonly taught: readonly string[]
+  /**
+   * One frame of real time: runs the ticks that are due and hands their events on. `held`: a card or a
+   * sheet lies over the field, so the game stands still behind it (the picture's clock runs on).
+   */
+  frame(dt: number, reducedMotion: boolean, held?: boolean): void
   /**
    * Steps the sim `ticks` times at once, whatever the pause, speed or hit-stop, with the same event
    * handling as frame(). Stops early when the level ends. Returns the ticks actually run.
@@ -96,16 +108,12 @@ export interface Session {
   advance(ticks: number): number
 }
 
-function tutorialFor(level: LevelDef): readonly TutorialStep[] | null {
-  return level.id === 'first-furrow' ? FIRST_FURROW_TUTORIAL : null
-}
-
 export function createSession(level: LevelDef, options: SessionOptions, deps: SessionDeps): Session {
   const world = createWorld(level, options.seed, options.defs)
   const clock = createClock()
   if (options.speed !== undefined && options.speed > 0) clock.speed = options.speed
-  const steps = options.tutorial ? tutorialFor(level) : null
-  const tutorial: TutorialState | null = steps ? createTutorial(steps) : null
+  const steps = options.tutorial ? tutorialFor(level.id) : null
+  const tutorial: TutorialState | null = steps ? createTutorial(steps, options.taught ?? []) : null
 
   let queue: Command[] = []
   let armed: Armed | null = null
@@ -246,8 +254,12 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
     skipTutorial() {
       if (tutorial) skipTutorial(tutorial)
     },
+    tutorialEnded() {
+      return tutorial !== null && steps !== null && tutorialEnded(tutorial, steps, world)
+    },
+    taught: tutorial ? tutorial.taught : [],
 
-    frame(dt, reducedMotion) {
+    frame(dt, reducedMotion, held = false) {
       const real = dt > 0 ? dt : 0
       time += real
       if (toast) {
@@ -260,12 +272,13 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
       }
 
       let ticks = 0
-      if (hitStop > 0 && !clock.paused) hitStop -= real
+      if (held) ticks = 0
+      else if (hitStop > 0 && !clock.paused) hitStop -= real
       else ticks = advanceClock(clock, real)
       for (let i = 0; i < ticks && !over(); i++) tick(0)
       if (over()) queue.length = 0
       flush(reducedMotion)
-      if (tutorial && steps && !clock.paused)
+      if (tutorial && steps && !clock.paused && !held)
         updateTutorial(tutorial, steps, world, { armed, selected }, real)
 
       while (dewDue.length > 0 && dewDue[0]! <= time) {

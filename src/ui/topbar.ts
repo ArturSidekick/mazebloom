@@ -1,8 +1,14 @@
 /**
- * The slim top bar: where you are (level, wave), what you have (apple bites, dew) and the three round
- * controls (pause, speed, sound).
+ * The slim top bar: where you are (level, wave), what you play for (the two open stars), what you have
+ * (apple bites, dew) and the three round controls (pause, speed, sound).
+ *
+ * The left block is one button, the second door to the pause sheet: the wave counter alone is a line of
+ * 12 px type, and a tap target must be 44 px. So the level's name, the wave and the goals are pressed
+ * as one, and the sheet they open is where each of them is said in full (the wave as a list, the Dare
+ * as a sentence).
  */
-import { appleIcon, dewIcon } from '../render/art/index.ts'
+import { appleIcon, dareIcon, dewIcon } from '../render/art/index.ts'
+import type { Dare } from '../sim/types.ts'
 import {
   attrSetter,
   button,
@@ -10,13 +16,24 @@ import {
   decorative,
   el,
   fluid,
+  hiddenSetter,
   playOnce,
   reducedMotion,
   textSetter,
 } from './dom.ts'
-import { COUNT_UP_MS, countUp, fraction, nextSpeed, speedLabel } from './format.ts'
+import {
+  COUNT_UP_MS,
+  countUp,
+  crispLook,
+  dareLook,
+  fraction,
+  nextSpeed,
+  speedLabel,
+  whereAria,
+} from './format.ts'
 import { glyph } from './icons.ts'
-import type { HudHandlers, PlayingHud } from './types.ts'
+import { starSlot } from './marks.ts'
+import type { Goals, HudHandlers, PlayingHud } from './types.ts'
 
 export interface SoundButton {
   root: HTMLButtonElement
@@ -47,10 +64,79 @@ export interface TopBar {
   update(hud: PlayingHud, fresh: boolean, now: number): void
 }
 
+/** A star changed its shape (cracked, or earned): it jumps once. The new shape is the message. */
+function pulse(node: Element): void {
+  playOnce(node, [{ transform: 'scale(1)' }, { transform: 'scale(1.6)' }, { transform: 'scale(1)' }], 320)
+}
+
+interface GoalsRow {
+  root: HTMLElement
+  /** `quiet`: nothing pulses (the first frame of an attempt, or the goals have only just appeared). */
+  update(goals: Goals, quiet: boolean): void
+}
+
+/**
+ * The two stars still to play for: Crisp with the bites it asks for, the Dare with the picture of what
+ * it counts and its short counter. Each star says its state by its shape (stencil, gold, cracked).
+ */
+function goalsRow(): GoalsRow {
+  // drawn for the desktop's size; hud.css sets the smaller one of a phone
+  const crispStar = starSlot(18)
+  const crispNum = el('span', 'mb-num')
+  const crispWhat = el('span', 'mb-goal__what', fluid(appleIcon(16)))
+  const crisp = el('span', 'mb-goal mb-goal--crisp', crispStar.root, crispWhat, crispNum)
+
+  const dareStar = starSlot(18)
+  const dareWhat = el('span', 'mb-goal__what')
+  const dareNum = el('span', 'mb-goal__count mb-num')
+  const dare = el('span', 'mb-goal mb-goal--dare', dareStar.root, dareWhat, dareNum)
+
+  const root = decorative(el('span', 'mb-goals', crisp, dare))
+  const setCrispNum = textSetter(crispNum)
+  const setDareNum = textSetter(dareNum)
+  const setDareNumHidden = hiddenSetter(dareNum)
+  // over its limit while that can still be undone: the counter stands in a ringed plate, a shape
+  const setOver = classSetter(dare, 'is-over')
+  const dareIcons = new Map<Dare['kind'], HTMLCanvasElement>()
+  let dareKind: Dare['kind'] | null = null
+  return {
+    root,
+    update(goals, quiet) {
+      const crispChanged = crispStar.set(crispLook(goals))
+      setCrispNum(String(goals.crisp.bites))
+      const dareChanged = dareStar.set(dareLook(goals))
+      if (goals.dare.kind !== dareKind) {
+        dareKind = goals.dare.kind
+        let icon = dareIcons.get(dareKind)
+        if (!icon) {
+          icon = fluid(dareIcon(dareKind, 16))
+          dareIcons.set(dareKind, icon)
+        }
+        dareWhat.replaceChildren(icon)
+      }
+      setDareNum(goals.dare.progress)
+      setDareNumHidden(goals.dare.progress === '')
+      setOver(goals.dare.over)
+      if (quiet) return
+      if (crispChanged) pulse(crispStar.root)
+      if (dareChanged) pulse(dareStar.root)
+    },
+  }
+}
+
 export function createTopBar(handlers: HudHandlers): TopBar {
+  const label = el('span', 'mb-top__label mb-num')
   const name = el('span', 'mb-top__name')
   const wave = el('b', 'mb-num')
-  const where = el('div', 'mb-top__where', name, el('span', 'mb-top__wave', 'Wave ', wave))
+  const goals = goalsRow()
+  // The goals are a sibling of the wave line, not part of it: its text stays "Wave 3 / 6".
+  const where = button(
+    'mb-top__where',
+    el('span', 'mb-top__title', label, name),
+    el('span', 'mb-top__wave', 'Wave ', wave),
+    goals.root,
+  )
+  where.addEventListener('click', () => handlers.togglePause())
 
   const apple = decorative(fluid(appleIcon(28)))
   const bitesText = decorative(el('span', 'mb-num'))
@@ -85,7 +171,14 @@ export function createTopBar(handlers: HudHandlers): TopBar {
   )
 
   const setName = textSetter(name)
+  const setLabel = textSetter(label)
+  const setLabelHidden = hiddenSetter(label)
   const setWave = textSetter(wave)
+  const setWhereLabel = attrSetter(where, 'aria-label')
+  const setGoalsHidden = hiddenSetter(goals.root)
+  // hud.css gives the block a third line for the goals on a narrow screen
+  const setHasGoals = attrSetter(where, 'data-goals')
+  let hadGoals = false
   const setBites = textSetter(bitesText)
   const setBitesLabel = attrSetter(bites, 'aria-label')
   const setDew = textSetter(dewText)
@@ -105,7 +198,14 @@ export function createTopBar(handlers: HudHandlers): TopBar {
     dewIcon: dew,
     update(hud, fresh, now) {
       setName(hud.levelName)
+      setLabel(hud.levelLabel)
+      setLabelHidden(hud.levelLabel === '')
       setWave(fraction(hud.waveNumber, hud.waveCount))
+      setWhereLabel(whereAria(hud))
+      setGoalsHidden(hud.goals === null)
+      setHasGoals(hud.goals ? '' : null)
+      if (hud.goals) goals.update(hud.goals, fresh || !hadGoals)
+      hadGoals = hud.goals !== null
 
       setBites(fraction(hud.bites, hud.maxBites))
       setBitesLabel(`Apple: ${hud.bites} of ${hud.maxBites} bites left`)

@@ -29,6 +29,7 @@ function view(world: World, over: Partial<ViewState> = {}): ViewState {
     touch: false,
     pointer: null,
     selectedPlant: -1,
+    upgradePreview: null,
     hintCells: [],
     showTrail: true,
     dewAnchor: null,
@@ -43,9 +44,10 @@ function ghost(world: World, plant: PlantId, x: number, y: number): Extract<Ghos
     x,
     y,
     check: checkPlace(world, plant, x, y),
-    coverage: plantCoverage(world, plant, x, y),
+    coverage: plantCoverage(world, plant, x, y, 1),
     grow: false,
     growOk: false,
+    breaksDare: false,
   }
 }
 

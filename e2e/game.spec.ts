@@ -1,5 +1,6 @@
 import { DEFS } from '../src/data/defs.ts'
 import { LEVELS } from '../src/data/levels.ts'
+import { defaultSave } from '../src/game/save.ts'
 import { FIRST_FURROW_TUTORIAL as STEPS } from '../src/game/tutorial.ts'
 import { checkPlace, createWorld } from '../src/sim/index.ts'
 import { boot, expect, press, pressCell, state, test } from './helpers.ts'
@@ -15,23 +16,24 @@ import { boot, expect, press, pressCell, state, test } from './helpers.ts'
 
 const FIRST = LEVELS[0]!
 const SECOND = LEVELS[1]!
+const THIRD = LEVELS[2]!
+const BRAMBLET_COST = DEFS.plants.bramblet.tiers[0]!.cost
+const LANCEGRASS_COST = DEFS.plants.lancegrass.tiers[0]!.cost
 
-test('the menu appears, with the first level open and no errors', async ({ page }) => {
+test('the menu appears, with the first two levels open and no errors', async ({ page }) => {
   await boot(page)
   await expect(page.locator('.mb-title')).toBeVisible()
   await expect(page.locator('.mb-level')).toHaveCount(LEVELS.length)
-  await expect(page.locator(`[data-level="${FIRST.id}"]`)).toBeVisible()
-  await expect(page.locator(`[data-level="${SECOND.id}"]`)).toHaveAttribute('aria-disabled', 'true')
+  // two levels of an area are open at once: the third waits for a win of one of them
+  for (const open of [FIRST, SECOND]) {
+    await expect(page.locator(`[data-level="${open.id}"]`)).toBeVisible()
+    await expect(page.locator(`[data-level="${open.id}"]`)).not.toHaveAttribute('aria-disabled', 'true')
+  }
+  await expect(page.locator(`[data-level="${THIRD.id}"]`)).toHaveAttribute('aria-disabled', 'true')
   const s = await state(page)
   expect(s.screen).toBe('menu')
   expect(s.level).toBeNull()
-  expect(await page.evaluate(() => window.__game.save())).toEqual({
-    version: 1,
-    best: {},
-    unlocked: [],
-    muted: false,
-    tutorialDone: false,
-  })
+  expect(await page.evaluate(() => window.__game.save())).toEqual(defaultSave())
 })
 
 test('level 1: the tutorial shows, a Bramblet is planted with real input, a called wave brings insects', async ({
@@ -75,10 +77,10 @@ test('level 1: the tutorial shows, a Bramblet is planted with real input, a call
   await pressCell(page, 4, 4, hasTouch)
   await expect
     .poll(async () => (await state(page)).plants)
-    .toEqual([{ id: 0, kind: 'bramblet', x: 4, y: 4, rooting: 0 }])
+    .toEqual([{ id: 0, kind: 'bramblet', tier: 1, x: 4, y: 4, rooting: 0, spentNow: BRAMBLET_COST }])
   s = await state(page)
   expect(s.routes).toEqual([routeAfter])
-  expect(s.dew).toBe(FIRST.startDew - DEFS.plants.bramblet.cost)
+  expect(s.dew).toBe(FIRST.startDew - BRAMBLET_COST)
   // exactly one plant from one press, and the Bramblet stays in hand for the next
   expect(s.armed).toBe('bramblet')
   await expect(page.locator('.mb-bubble__text')).toHaveText(STEPS[1]!.caption)
@@ -89,7 +91,7 @@ test('level 1: the tutorial shows, a Bramblet is planted with real input, a call
   await pressCell(page, 3, 5, hasTouch)
   await expect(page.locator('.mb-bubble__text')).toHaveText(STEPS[2]!.caption)
   s = await state(page)
-  expect(s.dew).toBe(FIRST.startDew - DEFS.plants.bramblet.cost - DEFS.plants.lancegrass.cost)
+  expect(s.dew).toBe(FIRST.startDew - BRAMBLET_COST - LANCEGRASS_COST)
   await expect(page.locator('.mb-call')).toHaveClass(/is-pointed/)
 
   // calling the wave brings the insects out

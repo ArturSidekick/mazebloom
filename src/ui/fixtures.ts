@@ -3,9 +3,18 @@
  * A development tool, not part of the game; nothing in the game imports it.
  *
  *   dev/hud.html?state=menu | calm | wave | rush | selection | selection-wall | selection-many | toast |
- *                      caption | paused | won | lost | crowded-calm | crowded-wave
+ *                      caption | paused | won | lost | crowded-calm | crowded-wave | goals |
+ *                      goals-broken | selection-upgrade | selection-upgrade-wave | selection-grow-wave |
+ *                      selection-undo | hint | four-species | arrival | arrival-also | arrival-stats |
+ *                      arrival-stars | guide | guide-menu | settings | settings-reset-armed |
+ *                      paused-wave-list | menu-areas | won-stars | selection-dare-wave |
+ *                      selection-dare-upgrade | selection-capped | goals-over | lost-kept |
+ *                      menu-area-next
  *   &ax=0.5&ay=0.4     where the selected plant stands, as a share of the free field (selection states)
  *   &cell=64           the side of the selected plant's cell, as the shell's camera would give it
+ *   &tray=crowded      any state with the fullest tray the HUD lays out: eight plants, five bonuses
+ *   &grow=5            how many grow options the selected wall offers (selection-wall and
+ *                      selection-grow-wave; five is the most the docked sheet holds)
  *
  * Without &cell the selected plant's cell is as large as the camera would draw it on the smallest level,
  * which is the worst case for the selection panel. The crowded states fill the tray as the full game
@@ -13,27 +22,49 @@
  * borrow the art of a real plant or bonus); the game data is not touched. Like the shell, the page
  * builds a fresh Screen and calls
  * render() every frame. Handlers only log; the log, the HUD and a few setters are on
- * window.mazebloomHud for the Playwright spec and for poking around.
+ * window.mazebloomHud for the Playwright spec and for poking around. One exception: the controls of the
+ * settings sheet also change the page's own SettingsView, as the shell's save would, so the slider, the
+ * choices and the arming of "Reset progress" can be tried by hand. No handler ever changes the screen.
  */
 import { BONUSES } from '../data/bonuses.ts'
 import { INSECTS } from '../data/insects.ts'
 import { LEVELS } from '../data/levels.ts'
 import { PLANT_IDS, PLANTS } from '../data/plants.ts'
 import { fitCamera, type Rect } from '../render/camera.ts'
-import { growNote, SELL_NOTE_FULL, SELL_NOTE_WAVE } from '../game/reasons.ts'
+import {
+  FINAL_NOTE,
+  growNote,
+  SELL_NOTE_FULL,
+  SELL_NOTE_WAVE,
+  undoNote,
+  upgradeNote,
+} from '../game/reasons.ts'
 import { PALETTE } from '../render/palette.ts'
-import type { BonusId, InsectId, PlantId } from '../sim/types.ts'
+import type { Arrival, BonusId, InsectId, PlantId } from '../sim/types.ts'
+import { MOTION_ATTRIBUTE } from './dom.ts'
+import { SPEEDS } from './format.ts'
 import { createHud } from './hud.ts'
 import type {
+  AreaCard,
+  ArrivalCard,
+  Goals,
+  GuideView,
   Hud,
   HudHandlers,
+  IconRef,
   LevelCard,
+  MenuView,
+  MotionSetting,
   PlayingHud,
   ResultInfo,
   Screen,
   SelectionInfo,
+  SettingsView,
+  StarResult,
+  StatLine,
   TrayBonus,
   TrayPlant,
+  UpgradeInfo,
   WaveChip,
 } from './types.ts'
 
@@ -52,6 +83,31 @@ export const STATES = [
   'selection-many',
   'crowded-calm',
   'crowded-wave',
+  'goals',
+  'goals-broken',
+  'selection-upgrade',
+  'selection-upgrade-wave',
+  'selection-grow-wave',
+  'selection-undo',
+  'hint',
+  'four-species',
+  'arrival',
+  'arrival-also',
+  'arrival-stats',
+  'arrival-stars',
+  'guide',
+  'guide-menu',
+  'settings',
+  'settings-reset-armed',
+  'paused-wave-list',
+  'menu-areas',
+  'won-stars',
+  'selection-dare-wave',
+  'selection-dare-upgrade',
+  'selection-capped',
+  'goals-over',
+  'lost-kept',
+  'menu-area-next',
 ] as const
 export type StateId = (typeof STATES)[number]
 
@@ -63,6 +119,8 @@ export interface LogEntry {
 const params = new URLSearchParams(location.search)
 const anchorShare = { x: Number(params.get('ax') ?? 0.5), y: Number(params.get('ay') ?? 0.42) }
 const askedCell = Number(params.get('cell') ?? NaN)
+const crowdedTray = params.get('tray') === 'crowded'
+const askedGrow = Number(params.get('grow') ?? 0)
 
 /**
  * Plants and bonuses the game does not have (yet), to fill the tray as the full game may. The ids are
@@ -93,11 +151,18 @@ function plant(id: PlantId, dew: number, armed: PlantId | null): TrayPlant {
     name: def.name,
     role: def.role,
     blurb: def.blurb,
-    cost: def.cost,
-    affordable: def.cost <= dew,
+    cost: priceOf(id),
+    affordable: priceOf(id) <= dew,
     armed: id === armed,
     hotkey: String(PLANT_IDS.indexOf(id) + 1),
+    fresh: false,
+    breaksDare: false,
   }
+}
+
+/** Dew to plant it: its first tier. */
+function priceOf(id: PlantId): number {
+  return PLANTS[id].tiers[0]?.cost ?? 0
 }
 
 function fakePlant(fake: FakeEntry, i: number, dew: number): TrayPlant {
@@ -110,6 +175,8 @@ function fakePlant(fake: FakeEntry, i: number, dew: number): TrayPlant {
     affordable: fake.cost <= dew,
     armed: false,
     hotkey: String(PLANT_IDS.length + i + 1),
+    fresh: false,
+    breaksDare: false,
   }
 }
 
@@ -133,6 +200,8 @@ function fiveBonuses(patch: Partial<TrayBonus>): TrayBonus[] {
       cooldown: 0,
       usable: false,
       hotkey: keys[i] ?? '',
+      fresh: false,
+      breaksDare: false,
       ...patch,
     })),
   ]
@@ -150,20 +219,28 @@ function bonus(id: BonusId, patch: Partial<TrayBonus>): TrayBonus {
     cooldown: 0,
     usable: false,
     hotkey: id === 'spray' ? 'Q' : 'W',
+    fresh: false,
+    breaksDare: false,
     ...patch,
   }
 }
 
-function chip(insect: InsectId, count: number, entrance: number): WaveChip {
-  return { insect, name: INSECTS[insect].name, size: INSECTS[insect].size, count, entrance }
+function chip(insect: InsectId, count: number, entrance: number, fresh = false): WaveChip {
+  const def = INSECTS[insect]
+  return {
+    insect,
+    name: def.name,
+    size: def.size,
+    count,
+    entrance,
+    traits: def.armour > 0 ? ['armoured'] : [],
+    fresh,
+  }
 }
 
 /**
- * A busy wave: six groups from two burrows, three species each. It is NOT the busiest the campaign has:
- * a burrow that sends four species makes a chip that breaks onto a second line on a phone, and the Call
- * button grows by that line (hud.css, .mb-chip). In the crowded tray at 360 x 640 that leaves the field
- * under the 300 px the layout promises, which no shipping level shows, because none has a crowded tray.
- * What the crowded Call button does with such a wave is to be decided before a level has both.
+ * A busy wave: six groups from two burrows, three species each. The busiest the Call slab can be asked
+ * to show is FULL_WAVE below (the state `four-species`).
  */
 const BIG_WAVE: WaveChip[] = [
   chip('shield', 2, 1),
@@ -174,10 +251,33 @@ const BIG_WAVE: WaveChip[] = [
   chip('rove', 8, 2),
 ]
 
+/**
+ * The fullest wave: four burrows (the most a campaign level may have), four species from each. No slab
+ * has room for it; it shows what the slab leaves out and counts ("+N"), on one line of a fixed height.
+ */
+const FULL_WAVE: WaveChip[] = [1, 2, 3, 4].flatMap((entrance) => [
+  chip('ant', 12, entrance),
+  chip('rove', 8, entrance),
+  chip('shield', 3, entrance, entrance === 1),
+  chip('aphid', 20, entrance),
+])
+
+const DARE_TEXT = 'Win with 9 plants or fewer'
+
+function goals(patch: Partial<Goals> = {}): Goals {
+  return {
+    crisp: { bites: 17, holding: true },
+    dare: { kind: 'maxPlants', text: DARE_TEXT, state: 'open', progress: '6/9', over: false },
+    have: { win: true, crisp: false, dare: false },
+    ...patch,
+  }
+}
+
 function playing(patch: Partial<PlayingHud> = {}): PlayingHud {
   const dew = patch.dew ?? 185
   return {
     levelName: 'Twin Burrows',
+    levelLabel: '1-2',
     attempt: 1,
     dew,
     bites: 17,
@@ -189,9 +289,11 @@ function playing(patch: Partial<PlayingHud> = {}): PlayingHud {
     plants: PLANT_IDS.map((id) => plant(id, dew, null)),
     bonuses: [bonus('spray', { charges: 2, max: 3 }), bonus('fire', { charges: 1, max: 2 })],
     jar: 0.4,
-    call: { kind: 'call', enabled: true, bonus: 0 },
+    call: { kind: 'call', enabled: true, bonus: 0, breaksDare: false },
     nextWave: BIG_WAVE.slice(),
     selection: null,
+    hint: null,
+    goals: null,
     speed: 1,
     paused: false,
     muted: false,
@@ -214,7 +316,7 @@ function fighting(patch: Partial<PlayingHud> = {}): PlayingHud {
       bonus('fire', { charges: 1, max: 2, cooldown: 0.65, usable: false }),
     ],
     jar: 0.75,
-    call: { kind: 'fighting', enabled: false, bonus: 0 },
+    call: { kind: 'fighting', enabled: false, bonus: 0, breaksDare: false },
     ...patch,
   })
 }
@@ -222,78 +324,514 @@ function fighting(patch: Partial<PlayingHud> = {}): PlayingHud {
 type Anchor = SelectionInfo['anchor']
 type GrowOption = SelectionInfo['grow'][number]
 
-function option(into: string, name: string, cost: number, short: number): GrowOption {
+function option(into: string, name: string, cost: number, short: number, final = false): GrowOption {
   const enabled = short <= 0
-  return { into: into as PlantId, name, cost, enabled, note: enabled ? '' : growNote('dew', short) }
+  return {
+    into: into as PlantId,
+    name,
+    cost,
+    enabled,
+    note: enabled ? '' : growNote('dew', short),
+    final,
+    breaksDare: false,
+  }
 }
 
-function selection(kind: PlantId, anchor: Anchor, many = false): SelectionInfo {
+/** What a selection is unless a state says otherwise: a tier 1 plant with no offer, standing in calm. */
+function selected(kind: PlantId, anchor: Anchor, patch: Partial<SelectionInfo>): SelectionInfo {
   const def = PLANTS[kind]
-  if (def.wall) {
-    const grow: GrowOption[] = [
-      option('lancegrass', 'Lancegrass', 50, 0),
-      option('coilvine', 'Coilvine', 65, 0),
-      option('gumweed', 'Gumweed', 40, 15),
-    ]
-    if (many) {
-      // every attacker the full game may have, the dearest out of reach
-      grow.push(...FAKE_PLANTS.map((f, i) => option(f.id, f.name, f.cost - 10, i < 2 ? 0 : f.cost - 90)))
-    }
-    return {
-      plantId: 7,
-      kind,
-      name: def.name,
-      role: def.role,
-      blurb: def.blurb,
-      sell: { enabled: true, refund: 10, note: SELL_NOTE_FULL },
-      grow,
-      anchor,
-    }
-  }
   return {
     plantId: 3,
     kind,
     name: def.name,
     role: def.role,
     blurb: def.blurb,
-    sell: { enabled: false, refund: 45, note: SELL_NOTE_WAVE },
+    tier: 1,
+    tiers: def.tiers.length,
+    tierCap: 1,
+    stats: [],
+    status: [],
+    upgrade: null,
+    sell: { enabled: true, refund: priceOf(kind), undo: false, note: SELL_NOTE_FULL, breaksDare: false },
     grow: [],
+    finalNote: '',
     anchor,
+    ...patch,
   }
 }
 
-const LEVEL_CARDS: LevelCard[] = LEVELS.map((level, i) => ({
-  id: level.id,
-  number: i + 1,
-  name: level.name,
-  blurb: level.blurb,
-  unlocked: i < 2,
-  bestBites: i === 0 ? 17 : null,
-  maxBites: level.appleBites,
-}))
+function selection(kind: PlantId, anchor: Anchor, many = false, wave = false): SelectionInfo {
+  if (PLANTS[kind].wall) {
+    const grow: GrowOption[] = [
+      option('lancegrass', 'Lancegrass', 50, 0, wave),
+      option('coilvine', 'Coilvine', 65, 0, wave),
+      option('gumweed', 'Gumweed', 40, 15, wave),
+    ]
+    if (many || askedGrow > grow.length) {
+      // every attacker the full game may have, the dearest out of reach
+      grow.push(
+        ...FAKE_PLANTS.map((f, i) => option(f.id, f.name, f.cost - 10, i < 2 ? 0 : f.cost - 90, wave)),
+      )
+    }
+    if (!many && askedGrow > 0) grow.length = Math.min(grow.length, askedGrow)
+    return selected(kind, anchor, {
+      plantId: 7,
+      sell: wave
+        ? { enabled: false, refund: 7, undo: false, note: SELL_NOTE_WAVE, breaksDare: false }
+        : { enabled: true, refund: 10, undo: false, note: SELL_NOTE_FULL, breaksDare: false },
+      grow,
+      finalNote: wave ? FINAL_NOTE : '',
+    })
+  }
+  return selected(kind, anchor, {
+    stats: STATS[kind]?.(1, 1) ?? [],
+    sell: { enabled: false, refund: 45, undo: false, note: SELL_NOTE_WAVE, breaksDare: false },
+  })
+}
+
+/** The numbers of a plant at `tier`, with the next tier's where `next` differs: the lines of its card. */
+const STATS: Partial<Record<PlantId, (tier: number, next: number) => StatLine[]>> = {
+  lancegrass: (tier, next) => {
+    const now = PLANTS.lancegrass.tiers[tier - 1]?.attack
+    const then = PLANTS.lancegrass.tiers[next - 1]?.attack
+    if (now?.kind !== 'line' || then?.kind !== 'line') return []
+    const line = (label: string, a: number, b: number, unit = ''): StatLine => ({
+      label,
+      value: `${a}${unit}`,
+      next: a === b ? null : `${b}${unit}`,
+    })
+    return [
+      line('Damage', now.damage, then.damage),
+      line('Reach', now.range, then.range),
+      line('Every', now.interval, then.interval, 's'),
+      line('Pierces', now.maxTargets, then.maxTargets),
+    ]
+  },
+  coilvine: (tier, next) => {
+    const now = PLANTS.coilvine.tiers[tier - 1]?.attack
+    const then = PLANTS.coilvine.tiers[next - 1]?.attack
+    if (now?.kind !== 'ring' || then?.kind !== 'ring') return []
+    return [
+      { label: 'Damage', value: String(now.damage), next: null },
+      { label: 'Every', value: `${now.interval}s`, next: null },
+      { label: 'Bugs', value: String(now.targets), next: null },
+    ]
+  },
+}
+
+/** The next tier of a Lancegrass at `tier`, on offer and affordable (there must be one). */
+function upgradeOffer(tier: number, wave: boolean): UpgradeInfo {
+  const offer = PLANTS.lancegrass.tiers[tier]!
+  return {
+    toTier: tier + 1,
+    cost: offer.cost,
+    enabled: true,
+    final: wave,
+    breaksDare: false,
+    perk: offer.note,
+    note: upgradeNote(null, 0, wave),
+  }
+}
+
+/** A Lancegrass at `tier` with the next tier on offer, in calm or under fire. */
+function upgradable(
+  anchor: Anchor,
+  tier: number,
+  wave: boolean,
+  patch: Partial<SelectionInfo>,
+): SelectionInfo {
+  const def = PLANTS.lancegrass
+  return selected('lancegrass', anchor, {
+    tier,
+    tierCap: def.tiers.length,
+    stats: STATS.lancegrass?.(tier, tier + 1) ?? [],
+    upgrade: def.tiers[tier] ? upgradeOffer(tier, wave) : null,
+    sell: wave
+      ? { enabled: false, refund: 45, undo: false, note: SELL_NOTE_WAVE, breaksDare: false }
+      : { enabled: true, refund: 45, undo: false, note: '', breaksDare: false },
+    finalNote: wave ? FINAL_NOTE : '',
+    ...patch,
+  })
+}
+
+const NO_STARS = { win: false, crisp: false, dare: false }
+
+function refOf(arrival: Arrival): IconRef {
+  switch (arrival.kind) {
+    case 'plant':
+      return { kind: 'plant', plant: arrival.id }
+    case 'insect':
+      return { kind: 'insect', insect: arrival.id }
+    case 'bonus':
+      return { kind: 'bonus', bonus: arrival.id }
+    case 'feature':
+      return { kind: 'feature', feature: arrival.id }
+  }
+}
+
+function levelCard(i: number, patch: Partial<LevelCard> = {}): LevelCard {
+  const level = LEVELS[i]!
+  return {
+    id: level.id,
+    number: i + 1,
+    label: `1-${i + 1}`,
+    name: level.name,
+    blurb: level.blurb,
+    unlocked: i < 2,
+    lockNote: i < 2 ? '' : `Win 1-${i} first`,
+    stars: i === 0 ? { win: true, crisp: true, dare: false } : NO_STARS,
+    crispText: `${level.crispBites} bites left`,
+    dareText: DARE_TEXT,
+    bestBites: i === 0 ? 17 : null,
+    maxBites: level.appleBites,
+    arrivals: (level.arrivals ?? []).map(refOf),
+    ...patch,
+  }
+}
+
+/** A level the campaign does not have (yet), to fill an area of the level select as the full game will. */
+function fakeLevel(area: number, place: number, name: string, patch: Partial<LevelCard> = {}): LevelCard {
+  return {
+    id: `fixture-${area}-${place}`,
+    number: (area - 1) * 5 + place,
+    label: `${area}-${place}`,
+    name,
+    blurb: 'A level that exists only on the HUD review page.',
+    unlocked: false,
+    lockNote: '',
+    stars: NO_STARS,
+    crispText: '17 bites left',
+    dareText: 'Win without Bug Spray',
+    bestBites: null,
+    maxBites: 20,
+    arrivals: [],
+    ...patch,
+  }
+}
+
+/** The campaign as the level select shows it: one area, the first two levels open, two stars earned. */
+const AREA_CARDS: AreaCard[] = [
+  {
+    number: 1,
+    name: 'Kitchen Garden',
+    blurb: 'One bed, one apple. Learn to bend the trail.',
+    unlocked: true,
+    starsToOpen: 0,
+    winsToOpen: 0,
+    lockNote: '',
+    stars: 2,
+    starsMax: LEVELS.length * 3,
+    levels: LEVELS.map((_, i) => levelCard(i)),
+  },
+]
+
+const menuView = (): MenuView => ({
+  areas: AREA_CARDS.map((area) => ({ ...area, levels: area.levels.map((c) => ({ ...c })) })),
+  stars: 2,
+  starsMax: LEVELS.length * 3,
+  focus: LEVELS[1]?.id ?? null,
+  focusArea: null,
+  muted: false,
+})
+
+const ALL_STARS = { win: true, crisp: true, dare: true }
+const WIN_ONLY = { win: true, crisp: false, dare: false }
+
+/** The second area of the full game, still locked: its levels are listed, dimmed. */
+function greenhouse(starsToOpen: number, lockNote: string): AreaCard {
+  return {
+    number: 2,
+    name: 'Greenhouse',
+    blurb: 'Warm, damp and crowded. Bugs come in numbers.',
+    unlocked: false,
+    starsToOpen,
+    winsToOpen: 3,
+    lockNote,
+    stars: 0,
+    starsMax: 15,
+    levels: ['Glasshouse Door', 'Seed Trays', 'Vine Arch', 'Damp Corner', 'Hothouse'].map((name, i) =>
+      fakeLevel(2, i + 1, name),
+    ),
+  }
+}
+
+function kitchenGarden(levels: LevelCard[]): AreaCard {
+  const stars = levels.reduce(
+    (sum, l) => sum + [l.stars.win, l.stars.crisp, l.stars.dare].filter(Boolean).length,
+    0,
+  )
+  return {
+    number: 1,
+    name: 'Kitchen Garden',
+    blurb: 'One bed, one apple. Learn to bend the trail.',
+    unlocked: true,
+    starsToOpen: 0,
+    winsToOpen: 0,
+    lockNote: '',
+    stars,
+    starsMax: 15,
+    levels,
+  }
+}
+
+/**
+ * The level select of the full game: an area of five with two levels open at once, every look of a
+ * level card (three stars, one star, open and unwon, locked with its reason), and a second area that
+ * is still locked and says what it lacks. Two open levels are unwon, so the menu points at the first
+ * of them (focus), as menuFocus does.
+ */
+function areasView(): MenuView {
+  const first: LevelCard[] = [
+    levelCard(0, { stars: ALL_STARS, bestBites: 19 }),
+    levelCard(1, { stars: WIN_ONLY, bestBites: 14 }),
+    levelCard(2, { unlocked: true, lockNote: '' }),
+    fakeLevel(1, 4, 'Stone Steps', { unlocked: true, dareText: 'Never dig up a plant' }),
+    fakeLevel(1, 5, 'Long Border', { lockNote: 'Win 1-3 or 1-4 first' }),
+  ]
+  return {
+    areas: [kitchenGarden(first), greenhouse(5, 'Earn 1 more star and win 1 more level in Kitchen Garden')],
+    stars: 4,
+    starsMax: 30,
+    focus: first[2]!.id,
+    focusArea: null,
+    muted: false,
+  }
+}
+
+/**
+ * Every level of the first area won, and the second still short of stars: no open level is left to
+ * win, so the menu points at the locked area (focusArea), far down the list.
+ */
+function areaNextView(): MenuView {
+  const first: LevelCard[] = [
+    levelCard(0, { stars: ALL_STARS, bestBites: 19 }),
+    levelCard(1, { stars: WIN_ONLY, bestBites: 14 }),
+    levelCard(2, { unlocked: true, lockNote: '', stars: WIN_ONLY, bestBites: 9 }),
+    fakeLevel(1, 4, 'Stone Steps', { unlocked: true, stars: WIN_ONLY, bestBites: 11 }),
+    fakeLevel(1, 5, 'Long Border', { unlocked: true, stars: WIN_ONLY, bestBites: 6 }),
+  ]
+  const area = kitchenGarden(first)
+  return {
+    areas: [area, greenhouse(area.stars + 2, 'Earn 2 more stars')],
+    stars: area.stars,
+    starsMax: 30,
+    focus: null,
+    focusArea: 2,
+    muted: false,
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Arrival cards, the Field guide, settings
+// ---------------------------------------------------------------------------------------------------
+
+function card(patch: Partial<ArrivalCard> & Pick<ArrivalCard, 'key' | 'icon' | 'title'>): ArrivalCard {
+  return { kicker: 'New rule', tag: '', lines: [], traits: [], stats: [], also: [], ...patch }
+}
+
+/** A species with a trait: the fullest ordinary card. */
+const SHIELD_CARD = card({
+  key: 'insect:shield',
+  icon: { kind: 'insect', insect: 'shield' },
+  kicker: 'New bug',
+  title: INSECTS.shield.name,
+  tag: 'Armoured',
+  lines: [INSECTS.shield.blurb, 'Marked with a shield wherever a wave lists it.'],
+  traits: ['armoured'],
+})
+
+const RUSH_REF: IconRef = { kind: 'feature', feature: 'rush' }
+
+/** What one stop owes beyond its two full cards, as one list. */
+const ALSO_CARD = card({
+  key: 'also',
+  icon: { kind: 'plant', plant: 'gumweed' },
+  kicker: 'New',
+  title: 'Also new here',
+  also: [
+    {
+      key: 'plant:gumweed',
+      icon: { kind: 'plant', plant: 'gumweed' },
+      title: PLANTS.gumweed.name,
+      line: PLANTS.gumweed.blurb,
+    },
+    {
+      key: 'bonus:fire',
+      icon: { kind: 'bonus', bonus: 'fire' },
+      title: BONUSES.fire.name,
+      line: BONUSES.fire.blurb,
+    },
+    {
+      key: 'feature:rush',
+      icon: RUSH_REF,
+      title: 'Rush',
+      line: 'Call the next wave early for a little dew.',
+    },
+  ],
+})
+
+/** The card of the selected plant (inspectSelection): everything the docked sheet has no room for. */
+function statsCard(): ArrivalCard {
+  const def = PLANTS.lancegrass
+  return card({
+    key: 'plant:lancegrass',
+    icon: { kind: 'plant', plant: 'lancegrass' },
+    kicker: 'Plant',
+    title: def.name,
+    tag: 'Tier 2 of 3',
+    lines: [def.blurb, def.tiers[2]?.note ?? '', FINAL_NOTE, SELL_NOTE_WAVE].filter((line) => line !== ''),
+    stats: STATS.lancegrass?.(2, 3) ?? [],
+  })
+}
+
+/** The card of the shell after the first win: what the three stars are. */
+const STARS_CARD = card({
+  key: 'feature:stars',
+  icon: { kind: 'feature', feature: 'stars' },
+  title: 'Three stars',
+  tag: 'Rule',
+  lines: [
+    'Every level has three stars to earn.',
+    'Win it. Win it with most of the apple left. Win it the hard way: its Dare.',
+    'Stars open new gardens.',
+  ],
+})
+
+function guide(): GuideView {
+  return {
+    groups: [
+      {
+        title: 'Plants',
+        entries: PLANT_IDS.map((id) => ({
+          key: `plant:${id}`,
+          icon: { kind: 'plant', plant: id },
+          title: PLANTS[id].name,
+          tag: PLANTS[id].role,
+        })),
+      },
+      {
+        title: 'Bugs',
+        entries: (['ant', 'rove', 'shield'] as const).map((id) => ({
+          key: `insect:${id}`,
+          icon: { kind: 'insect', insect: id },
+          title: INSECTS[id].name,
+          tag: INSECTS[id].armour > 0 ? 'Armoured' : 'Bug',
+        })),
+      },
+      {
+        title: 'Bonuses',
+        entries: (['spray', 'fire'] as const).map((id) => ({
+          key: `bonus:${id}`,
+          icon: { kind: 'bonus', bonus: id },
+          title: BONUSES[id].name,
+          tag: 'Bonus',
+        })),
+      },
+      {
+        title: 'Rules',
+        entries: [
+          { key: 'feature:rush', icon: RUSH_REF, title: 'Rush', tag: 'Rule' },
+          { key: 'feature:stars', icon: STARS_CARD.icon, title: 'Three stars', tag: 'Rule' },
+        ],
+      },
+    ],
+  }
+}
+
+/**
+ * The settings as the page holds them. The sheet's controls change this one object (see boot), as the
+ * shell's save would, so the same value comes back in the next frame's SettingsView.
+ */
+const settingsNow: SettingsView = {
+  soundVolume: 0.8,
+  muted: false,
+  motion: 'system',
+  systemReduced: typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
+  speed: 1,
+  speeds: SPEEDS.slice(),
+  resetArmed: false,
+}
+
+/** What a control of the settings sheet does to the page's SettingsView; any other control disarms. */
+function applySetting(name: string, args: unknown[]): void {
+  const [value] = args
+  if (name === 'resetProgress') {
+    settingsNow.resetArmed = !settingsNow.resetArmed
+    return
+  }
+  if (name === 'setSoundVolume' && typeof value === 'number') settingsNow.soundVolume = value
+  else if (name === 'setMotion' && typeof value === 'string') {
+    settingsNow.motion = value as MotionSetting
+    // as the shell does: the HUD reads the player's choice from <html> (dom.ts, MOTION_ATTRIBUTE)
+    if (value === 'system') document.documentElement.removeAttribute(MOTION_ATTRIBUTE)
+    else document.documentElement.setAttribute(MOTION_ATTRIBUTE, value)
+  } else if (name === 'setDefaultSpeed' && typeof value === 'number') settingsNow.speed = value
+  else if (name === 'toggleMute') settingsNow.muted = !settingsNow.muted
+  else return
+  settingsNow.resetArmed = false
+}
+
+function star(earned: boolean, text: string, detail: string, before = false): StarResult {
+  return { earned, before, text, detail }
+}
+
+/** A second win of a level: Win kept from before, Crisp and the Dare earned now, and an area opened. */
+function resultStars(): ResultInfo {
+  return {
+    ...result(true),
+    bitesLeft: 18,
+    newBest: true,
+    stars: {
+      win: star(true, 'Win', '', true),
+      crisp: star(true, '17 bites left', '18 bites left'),
+      dare: star(true, DARE_TEXT, '8 plants'),
+    },
+    starsTotal: 5,
+    starsMax: 30,
+    opened: 'Greenhouse',
+  }
+}
 
 function result(won: boolean): ResultInfo {
   return won
     ? {
         won: true,
         levelName: 'Twin Burrows',
+        label: '1-2',
         bitesLeft: 14,
         maxBites: 20,
         kills: 212,
         waveNumber: 7,
         waveCount: 7,
         newBest: true,
+        stars: {
+          win: star(true, 'Win', ''),
+          crisp: star(false, '17 bites left', '14 bites left'),
+          dare: star(true, DARE_TEXT, '8 plants'),
+        },
+        starsTotal: 4,
+        starsMax: LEVELS.length * 3,
+        opened: null,
         nextLevelId: 'rockery',
       }
     : {
         won: false,
         levelName: 'Twin Burrows',
+        label: '1-2',
         bitesLeft: 0,
         maxBites: 20,
         kills: 131,
         waveNumber: 5,
         waveCount: 7,
         newBest: false,
+        stars: {
+          win: star(false, 'Win', ''),
+          crisp: star(false, '17 bites left', ''),
+          dare: star(false, DARE_TEXT, ''),
+        },
+        starsTotal: 2,
+        starsMax: LEVELS.length * 3,
+        opened: null,
         nextLevelId: null,
       }
 }
@@ -307,7 +845,182 @@ export function buildScreen(state: StateId, field: Rect): Screen {
   }
   switch (state) {
     case 'menu':
-      return { screen: 'menu', levels: LEVEL_CARDS.map((c) => ({ ...c })), muted: false }
+      return { screen: 'menu', ...menuView() }
+    case 'menu-areas':
+      return { screen: 'menu', ...areasView() }
+    case 'menu-area-next':
+      return { screen: 'menu', ...areaNextView() }
+    case 'selection-dare-wave': {
+      // A wall under fire on a Dare level: every grow option is final and would break the Dare, so each
+      // wears the padlock and the cracked star at once; Sell is held by the roots and would break it too.
+      // (The review page shows every mark together; a real Dare cracks under one kind of act.)
+      const wall = selection('bramblet', anchor, false, true)
+      return {
+        screen: 'playing',
+        hud: fighting({
+          dew: 50,
+          plants: PLANT_IDS.map((id) => ({ ...plant(id, 50, null), breaksDare: true })),
+          selection: {
+            ...wall,
+            grow: wall.grow.map((g) => ({ ...g, breaksDare: true })),
+            sell: { ...wall.sell, breaksDare: true },
+          },
+        }),
+      }
+    }
+    case 'selection-dare-upgrade':
+      // the Upgrade under fire, final, out of reach and breaking the Dare: padlock, crack and note at once
+      return {
+        screen: 'playing',
+        hud: fighting({
+          dew: 5,
+          selection: upgradable(anchor, 1, true, {
+            status: [{ kind: 'rooting', label: 'Rooting', seconds: 1.2 }],
+            upgrade: {
+              ...upgradeOffer(1, true),
+              enabled: false,
+              breaksDare: true,
+              note: upgradeNote('dew', upgradeOffer(1, true).cost - 5, true),
+            },
+            sell: { enabled: false, refund: 45, undo: false, note: SELL_NOTE_WAVE, breaksDare: true },
+          }),
+        }),
+      }
+    case 'selection-capped':
+      // tier 2 on a level that holds tier 3 back: the Upgrade is off and says why, the pip is dashed
+      return {
+        screen: 'playing',
+        hud: playing({
+          selection: upgradable(anchor, 2, false, {
+            tierCap: 2,
+            upgrade: { ...upgradeOffer(2, false), enabled: false, note: upgradeNote('cap', 0, false) },
+          }),
+        }),
+      }
+    case 'goals-over':
+      // a plant past the Dare's limit in calm: it can still be sold, so the count is a warning
+      return {
+        screen: 'playing',
+        hud: playing({
+          goals: goals({
+            dare: { kind: 'maxPlants', text: DARE_TEXT, state: 'open', progress: '10/9', over: true },
+          }),
+          plants: PLANT_IDS.map((id) => ({ ...plant(id, 185, null), breaksDare: true })),
+          call: { kind: 'call', enabled: true, bonus: 0, breaksDare: true },
+        }),
+      }
+    case 'lost-kept': {
+      // a loss on a level won before: Win and Crisp are kept from an earlier run, the Dare was never had
+      const lost = result(false)
+      return {
+        screen: 'result',
+        hud: fighting({
+          phase: 'lost',
+          bites: 0,
+          waveNumber: 5,
+          waveCount: 7,
+          nextWave: null,
+          call: { kind: 'over', enabled: false, bonus: 0, breaksDare: false },
+        }),
+        result: {
+          ...lost,
+          stars: {
+            win: star(false, 'Win', '', true),
+            crisp: star(false, '17 bites left', '', true),
+            dare: star(false, DARE_TEXT, ''),
+          },
+        },
+      }
+    }
+    case 'arrival':
+      // the first of the three cards a stop owes, over the field before the first calm
+      return {
+        screen: 'arrival',
+        over: 'field',
+        hud: playing({ waveNumber: 1 }),
+        menu: null,
+        card: SHIELD_CARD,
+        index: 0,
+        count: 3,
+        mode: 'new',
+      }
+    case 'arrival-also':
+      return {
+        screen: 'arrival',
+        over: 'field',
+        hud: playing({ waveNumber: 1 }),
+        menu: null,
+        card: ALSO_CARD,
+        index: 2,
+        count: 3,
+        mode: 'new',
+      }
+    case 'arrival-stats':
+      // the selected plant's card, asked for under fire: the game is paused behind it
+      return {
+        screen: 'arrival',
+        over: 'field',
+        hud: fighting({ dew: 96, paused: true }),
+        menu: null,
+        card: statsCard(),
+        index: 0,
+        count: 1,
+        mode: 'reference',
+      }
+    case 'arrival-stars':
+      // the card of the shell, over the level select (a migrated save, or a win played without cards)
+      return {
+        screen: 'arrival',
+        over: 'menu',
+        hud: null,
+        menu: menuView(),
+        card: STARS_CARD,
+        index: 0,
+        count: 1,
+        mode: 'new',
+      }
+    case 'guide':
+      return { screen: 'guide', guide: guide(), over: 'paused', hud: fighting({ paused: true }) }
+    case 'guide-menu':
+      return { screen: 'guide', guide: guide(), over: 'menu', hud: null }
+    case 'settings':
+      return {
+        screen: 'settings',
+        settings: { ...settingsNow, speeds: settingsNow.speeds.slice() },
+        over: 'paused',
+        hud: fighting({ paused: true }),
+      }
+    case 'settings-reset-armed':
+      // the page starts this state armed (boot); a press of the button disarms and arms it like any other
+      return {
+        screen: 'settings',
+        settings: { ...settingsNow, speeds: settingsNow.speeds.slice() },
+        over: 'menu',
+        hud: null,
+      }
+    case 'paused-wave-list':
+      // the whole of the fullest wave, and both goals in words: what the top bar and the slab abbreviate
+      return {
+        screen: 'paused',
+        hud: playing({ paused: true, goals: goals(), nextWave: FULL_WAVE.map((c) => ({ ...c })) }),
+      }
+    case 'won-stars':
+      return {
+        screen: 'result',
+        hud: playing({
+          phase: 'won',
+          bites: 18,
+          waveNumber: 7,
+          waveCount: 7,
+          nextWave: null,
+          goals: goals({
+            dare: { kind: 'maxPlants', text: DARE_TEXT, state: 'earned', progress: '8/9', over: false },
+            have: { win: true, crisp: true, dare: true },
+          }),
+          call: { kind: 'over', enabled: false, bonus: 0, breaksDare: false },
+        }),
+        result: resultStars(),
+      }
     case 'calm':
       return {
         screen: 'playing',
@@ -321,7 +1034,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
         hud: fighting({
           dew: 96,
           bugsLeft: 4,
-          call: { kind: 'rush', enabled: true, bonus: 15 },
+          call: { kind: 'rush', enabled: true, bonus: 15, breaksDare: false },
           bonuses: [
             bonus('spray', { charges: 2, max: 3, usable: true, armed: true }),
             bonus('fire', { charges: 0, max: 2, usable: false }),
@@ -351,6 +1064,92 @@ export function buildScreen(state: StateId, field: Rect): Screen {
           jar: 0.6,
         }),
       }
+    case 'goals':
+      // the 'stars' card has been seen: both open goals in the top bar, and the "new" marks of an
+      // attempt that meets a plant, a bonus and a bug for the first time
+      return {
+        screen: 'playing',
+        hud: playing({
+          goals: goals(),
+          plants: PLANT_IDS.map((id) => ({ ...plant(id, 185, null), fresh: id === 'gumweed' })),
+          bonuses: [
+            bonus('spray', { charges: 2, max: 3 }),
+            bonus('fire', { charges: 1, max: 2, fresh: true }),
+          ],
+          nextWave: [chip('shield', 2, 1, true), chip('ant', 10, 1), chip('ant', 14, 2), chip('rove', 8, 2)],
+        }),
+      }
+    case 'goals-broken':
+      // under fire with both stars lost: too many bites taken, a plant too many; whatever would break
+      // the Dare (again) wears the cracked star
+      return {
+        screen: 'playing',
+        hud: fighting({
+          bites: 15,
+          goals: goals({
+            crisp: { bites: 17, holding: false },
+            dare: { kind: 'maxPlants', text: DARE_TEXT, state: 'broken', progress: '10/9', over: false },
+            have: NO_STARS,
+          }),
+          plants: PLANT_IDS.map((id) => ({ ...plant(id, 42, null), breaksDare: true })),
+          // (the review page shows every mark at once: a real Dare cracks under one kind of act)
+          bonuses: [
+            bonus('spray', { charges: 1, max: 3, cooldown: 0.65, breaksDare: true }),
+            bonus('fire', { charges: 1, max: 2, cooldown: 0.65 }),
+          ],
+          bugsLeft: 4,
+          call: { kind: 'rush', enabled: true, bonus: 15, breaksDare: true },
+          nextWave: [chip('rove', 8, 1), chip('ant', 12, 2)],
+        }),
+      }
+    case 'selection-upgrade':
+      return { screen: 'playing', hud: playing({ selection: upgradable(anchor, 1, false, {}) }) }
+    case 'selection-upgrade-wave':
+      // a tier bought under fire is final: the padlock on the button and its words
+      return {
+        screen: 'playing',
+        hud: fighting({
+          dew: 96,
+          selection: upgradable(anchor, 2, true, {
+            status: [{ kind: 'rooting', label: 'Rooting', seconds: 2.4 }],
+          }),
+        }),
+      }
+    case 'selection-grow-wave':
+      return {
+        screen: 'playing',
+        hud: fighting({ dew: 96, selection: selection('bramblet', anchor, false, true) }),
+      }
+    case 'selection-undo':
+      // a wall that stood through a call, grown in this calm: one press takes the grow back
+      return {
+        screen: 'playing',
+        hud: playing({
+          selection: upgradable(anchor, 1, false, {
+            sell: {
+              enabled: true,
+              refund: 50,
+              undo: true,
+              note: undoNote('lancegrass', { kind: 'bramblet', tier: 1 }, PLANTS.bramblet.name),
+              breaksDare: false,
+            },
+          }),
+        }),
+      }
+    case 'hint':
+      // a tray plant in hand, its ghost not on the field yet: the strip says what it is
+      return {
+        screen: 'playing',
+        hud: playing({
+          plants: PLANT_IDS.map((id) => plant(id, 185, 'lancegrass')),
+          hint: {
+            title: `${PLANTS.lancegrass.name}, ${PLANTS.lancegrass.role}`,
+            text: PLANTS.lancegrass.blurb,
+          },
+        }),
+      }
+    case 'four-species':
+      return { screen: 'playing', hud: playing({ nextWave: FULL_WAVE.map((c) => ({ ...c })) }) }
     case 'toast':
       return {
         screen: 'playing',
@@ -388,7 +1187,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
           waveNumber: 7,
           waveCount: 7,
           nextWave: null,
-          call: { kind: 'over', enabled: false, bonus: 0 },
+          call: { kind: 'over', enabled: false, bonus: 0, breaksDare: false },
         }),
         result: result(true),
       }
@@ -401,10 +1200,27 @@ export function buildScreen(state: StateId, field: Rect): Screen {
           waveNumber: 5,
           waveCount: 7,
           nextWave: null,
-          call: { kind: 'over', enabled: false, bonus: 0 },
+          call: { kind: 'over', enabled: false, bonus: 0, breaksDare: false },
         }),
         result: result(false),
       }
+  }
+}
+
+/** The fullest tray under whatever `hud` shows (&tray=crowded): eight plants, five bonuses. */
+function crowd(hud: PlayingHud): Pick<PlayingHud, 'plants' | 'bonuses'> {
+  const armed = hud.plants.find((p) => p.armed)?.plant ?? null
+  const wave = hud.phase === 'wave'
+  // the marks of the state's own tray carry over, so that they are seen on crowded cards too
+  const fresh = hud.plants.some((p) => p.fresh)
+  const breaksDare = hud.plants.some((p) => p.breaksDare)
+  return {
+    plants: eightPlants(hud.dew, armed).map((p, i) => ({ ...p, fresh: fresh && i % 3 === 0, breaksDare })),
+    bonuses: fiveBonuses(wave ? { cooldown: 0.4 } : {}).map((b, i) => ({
+      ...b,
+      fresh: (hud.bonuses[i]?.fresh ?? false) || (fresh && i === 4),
+      breaksDare: hud.bonuses[i]?.breaksDare ?? false,
+    })),
   }
 }
 
@@ -427,6 +1243,11 @@ declare global {
       show(state: StateId): void
       /** Overrides merged into the playing HUD on every frame from now on (cleared by show). */
       tweak(patch: Partial<PlayingHud>): void
+      /**
+       * Overrides merged into the Screen itself on every frame from now on (cleared by show): its card,
+       * guide, settings, result, areas and so on, by the names of the Screen in types.ts.
+       */
+      patchScreen(patch: Record<string, unknown>): void
       /** Resolves after the next rendered frame. */
       frame(): Promise<void>
       /** Side of the selected plant's cell as drawn on the backdrop, in CSS pixels. */
@@ -447,6 +1268,7 @@ function boot(): void {
       (...args: unknown[]): void => {
         // events are logged by type only; they cannot be passed through Playwright
         log.push({ name: String(name), args: args.map((a) => (a instanceof Event ? `[${a.type}]` : a)) })
+        if (state === 'settings' || state === 'settings-reset-armed') applySetting(String(name), args)
       },
   })
   const hud = createHud(root, handlers)
@@ -454,12 +1276,17 @@ function boot(): void {
   const asked = params.get('state')
   let state: StateId = STATES.find((s) => s === asked) ?? 'calm'
   let patch: Partial<PlayingHud> = {}
+  let screenPatch: Record<string, unknown> = {}
   let waiters: (() => void)[] = []
+  settingsNow.resetArmed = state === 'settings-reset-armed'
+  // A sheet opened from the level select has no menu of its own to draw: the one behind it is the one
+  // drawn last. The shell has always shown the menu first; so does this page.
+  hud.render(buildScreen('menu', hud.fieldRect()))
 
   // The backdrop: straw, the free field as a dashed frame, and the selected plant's cell.
   let drawn = ''
   function backdrop(field: Rect, screen: Screen): void {
-    const anchor = screen.screen === 'menu' ? null : (screen.hud.selection?.anchor ?? null)
+    const anchor = 'hud' in screen ? (screen.hud?.selection?.anchor ?? null) : null
     const key = [
       innerWidth,
       innerHeight,
@@ -496,7 +1323,11 @@ function boot(): void {
 
   function frame(): void {
     const screen = buildScreen(state, hud.fieldRect())
-    if (screen.screen !== 'menu') Object.assign(screen.hud, patch)
+    if ('hud' in screen && screen.hud) {
+      if (crowdedTray) Object.assign(screen.hud, crowd(screen.hud))
+      Object.assign(screen.hud, patch)
+    }
+    Object.assign(screen, screenPatch)
     hud.render(screen)
     backdrop(hud.fieldRect(), screen)
     document.documentElement.dataset.ready = '1'
@@ -513,9 +1344,14 @@ function boot(): void {
     show(next) {
       state = next
       patch = {}
+      screenPatch = {}
+      settingsNow.resetArmed = next === 'settings-reset-armed'
     },
     tweak(next) {
       patch = { ...patch, ...next }
+    },
+    patchScreen(next) {
+      screenPatch = { ...screenPatch, ...next }
     },
     frame: () => new Promise((resolve) => waiters.push(resolve)),
     cell: () => cellSize(hud.fieldRect()),

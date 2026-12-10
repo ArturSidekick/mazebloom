@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { GameState } from '../src/game/hook.ts'
-import type { SaveData } from '../src/game/save.ts'
+import { defaultSave } from '../src/game/save.ts'
 import type { Command, GameDefs, LevelDef } from '../src/sim/types.ts'
 import {
   FIRST,
@@ -25,6 +25,7 @@ import {
   pressCell,
   send,
   state,
+  saved as save,
   test,
 } from './helpers.ts'
 
@@ -35,9 +36,8 @@ import {
  * tutorial) is in campaign.spec.ts, and a win on it in soak.spec.ts.
  */
 
-const FRESH: SaveData = { version: 1, best: {}, unlocked: [], muted: false, tutorialDone: false }
-
-const save = (page: Page): Promise<SaveData> => page.evaluate(() => window.__game.save())
+/** A new player's save: what practice must leave as it found it. */
+const FRESH = defaultSave()
 
 /** Runs a practice level to its end: each calm buys what `calms` says, then the wave is fought out. */
 function playOut(
@@ -386,6 +386,37 @@ test.describe('pause, speed, restart', () => {
     expect(seen.shown).toEqual(Array(5).fill(String(seen.fresh)))
   })
 
+  test('a restarted level drops the last attempt’s toast at once: it does not fade out over the new field', async ({
+    page,
+  }) => {
+    await bootPractice(page, FIRST)
+    const seen = await page.evaluate(
+      async ([level, defs]) => {
+        const game = window.__game
+        const toast = document.querySelector<HTMLElement>('.mb-toast')!
+        const look = () => ({
+          text: toast.querySelector('.mb-toast__text')!.textContent,
+          opacity: getComputedStyle(toast).opacity,
+          visibility: getComputedStyle(toast).visibility,
+        })
+        const frame = (): Promise<void> => new Promise((done) => requestAnimationFrame(() => done()))
+        // a refused command says why in the toast
+        game.command({ type: 'place', plant: 'bramblet', x: level.apple.x, y: level.apple.y })
+        game.advance(1)
+        await new Promise((done) => setTimeout(done, 400))
+        const before = look()
+        game.startLevel(level, { seed: 1, tutorial: false, defs })
+        await frame()
+        return { said: game.state().toast, before, after: look() }
+      },
+      [FIRST, TEST_DEFS] as const,
+    )
+    expect(seen.before.text).not.toBe('')
+    expect(seen.before.opacity).toBe('1')
+    expect(seen.said).toBeNull()
+    expect(seen.after).toEqual({ text: '', opacity: '0', visibility: 'hidden' })
+  })
+
   test('Restart from the paused sheet resets the level', async ({ page, hasTouch }) => {
     await bootPractice(page, FIRST, { seed: 7 })
     await send(
@@ -502,7 +533,8 @@ test.describe('winning and losing', () => {
               if (lostAt < 0 && s.phase === 'lost') {
                 lostAt = performance.now()
                 screenWhenLost = s.screen
-                callWhenLost = document.querySelector('.mb-call')!.textContent ?? ''
+                // all the button holds, seen or not: with no wave to come, no chip and no "+N" is left in it
+                callWhenLost = document.querySelector<HTMLElement>('.mb-call')!.textContent ?? ''
                 inertWhenLost = document.querySelector<HTMLElement>('.mb-play')!.inert
               }
               if (lostAt >= 0 && s.screen === 'result')
@@ -631,7 +663,14 @@ test.describe('practice levels (the test hook)', () => {
       return game.state()
     })
     expect(end).toMatchObject({ phase: 'won', practice: true })
-    expect(end.result).toEqual({ won: true, bitesLeft: 6, newBest: false, nextLevelId: null })
+    // the stars of the run: six bites left reach its odd Crisp of six; a level without a Dare has none
+    expect(end.result).toEqual({
+      won: true,
+      bitesLeft: 6,
+      newBest: false,
+      nextLevelId: null,
+      stars: { win: true, crisp: true, dare: false },
+    })
     await expect(page.locator('.mb-result[data-outcome="won"] .mb-sheet')).toBeVisible()
     await expect(page.locator('.mb-result .mb-btn:has-text("Next level")')).toBeHidden()
     expect(await save(page)).toEqual(FRESH)
@@ -689,9 +728,24 @@ test.describe('practice levels (the test hook)', () => {
           const canvas = document.querySelector<HTMLCanvasElement>('#field')!
           const box = canvas.getBoundingClientRect()
           const k = canvas.width / box.width
-          const px = canvas
-            .getContext('2d')!
-            .getImageData(Math.round((at.x - box.left) * k), Math.round((at.y - box.top) * k), 1, 1).data
+          // Read a copy made for reading: repeated reads of the drawn canvas itself make Chrome warn,
+          // and the suite fails on a console warning.
+          const copy = document.createElement('canvas')
+          copy.width = 1
+          copy.height = 1
+          const reader = copy.getContext('2d', { willReadFrequently: true })!
+          reader.drawImage(
+            canvas,
+            Math.round((at.x - box.left) * k),
+            Math.round((at.y - box.top) * k),
+            1,
+            1,
+            0,
+            0,
+            1,
+            1,
+          )
+          const px = reader.getImageData(0, 0, 1, 1).data
           return [px[0]!, px[1]!, px[2]!]
         },
         [x, y] as const,
@@ -777,7 +831,7 @@ test.describe('keyboard', () => {
 
     await page.keyboard.press('m')
     await expect.poll(async () => (await state(page)).muted).toBe(true)
-    expect((await save(page)).muted).toBe(true)
+    expect((await save(page)).settings.muted).toBe(true)
     await page.keyboard.press('m')
     await expect.poll(async () => (await state(page)).muted).toBe(false)
 

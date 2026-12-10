@@ -20,7 +20,8 @@ import type { HudHandlers, PlayingHud } from './types.ts'
 
 export interface Toast {
   root: HTMLElement
-  update(toast: PlayingHud['toast']): void
+  /** `fresh` on an attempt's first frame: an earlier attempt's toast is dropped at once, with no fade. */
+  update(toast: PlayingHud['toast'], fresh?: boolean): void
 }
 
 export function createToast(): Toast {
@@ -31,11 +32,20 @@ export function createToast(): Toast {
   root.setAttribute('aria-live', 'polite')
 
   const setEmpty = classSetter(root, 'is-empty')
+  const setCut = classSetter(root, 'is-cut')
   const setTone = attrSetter(root, 'data-tone')
   let lastId: number | null = null
   return {
     root,
-    update(toast) {
+    update(toast, fresh = false) {
+      if (fresh) {
+        // a new level is not the place for the last one's remark: gone now, not faded over the field
+        for (const animation of root.getAnimations?.() ?? []) animation.cancel()
+        text.textContent = ''
+        lastId = null
+      }
+      // the cut holds until the next toast shows: its own exit fades as usual
+      if (fresh || toast !== null) setCut(fresh)
       setEmpty(toast === null)
       if (!toast) {
         lastId = null
@@ -123,7 +133,8 @@ export function createCaption(handlers: HudHandlers): Caption {
       const isNew = caption.id !== lastId
       lastId = caption.id
       // measured only when the words, the target or the layout changed
-      const nextKey = `${layout}|${caption.id}|${caption.text}|${caption.canSkip}|${aim ? (aim.dataset.plant ?? aim.dataset.bonus ?? 'call') : ''}`
+      const aimed = aim ? (aim.dataset.plant ?? aim.dataset.bonus ?? aim.dataset.grow ?? aim.className) : ''
+      const nextKey = `${layout}|${caption.id}|${caption.text}|${caption.canSkip}|${aimed}`
       if (nextKey !== aimKey) {
         aimKey = nextKey
         // first where the bubble stands and how wide its band is (hud.css reads these), then the arrow,

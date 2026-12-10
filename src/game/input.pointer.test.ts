@@ -62,6 +62,7 @@ function rig(): Rig {
     session: () => (live.on ? session : null),
     camera: () => camera,
     isOverUi: (_x, y) => y >= TRAY_Y,
+    marksDare: () => false,
     uiRoot: { contains: () => focus.inUi },
     unlockAudio: () => sounds.push('unlock'),
     play: (id) => sounds.push(id),

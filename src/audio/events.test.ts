@@ -7,6 +7,7 @@ import {
   eventsToSounds,
   soundForEvent,
   STREAK_MAX,
+  upgradePitch,
   type EventSoundState,
 } from './events.ts'
 import { stepRatio } from './scale.ts'
@@ -15,21 +16,42 @@ const died: SimEvent = { type: 'died', insect: 1, kind: 'ant', x: 0, y: 0, bount
 const hit = (damage: number, blocked: number): SimEvent => ({
   type: 'hit',
   insect: 1,
+  plant: 1,
   x: 0,
   y: 0,
   damage,
   blocked,
 })
-const attack = (kind: 'lancegrass' | 'coilvine' | 'bramblet' | 'gumweed'): SimEvent => ({
+const attack = (kind: 'lancegrass' | 'coilvine' | 'bramblet' | 'gumweed', tier = 1): SimEvent => ({
   type: 'attack',
   plant: 1,
   kind,
+  tier,
   cell: 0,
   arm: 0,
   reach: 1,
   targets: [1],
 })
 const bite: SimEvent = { type: 'bite', insect: 1, kind: 'ant', bites: 1, bitesLeft: 3 }
+const upgraded = (tier: number): SimEvent => ({
+  type: 'upgraded',
+  plant: 1,
+  kind: 'lancegrass',
+  cell: 0,
+  tier,
+  cost: 10,
+  midWave: false,
+})
+const reverted: SimEvent = {
+  type: 'reverted',
+  plant: 1,
+  cell: 0,
+  from: 'coilvine',
+  fromTier: 1,
+  kind: 'bramblet',
+  tier: 1,
+  refund: 30,
+}
 
 function ids(events: SimEvent[], state = createEventSoundState(), now = 10) {
   return eventsToSounds(events, state, now, TEST_DEFS).requests.map((r) => r.id)
@@ -49,7 +71,9 @@ describe('soundForEvent', () => {
         TEST_DEFS,
       ),
     ).toBe('grow')
+    expect(soundForEvent(upgraded(2), TEST_DEFS)).toBe('upgrade')
     expect(soundForEvent({ type: 'sold', kind: 'gumweed', cell: 0, refund: 5 }, TEST_DEFS)).toBe('sell')
+    expect(soundForEvent(reverted, TEST_DEFS)).toBe('undo')
     expect(soundForEvent(attack('lancegrass'), TEST_DEFS)).toBe('lance')
     expect(soundForEvent(attack('coilvine'), TEST_DEFS)).toBe('coil')
     expect(soundForEvent(attack('gumweed'), TEST_DEFS)).toBeNull()
@@ -110,14 +134,50 @@ describe('sounds follow the definitions of the world they come from', () => {
   it('a blow sounds like the attack the plant has there', () => {
     // A hedge that thrusts, a lance that whips round, a coil that only slows.
     const odd = structuredClone(TEST_DEFS) as GameDefs
-    odd.plants.bramblet.attack = { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 }
-    odd.plants.lancegrass.attack = { kind: 'ring', damage: 5, interval: 1, targets: 2 }
-    odd.plants.coilvine.attack = { kind: 'slow', radius: 1.5, factor: 0.5 }
+    odd.plants.bramblet.tiers[0]!.attack = { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 }
+    odd.plants.lancegrass.tiers[0]!.attack = { kind: 'ring', damage: 5, interval: 1, targets: 2 }
+    odd.plants.coilvine.tiers[0]!.attack = { kind: 'slow', radius: 1.5, factor: 0.5 }
     expect(soundForEvent(attack('bramblet'), odd)).toBe('lance')
     expect(soundForEvent(attack('lancegrass'), odd)).toBe('coil')
     expect(soundForEvent(attack('coilvine'), odd)).toBeNull()
     // and on the fixtures the hedge strikes nothing, so it is silent
     expect(soundForEvent(attack('bramblet'), TEST_DEFS)).toBeNull()
+  })
+
+  it('a blow sounds like the attack of the tier the plant struck at', () => {
+    // A lance whose second tier whips round: only the tier the event names tells the two blows apart.
+    const tiered = structuredClone(TEST_DEFS) as GameDefs
+    tiered.plants.lancegrass.tiers[1]!.attack = { kind: 'ring', damage: 5, interval: 1, targets: 2 }
+    expect(soundForEvent(attack('lancegrass', 1), tiered)).toBe('lance')
+    expect(soundForEvent(attack('lancegrass', 2), tiered)).toBe('coil')
+    expect(soundForEvent(attack('lancegrass', 3), tiered)).toBe('lance')
+  })
+
+  it('a blow at a tier the plant does not have is silent', () => {
+    // the wall has one tier; no plant has a tier 0, a fourth tier or a fractional one
+    expect(soundForEvent(attack('bramblet', 2), TEST_DEFS)).toBeNull()
+    expect(soundForEvent(attack('lancegrass', 0), TEST_DEFS)).toBeNull()
+    expect(soundForEvent(attack('lancegrass', 4), TEST_DEFS)).toBeNull()
+    expect(soundForEvent(attack('lancegrass', 1.5), TEST_DEFS)).toBeNull()
+    expect(soundForEvent(attack('lancegrass', NaN), TEST_DEFS)).toBeNull()
+  })
+
+  it('a name every object carries is no plant and no bonus: silent or plain, never a throw', () => {
+    // defs.plants.toString is an inherited function, not a plant; the sim's attackOf says the same
+    for (const name of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      const blow = { ...attack('lancegrass'), kind: name } as unknown as SimEvent
+      expect(soundForEvent(blow, TEST_DEFS), name).toBeNull()
+      const planted = { ...placed('lancegrass'), kind: name } as unknown as SimEvent
+      expect(soundForEvent(planted, TEST_DEFS), name).toBe('place')
+      const bonus = { ...used('fire'), bonus: name } as unknown as SimEvent
+      expect(soundForEvent(bonus, TEST_DEFS), name).toBe('spray')
+    }
+  })
+
+  it('a plant definition without tiers is silent when it strikes, not a throw', () => {
+    const stale = structuredClone(TEST_DEFS) as GameDefs
+    delete (stale.plants.lancegrass as { tiers?: unknown }).tiers
+    expect(soundForEvent(attack('lancegrass'), stale)).toBeNull()
   })
 
   it('a bonus sounds like the effect it has there', () => {
@@ -187,6 +247,21 @@ describe('eventsToSounds', () => {
     const after = eventsToSounds([died], atEdge.state, 1 + 10 * 0.3 + 0.5 + 0.51, TEST_DEFS)
     expect(after.requests[0]?.pitch).toBe(1)
     expect(after.state.streak).toBe(0)
+  })
+
+  it('raises the upgrade sound one scale step for tier 3', () => {
+    expect(upgradePitch(2)).toBe(1)
+    expect(upgradePitch(3)).toBe(stepRatio(1))
+    expect(upgradePitch(Number.NaN)).toBe(1)
+    const pitchOf = (tier: number) =>
+      eventsToSounds([upgraded(tier)], createEventSoundState(), 1, TEST_DEFS).requests[0]?.pitch
+    expect(pitchOf(2)).toBe(1)
+    expect(pitchOf(3)).toBe(stepRatio(1))
+  })
+
+  it('an undo is heard as one, whatever the plant goes back to', () => {
+    const r = eventsToSounds([reverted], createEventSoundState(), 1, TEST_DEFS)
+    expect(r.requests).toEqual([{ id: 'undo', pitch: 1, volume: 1 }])
   })
 
   it('gives non-pop sounds a neutral pitch and full volume', () => {

@@ -125,6 +125,25 @@ export function placePanel(
   return { x, y, side, tail: tailAlong(anchor.x - x, size.width), clear: false }
 }
 
+/**
+ * The most the floating panel may cover once it cannot stand beside the plant inside the stage: the
+ * window from the stage's top down. It may lie over the tray (below the stage on a phone held upright,
+ * beside it in a low window), never over the top bar, which holds the dew, the bites and Pause.
+ */
+export function panelBounds(root: Rect, stage: Rect): Rect {
+  const top = Math.max(root.y, stage.y)
+  return { x: root.x, y: top, width: root.width, height: Math.max(0, root.y + root.height - top) }
+}
+
+/**
+ * The tallest the floating panel is drawn in `bounds` (its middle scrolls past that), so that a panel
+ * that cannot stand beside its plant still fits in them whole: in a low window or a wide font it would
+ * otherwise be clamped over the top bar.
+ */
+export function panelMaxHeight(bounds: Rect, margin: number = EDGE_MARGIN): number {
+  return Math.max(0, bounds.height - margin * 2)
+}
+
 /** Height (CSS pixels) the tutorial caption takes at the top of the stage: its offset, two lines, its arrow. */
 export const CAPTION_TOP_BAND = 96
 
@@ -182,6 +201,43 @@ export function stageBesideCaption(stage: Rect): Rect {
         width: stage.width,
         height: Math.max(0, stage.height - CAPTION_TOP_BAND),
       }
+}
+
+/** Most grow options the docked sheet holds in its one row of 44 px controls (the layout budget). */
+export const DOCK_GROW_MAX = 5
+
+export type SelectionMode = 'float' | 'dock'
+
+/**
+ * The layout a selection gets. `narrow` is the viewport's (under 430 CSS pixels wide). A wall with more
+ * grow options than the docked row can hold as 44 px controls keeps the floating panel: no campaign
+ * level offers that many, and a control is never dropped or shrunk to make a row fit.
+ */
+export function selectionMode(narrow: boolean, growOptions: number): SelectionMode {
+  return narrow && growOptions <= DOCK_GROW_MAX ? 'dock' : 'float'
+}
+
+/**
+ * Height (CSS pixels) of the band the padlock's strip takes at an edge of the stage: its offset from the
+ * edge, its one line and its hard shadow (hud.css, .mb-strip).
+ */
+export const STRIP_BAND = 44
+
+export type StripDock = 'bottom' | 'top'
+
+/**
+ * Where the strip with the padlock's words lies while the docked sheet shows a padlock: along the
+ * bottom edge of the stage, directly above the sheet, unless the selected plant's cell reaches into
+ * that band; then along the top edge. So the words never lie over the plant they are about. `anchor`
+ * is the centre of the plant's cell and its side, as the camera draws it (SelectionInfo.anchor).
+ */
+export function stripDock(
+  anchor: { y: number; cell: number },
+  stage: Rect,
+  band: number = STRIP_BAND,
+): StripDock {
+  const cellBottom = anchor.y + Math.max(0, anchor.cell) / 2
+  return cellBottom > stage.y + stage.height - band ? 'top' : 'bottom'
 }
 
 export interface Arrow {

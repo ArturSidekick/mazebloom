@@ -38,7 +38,10 @@
     <p>Every sound is synthesized at run time. Green buttons are battle sounds.</p>
     <p>
       <button type="button" id="battle">Play a fake battle</button>
+      <button type="button" id="stars">Three stars</button>
+      <button type="button" id="reset">Reset (new attempt)</button>
       <label><input type="checkbox" id="mute" /> Mute</label>
+      <label><input type="range" id="volume" min="0" max="100" value="100" /> Volume</label>
     </p>
     <div id="sounds"></div>
     <script type="module" src="/src/audio/sounds-page.ts"></script>

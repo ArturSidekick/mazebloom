@@ -4,8 +4,9 @@
  * (`npm run balance`, and gates.test.ts in the unit tests).
  *
  * G1  THE MAZE MUST MATTER. A no-maze build (attackers only, beside the default trails, never changing
- *     a route length) is judged on the hand-authored noMaze, the searched noMazeFound and every named
- *     exploit sample, and has two lines of defence and a margin, printed as three lines:
+ *     a route length; it may upgrade a plant it planted, up to the level's tier cap) is judged on the
+ *     hand-authored noMaze, the searched noMazeFound and every named exploit sample, and has two lines
+ *     of defence and a margin, printed as three lines:
  *       by policy  Every sample, shopping in calm and also buying mid-wave with a tail rush, under no
  *                  bonuses, the greedy policy and the smart policy, loses or keeps at most
  *                  LEVEL_GATES[id].noMazeBites (First Furrow: it has to lose).
@@ -22,23 +23,49 @@
  *     maze may. The tighter line, noMazeBites, is for play by policy. (The second exploit hunt,
  *     December 2026: its lists keep 7 on Twin Burrows and 9 to 10 on the Rockery with their own
  *     drops, and lose in waves 3 to 5 when the drops are left to any of the three policies.)
- * G2  A SENSIBLE MAZE WINS, WITH BITES TO SPARE BUT NOT UNTOUCHED. reasonable without bonuses lands
- *     in a window of bites. "NOT FOR FREE" IS A NOTE, NOT A GATE (the owner's ruling, December 2026):
- *     the cheapest maze found that keeps nearly every bite (frugal), and the cheap mazes an exploit
- *     hunt named, are played and printed with what they cost against what the reasonable build
- *     spends. The line reads `note` where a gate reads pass or FAIL, is never counted as a failure
- *     and never changes the exit code; a stale or missing frugal sample is a note as well. It
- *     compares a searched optimum with a hand-made build, and with fixed waves a build that kills
- *     everything keeps everything, so the number is worth watching and not worth failing on.
- * G3  FORGIVING. A player one calm behind, and one facing tougher insects, still wins.
+ *     The gate is also the contract's gate C: one gate, these three lines.
+ * G2  A SENSIBLE MAZE WINS, WITH BITES TO SPARE BUT NOT UNTOUCHED, AND CRISP IS EARNED ABOVE IT.
+ *       (a) reasonable without bonuses wins with 12 to crispBites - 1 bites left (the window; a level's
+ *           LEVEL_GATES[id].reasonableBites may narrow it and never widens it). So the plain build never
+ *           earns Crisp.
+ *       (b) Crisp can be earned: the level's `crisp` build with its own options, or without one
+ *           reasonable under every bonus policy, the best counting, wins with crispBites or more. The
+ *           forecasting policy may prove it; the line names the game that got there.
+ *       (c) reasonable affords every purchase in the calm it is meant for (no retries).
+ *       (d) every tutorial script wins with at least GATES.tutorialBites.
+ *     "NOT FOR FREE" IS A NOTE, NOT A GATE, on every level (the owner's ruling, December 2026): the
+ *     cheapest maze found that keeps nearly every bite (frugal), and the cheap mazes an exploit hunt
+ *     named, are played and printed with what they cost against what the reasonable build spends. The
+ *     line reads `note` where a gate reads pass or FAIL, is never counted as a failure and never changes
+ *     the exit code; a stale or missing frugal sample is a note as well. It compares a searched optimum
+ *     with a hand-made build, and with fixed waves a build that kills everything keeps everything, so
+ *     the number is worth watching and not worth failing on.
+ * G3  FORGIVING. A player one calm behind (late, with greedy bonuses), and one facing tougher insects
+ *     (every wave of a copy of the level at GATES.toughHpScale x hp), still wins.
  * G4  Builds that must not work do not (none, the hand-drawn, the searched and the hunted walls-only
  *     maze, lazy);
- *     Lancegrass alone is not the answer; a second layout wins; Gumweed earns its cell against every
- *     other plant; a level takes two to four minutes of fighting.
+ *     Lancegrass alone (oneKind.lancegrass) is not the answer; a second layout wins; Gumweed earns its
+ *     cell against every other plant; a level takes two to four minutes of fighting.
  * G5  No dead air: never a long empty field while a wave still has insects to send.
- * G6  Readable: never more insects on the field than a player can follow.
- * G7  The curve rises, by two first-timer measures: the slow learner keeps no more bites on a later
- *     level, and the reasonable build can leave no more of its starting purse unspent there.
+ * G6  Readable: never more insects on the field than a player can follow (Outcome.peakInsects, in every
+ *     game of a build meant to win, played without bonuses or with the greedy policy).
+ * G7  The curve rises inside each area, by two first-timer measures: the slow learner keeps no more
+ *     bites on a later level, and the reasonable build can leave no more of its starting purse unspent
+ *     there. Across an area border neither is judged: the first level of an area may be gentler.
+ * D3  THE DARE CAN BE EARNED. The level's `dare` build, with its own options (no bonuses or greedy,
+ *     never smart: a star a person is meant to earn is not proven by a forecast), wins holding the
+ *     Dare, and still does with every insect at GATES.dareHpScale x hp. A level with a Dare and no
+ *     dare build fails.
+ * D4a THE DARE IS NOT FREE (maxPlants, maxDew). Neither the reasonable run nor the late build with
+ *     greedy bonuses wins holding it. (minRushes is judged from slice 5, the abstentions by D4b from
+ *     slice 4: until then a level with such a Dare fails here.)
+ * L   TIER LINT. No tier step of a plant of the tray pays more per dew than tier 1 (lintTiers of
+ *     src/data/tiers.ts, tier-lint.md). A function of the definitions; run.ts prints the whole table.
+ * T   WORK. The balance run plays at most LEVEL_GATES[id].games games on the level and makes at most
+ *     LEVEL_GATES[id].steps calls of step() (the sum of Outcome.stepped: the games' own ticks and the
+ *     smart policy's forecasts on copies). Counted by play() and judged here, with no clock: a slow
+ *     machine must not fail a balance gate. A budget is the first measured run plus half again; a
+ *     level without one fails, so a new level cannot join the balance run unmeasured.
  *
  * HOW A BUILD THAT SHOULD LOSE IS JUDGED. An exploit hunt (December 2026) beat the first version of
  * these gates with three moves the bot did not have: buying during fights, calling the next wave while
@@ -52,16 +79,18 @@
  * reasonable (G1 above). The other builds that should lose (none, walls-only, lazy) are judged under
  * the three policies, walls-only also with its own drops.
  * Builds that should WIN are judged shopping in calm, without bonuses and with the greedy policy only:
- * a first-time player is not a forecasting machine.
+ * a first-time player is not a forecasting machine. (Crisp alone may be shown by any policy.)
  * "Loses by wave 3" means the apple is gone before wave 4 is called.
  *
- * WHAT THE GATES DO NOT PROVE. noMazeFound, wallsFound, lanceOnly and frugal are what a seeded search
+ * WHAT THE GATES DO NOT PROVE. noMazeFound, wallsFound, oneKind.lancegrass and frugal are what a seeded search
  * found: lower bounds. Hand-timed drops are tied to the tick; after ANY change to src/data or
  * constants.ts they miss, and a sample that loses then proves nothing: the "as found" line is only as
- * strong as the last time its samples were timed. So after every data change,
+ * strong as the last time its samples were timed. Every sample with drops carries the game it played
+ * (Build.found, won or lost) and gates.test.ts holds it to that game. So after every data change,
  * on every level, search again (at least 5 seeds each, until a round from the best finds nothing):
  *
- *   # the no-maze adversary: from empty, from noMazeFound and from every exploit sample
+ *   # the no-maze adversary: from empty, from noMazeFound and from every exploit sample (--rush only
+ *   # where the level allows a rush; on a level whose cap allows tiers the list may upgrade, ^x,y)
  *   node src/bot/run.ts --search <level> --no-maze --mid --rush --hand --bonuses smart --min-bites 99 \
  *        --apple 500 --slack 3 --iterations 40000 --seed <n> [--start noMazeFound|<sample name>]
  *   # the same, shopping in calm only (a different optimum: no bounty arrives in time to matter)
@@ -72,24 +101,48 @@
  *        --slack 3 --iterations 20000 --seed <n> [--start wallsFound]
  *   # Lancegrass and Bramblets only, mazes allowed, no bonuses
  *   node src/bot/run.ts --search <level> --plants bramblet,lancegrass --bonuses none --min-bites 99 \
- *        --apple 500 --slack 3 --iterations 8000 --seed <n> [--start lanceOnly]
+ *        --apple 500 --slack 3 --iterations 8000 --seed <n> [--start oneKind.lancegrass]
  *   # what a nearly flawless game costs (the frugal sample of the "not for free" note)
  *   node src/bot/run.ts --search <level> --bonuses none --min-bites 19 --slack 2 --iterations 8000 \
  *        --seed <n> --start reasonable
  *
- * Register the strongest result of each in builds.ts (tactics and all) and run the gates. A registered
- * sample is re-timed without changing its list by adding --freeze-list --start <sample name>.
+ * Register the strongest result of each in builds.ts (tactics and the found record and all) and run the
+ * gates. A registered sample is re-timed without changing its list by adding
+ * --freeze-list --start <sample name>.
+ *
+ * THE SMALLER ROUND THAT KEEPS THE REGISTRY HONEST: `npm run balance:search` (run.ts --research
+ * [--level <id>]; research.ts). One fixed, seeded round per searched entry: for noMazeFound the joint
+ * search above from noMazeFound and from the strongest exploit sample as found, and the calm-only one
+ * from empty (seeds 1 to 5, 10,000 iterations each); for wallsFound the walls search from it (seeds 1 to
+ * 5, 20,000); for oneKind.lancegrass the Lancegrass search from it (seeds 1 to 5, 8,000). Each result is
+ * played as its gate plays the entry and compared line by line with the strongest registered game of
+ * the line: the round fails when a result would fail the gate, or does better on a line by more than
+ * GATES.searchSlackBites bites (a win where every registered game loses is more than the slack; a loss
+ * is never better). Then register what it found and judge the gates again. Run it for the levels a
+ * change touched, and for every level before a release tag; it is not part of gate T.
  */
-import { PLANTS } from '../data/plants.ts'
+import { DEFS } from '../data/defs.ts'
+import { lintTiers, minStepCost, tierWorth } from '../data/tiers.ts'
 import { TICK_RATE } from '../sim/constants.ts'
-import type { LevelDef, PlantId } from '../sim/types.ts'
-import { BUILDS, checkBuild, lateOf, lazyOf, wallBudget, type Build, type LevelBuilds } from './builds.ts'
+import type { Dare, GameDefs, LevelDef, PlantId } from '../sim/types.ts'
+import {
+  BUILDS,
+  checkBuild,
+  lateOf,
+  lazyOf,
+  wallBudget,
+  type Build,
+  type BuildEntry,
+  type LevelBuilds,
+  type Played,
+} from './builds.ts'
 import {
   play,
   type BonusPolicy,
   type BuildScript,
   type Outcome,
   type PlayOptions,
+  type Purchase,
   type Tactics,
 } from './play.ts'
 
@@ -99,7 +152,6 @@ export const GATES = {
   noMazeBitesBehind: 6,
   /** G1: a sample registered without a rush threshold tail-rushes with this many insects left. */
   tailRushBelow: 2,
-  reasonableBitesWithBonuses: 16,
   /** G2, a note and not a gate: a game that keeps this many bites without bonuses counts as flawless. */
   frugalBites: 19,
   tutorialBites: 12,
@@ -121,6 +173,13 @@ export const GATES = {
   peakInsects: 45,
   /** G7: the starting purse is cut in steps of this much dew to find what can be left unspent. */
   purseStep: 5,
+  /** D3: the dare build still earns the Dare with every insect at this hp scale. */
+  dareHpScale: 1.05,
+  /**
+   * balance:search: a result of its fixed round may win with at most this many bites more than the
+   * strongest registered game of the same gate line, on every line; more, and the registry is stale.
+   */
+  searchSlackBites: 1,
 } as const
 
 /** What differs from level to level. */
@@ -133,36 +192,93 @@ export interface LevelGates {
   /** G1: whether every no-maze game also has to end noMazeBitesBehind below reasonable. */
   noMazeBehind: boolean
   /**
-   * G2: reasonable without bonuses keeps at least, and at most, this many bites. The lower end is also
-   * the line a no-maze build stays under with its own hand-timed drops (sensibleFloor).
+   * G2: reasonable without bonuses keeps at least, and at most, this many bites; the window it gives is
+   * cut at crispBites - 1 and never starts under 12 (g2Window). The lower end is also the line a
+   * no-maze build stays under with its own hand-timed drops (sensibleFloor).
    */
   reasonableBites: [number, number]
-  /** G4: whether the level has to register a lanceOnly and an alternative build. */
+  /** G4: whether the level has to register a oneKind.lancegrass and an alternative build. */
   secondAnswer: boolean
+  /**
+   * T: the most games the balance run may play on this level, and the most step() calls: the first
+   * measured run plus half again (workBudget). No default: a level without an entry has none
+   * (LevelLimits), and gate T fails there and prints what it measured.
+   */
+  games: number
+  steps: number
 }
 
+/**
+ * What a level is held to: its own LEVEL_GATES entry, or the strictest reading, which has no budget for
+ * gate T (so that a new level cannot join the balance run unmeasured).
+ */
+export type LevelLimits = Omit<LevelGates, 'games' | 'steps'> & Partial<Pick<LevelGates, 'games' | 'steps'>>
+
+// The windows are the owner's, 12 to crispBites - 1, which is 16 on all three levels (Crisp 17); no level
+// narrows it. The budgets of gate T: games and step() calls of the balance pass of slice 0 (the dare
+// builds registered), plus half again.
 export const LEVEL_GATES: Record<string, LevelGates> = {
   // The tutorial level: nothing but the maze works, and the maze works comfortably.
   // It has Bramblet and Lancegrass only, so "Lancegrass alone" is every build there.
-  'first-furrow': { noMazeBites: -1, noMazeBehind: false, reasonableBites: [12, 20], secondAnswer: false },
-  'twin-burrows': { noMazeBites: 6, noMazeBehind: true, reasonableBites: [12, 18], secondAnswer: true },
-  rockery: { noMazeBites: 8, noMazeBehind: true, reasonableBites: [12, 18], secondAnswer: true },
+  'first-furrow': {
+    noMazeBites: -1,
+    noMazeBehind: false,
+    reasonableBites: [12, 16],
+    secondAnswer: false,
+    games: 95,
+    steps: 493_062,
+  },
+  'twin-burrows': {
+    noMazeBites: 6,
+    noMazeBehind: true,
+    reasonableBites: [12, 16],
+    secondAnswer: true,
+    games: 116,
+    steps: 1_654_808,
+  },
+  rockery: {
+    noMazeBites: 8,
+    noMazeBehind: true,
+    reasonableBites: [12, 16],
+    secondAnswer: true,
+    games: 153,
+    steps: 2_048_726,
+  },
 }
 
-/** A level without an entry is held to the strictest reading. */
-const DEFAULT_LEVEL_GATES: LevelGates = {
+/**
+ * A level without an entry is held to the strictest reading: every no-maze game has to lose, the
+ * window is 12 to crispBites - 1, a second answer is asked for, and gate T has no budget.
+ */
+const DEFAULT_LEVEL_GATES: LevelLimits = {
   noMazeBites: -1,
   noMazeBehind: true,
-  reasonableBites: [12, 18],
+  reasonableBites: [12, Infinity],
   secondAnswer: true,
+}
+
+/** The gates of a level: its own entry, or the strictest reading. */
+export function limitsOf(level: LevelDef): LevelLimits {
+  return LEVEL_GATES[level.id] ?? DEFAULT_LEVEL_GATES
 }
 
 /**
  * The least a sensible maze may keep on a level: the lower end of the G2 window. A no-maze build played
  * as found, with drops timed to the tick, has to keep fewer (where it does not have to lose outright).
  */
-export function sensibleFloor(limits: LevelGates): number {
+export function sensibleFloor(limits: LevelLimits): number {
   return limits.reasonableBites[0]
+}
+
+/**
+ * G2 (a): the bites the reasonable build may end with. 12 to crispBites - 1, so that the plain build
+ * never earns Crisp; a level's reasonableBites may narrow it and never widens it.
+ */
+export function g2Window(level: LevelDef, limits: LevelLimits): [number, number] {
+  return [
+    Math.max(limits.reasonableBites[0], DEFAULT_LEVEL_GATES.reasonableBites[0]),
+    Math.min(limits.reasonableBites[1], level.crispBites - 1),
+  ]
 }
 
 /** Every bonus policy: what a build that should lose is judged with. */
@@ -204,7 +320,8 @@ export interface LevelReport {
   purseSlack: number
 }
 
-function result(o: Outcome): string {
+/** How a game of a row ended, for the table. */
+export function result(o: Outcome): string {
   return o.won ? `won, ${o.bitesLeft} bites left` : `lost in wave ${o.lostInWave + 1}`
 }
 
@@ -219,15 +336,21 @@ function lostBy(o: Outcome, wave: number): boolean {
 
 /** The same script with `plant` wherever a Gumweed is bought (a Gumweed grown from a Bramblet stays one). */
 function gumweedAs(script: BuildScript, plant: PlantId): BuildScript {
-  const calms = script.calms.map((calm) =>
-    calm.flatMap((p) => {
+  const swap = (list: Purchase[]): Purchase[] =>
+    list.flatMap((p) => {
       if (p.type === 'place' && p.plant === 'gumweed') return [{ ...p, plant }]
       if (p.type === 'grow' && p.into === 'gumweed')
         return plant === 'bramblet' ? [] : [{ ...p, into: plant }]
       return [p]
-    }),
-  )
-  return { name: `${PLANTS[plant].name} for Gumweed`, calms }
+    })
+  const swapped: BuildScript = {
+    name: `${DEFS.plants[plant].name} for Gumweed`,
+    calms: script.calms.map(swap),
+  }
+  if (script.waves) {
+    swapped.waves = script.waves.map((w) => ({ onCall: swap(w.onCall), onSpawned: swap(w.onSpawned) }))
+  }
+  return swapped
 }
 
 /**
@@ -240,42 +363,155 @@ export function hardTactics(level: LevelDef, build: Build): Tactics {
   return tactics
 }
 
+/** Plays one game of a level under a row name: what evaluateLevel and the research round both hand in. */
+export type Player = (bot: string, script: BuildScript, options?: PlayOptions) => Outcome
+
+/**
+ * The games G1 plays of one no-maze sample: under every policy shopping in calm, under every policy
+ * with the tactics of a veteran, and as found when it carries drops of its own.
+ */
+export function noMazeGamesOf(level: LevelDef, build: Build, player: Player): NoMazeGame[] {
+  const games: NoMazeGame[] = []
+  const name = build.script.name
+  const hard = hardTactics(level, build)
+  const hardName = `${name} [mid${hard.rushBelow === undefined ? '' : ', rush'}]`
+  for (const bonuses of POLICIES) {
+    const plus = bonuses === 'none' ? '' : ` + ${bonuses}`
+    games.push({
+      bot: `${name}${plus}`,
+      outcome: player(`${name}${plus}`, build.script, { bonuses }),
+      asFound: false,
+    })
+    games.push({
+      bot: `${hardName}${plus}`,
+      outcome: player(`${hardName}${plus}`, build.script, { ...hard, bonuses }),
+      asFound: false,
+    })
+  }
+  // Its own tactics, drops and all, exactly as it was found.
+  if (build.tactics?.drops) {
+    games.push({
+      bot: `${name} [as found]`,
+      outcome: player(`${name} [as found]`, build.script, build.tactics),
+      asFound: true,
+    })
+  }
+  return games
+}
+
+/**
+ * The games G4 plays of a build that has to lose by wave 3: under every policy, and as found when it
+ * carries drops of its own. `options` is how the entry is played (the walls-only budget).
+ */
+export function hopelessGamesOf(build: Build, options: PlayOptions, player: Player): BotRow[] {
+  const name = build.script.name
+  const games = POLICIES.map((bonuses) => {
+    const bot = bonuses === 'none' ? name : `${name} + ${bonuses}`
+    return { bot, outcome: player(bot, build.script, { ...options, bonuses }) }
+  })
+  if (build.tactics?.drops) {
+    const bot = `${name} [as found]`
+    games.push({ bot, outcome: player(bot, build.script, { ...options, ...build.tactics }) })
+  }
+  return games
+}
+
+/** The line G4 holds a build that has to lose by wave 3 to, on its games. */
+export function judgeHopeless(name: string, games: BotRow[]): GateResult {
+  return {
+    gate: `G4 ${name} loses by wave ${GATES.hopelessByWave} under every bonus policy`,
+    ok: games.every((g) => lostBy(g.outcome, GATES.hopelessByWave)),
+    detail: `at best ${result(games.map((g) => g.outcome).reduce(furthest))}`,
+  }
+}
+
+/** G4's line on Lancegrass alone, against the reasonable game without bonuses. */
+export function judgeLance(lance: Outcome, reasonable: Outcome): GateResult {
+  const behind = reasonable.bitesLeft - bitesKept(lance)
+  const ratio = lance.dewSpent / Math.max(1, reasonable.dewSpent)
+  return {
+    gate: LANCE_GATE,
+    ok: behind >= GATES.lanceBitesBehind || ratio >= GATES.lanceDewRatio,
+    detail: `${result(lance)} for ${lance.dewSpent} dew; reasonable ${reasonable.bitesLeft} for ${reasonable.dewSpent}`,
+  }
+}
+
+const LANCE_GATE = `G4 oneKind.lancegrass keeps ${GATES.lanceBitesBehind} bites fewer than reasonable, or costs ${GATES.lanceDewRatio}x the dew`
+
+/**
+ * Every build a level registers, with the entry it is registered under, in the order the scripts were
+ * always checked: none, the walls-only samples, the no-maze samples, reasonable, then the rest.
+ */
+export function registered(builds: LevelBuilds): [BuildEntry, Build][] {
+  const out: [BuildEntry, Build][] = [
+    ['none', builds.none],
+    ['wallsOnly', builds.wallsOnly],
+  ]
+  if (builds.wallsFound) out.push(['wallsFound', builds.wallsFound])
+  for (const b of builds.wallExploits ?? []) out.push(['wallExploits', b])
+  if (builds.noMaze) out.push(['noMaze', builds.noMaze])
+  out.push(['noMazeFound', builds.noMazeFound])
+  for (const b of builds.exploits ?? []) out.push(['exploits', b])
+  out.push(['reasonable', builds.reasonable])
+  for (const [plant, b] of Object.entries(builds.oneKind ?? {})) {
+    if (b) out.push([`oneKind.${plant as PlantId}`, b])
+  }
+  if (builds.alternative) out.push(['alternative', builds.alternative])
+  if (builds.frugal) out.push(['frugal', builds.frugal])
+  for (const b of builds.cheapSamples ?? []) out.push(['cheapSamples', b])
+  for (const b of builds.tutorial ?? []) out.push(['tutorial', b])
+  if (builds.dare) out.push(['dare', builds.dare])
+  if (builds.crisp) out.push(['crisp', builds.crisp])
+  return out
+}
+
+/** The no-maze samples G1 judges: the hand-authored one, the searched one, every exploit. */
+export function noMazeSamplesOf(builds: LevelBuilds): Build[] {
+  return [...(builds.noMaze ? [builds.noMaze] : []), builds.noMazeFound, ...(builds.exploits ?? [])]
+}
+
+/** The walls-only samples G4 judges with the walls-only budget. */
+export function wallSamplesOf(builds: LevelBuilds): Build[] {
+  return [builds.wallsOnly, ...(builds.wallsFound ? [builds.wallsFound] : []), ...(builds.wallExploits ?? [])]
+}
+
+/** The row name of a Played build: its script's name, and the policy it plays when that is not none. */
+function playedName(build: Played): string {
+  const bonuses = build.options.bonuses ?? 'none'
+  return bonuses === 'none' ? build.script.name : `${build.script.name} + ${bonuses}`
+}
+
 /** Plays every bot on `level` and judges every gate. Deterministic: the same numbers give the same report. */
 export function evaluateLevel(
   level: LevelDef,
   builds: LevelBuilds | undefined = BUILDS[level.id],
 ): LevelReport {
   if (!builds) throw new Error(`no builds for level "${level.id}"`)
-  const limits = LEVEL_GATES[level.id] ?? DEFAULT_LEVEL_GATES
+  const limits = limitsOf(level)
   const rows: BotRow[] = []
   const gates: GateResult[] = []
   const gate = (name: string, ok: boolean, detail: string) => gates.push({ gate: name, ok, detail })
   const note = (name: string, detail: string) => gates.push({ gate: name, ok: true, note: true, detail })
-  const run = (bot: string, script: BuildScript, options: PlayOptions = {}): Outcome => {
+  /** Gate T: every game this evaluation plays, and the step() calls they cost. */
+  const work = { games: 0, steps: 0 }
+  const count = (outcome: Outcome) => {
+    work.games += 1
+    work.steps += outcome.stepped
+  }
+  const run: Player = (bot, script, options = {}) => {
     const outcome = play(level, script, options)
+    count(outcome)
     rows.push({ bot, outcome })
     return outcome
   }
-  /** One game per bonus policy, for a build that should lose. */
-  const runEvery = (bot: string, script: BuildScript, options: PlayOptions = {}): Outcome[] =>
-    POLICIES.map((bonuses) =>
-      run(bonuses === 'none' ? bot : `${bot} + ${bonuses}`, script, { ...options, bonuses }),
-    )
   const greedy: PlayOptions = { bonuses: 'greedy' }
   const isRockery = level.plants.includes('gumweed')
-  const noMazeSamples: Build[] = [builds.noMaze, builds.noMazeFound, ...(builds.exploits ?? [])]
-  const wallSamples: Build[] = [builds.wallsOnly]
-  if (builds.wallsFound) wallSamples.push(builds.wallsFound)
-  wallSamples.push(...(builds.wallExploits ?? []))
+  const lanceOnly = builds.oneKind?.lancegrass
 
-  // --- the scripts are what they say they are
-  const authored: Build[] = [builds.none, ...wallSamples, ...noMazeSamples, builds.reasonable]
-  if (builds.lanceOnly) authored.push(builds.lanceOnly)
-  if (builds.alternative) authored.push(builds.alternative)
-  if (builds.frugal) authored.push(builds.frugal)
-  authored.push(...(builds.cheapSamples ?? []))
-  for (const t of builds.tutorial ?? []) authored.push(t)
-  const problems = authored.flatMap((b) => checkBuild(level, b).map((p) => `${b.script.name}: ${p}`))
+  // --- the scripts are what they say they are, each held to the entry it is registered under
+  const problems = registered(builds).flatMap(([entry, b]) =>
+    checkBuild(level, b, entry).map((p) => `${b.script.name}: ${p}`),
+  )
   gate(
     'every script is legal and bends the trail as intended',
     problems.length === 0,
@@ -284,30 +520,34 @@ export function evaluateLevel(
   // An unsound script would throw halfway through a game; there is nothing more to measure.
   if (problems.length > 0) return { level, rows, gates, slowLearner: null, purseSlack: -1 }
 
-  /** Games of builds that are meant to win: G6 looks at all of them. */
+  /** Games of builds that are meant to win, without bonuses or with greedy: G6 looks at all of them. */
   const meantToWin: Outcome[] = []
-  const winner = (bot: string, script: BuildScript, options: PlayOptions = {}): Outcome => {
+  const winner: Player = (bot, script, options = {}) => {
     const outcome = run(bot, script, options)
     meantToWin.push(outcome)
     return outcome
   }
 
-  // --- G2: the reasonable build
-  const [least, most] = limits.reasonableBites
+  // --- G2: the reasonable build, and Crisp above it
   const reasonable = winner('reasonable', builds.reasonable.script)
-  gate(
-    most >= level.appleBites
-      ? `G2 reasonable wins with at least ${least} bites left`
-      : `G2 reasonable wins with ${least} to ${most} bites left`,
-    reasonable.won && reasonable.bitesLeft >= least && reasonable.bitesLeft <= most,
-    result(reasonable),
-  )
   const reasonableBonus = winner('reasonable + greedy', builds.reasonable.script, greedy)
-  gate(
-    `G2 reasonable with greedy bonuses wins with at least ${GATES.reasonableBitesWithBonuses}`,
-    reasonableBonus.won && reasonableBonus.bitesLeft >= GATES.reasonableBitesWithBonuses,
-    result(reasonableBonus),
-  )
+  gates.push(judgeWindow(level, limits, reasonable))
+  // Crisp may be shown by any policy, the forecast included: the smart run is not a game G6 judges.
+  const crispGames: BotRow[] = []
+  if (builds.crisp) {
+    const crisp = builds.crisp
+    const bot = playedName(crisp)
+    const player = crisp.options.bonuses === 'smart' ? run : winner
+    crispGames.push({ bot, outcome: player(bot, crisp.script, crisp.options) })
+  } else {
+    crispGames.push(
+      { bot: 'reasonable', outcome: reasonable },
+      { bot: 'reasonable + greedy', outcome: reasonableBonus },
+    )
+    const bot = 'reasonable + smart'
+    crispGames.push({ bot, outcome: run(bot, builds.reasonable.script, { bonuses: 'smart' }) })
+  }
+  gates.push(judgeCrisp(level, builds.crisp ? builds.crisp.script.name : 'reasonable', crispGames))
   gate(
     'G2 reasonable affords every purchase in the calm it is meant for',
     reasonable.retries.length === 0,
@@ -322,30 +562,28 @@ export function evaluateLevel(
     )
   }
   // "Not for free" is a note, not a gate (see the header): what the cheapest known flawless game costs,
-  // against what the reasonable build spends. Asked only where reasonable is held under a ceiling.
-  if (most < level.appleBites) {
-    const spends = `reasonable spends ${reasonable.dewSpent} for ${bitesKept(reasonable)}`
-    const frugalNote = `G2 not for free: the cheapest known game that keeps ${GATES.frugalBites} or more bites without bonuses`
-    if (builds.frugal) {
-      const frugal = winner(builds.frugal.script.name, builds.frugal.script)
-      const flawless = frugal.won && frugal.bitesLeft >= GATES.frugalBites
-      note(
-        frugalNote,
-        flawless
-          ? `${frugal.dewSpent} dew for ${frugal.bitesLeft}; ${spends}`
-          : `the frugal sample no longer keeps ${GATES.frugalBites} (${result(frugal)}): search it again`,
-      )
-    } else {
-      note(frugalNote, 'no frugal build is registered')
-    }
-    // Cheap mazes an exploit hunt once named, played on the data as it stands.
-    for (const sample of builds.cheapSamples ?? []) {
-      const outcome = run(sample.script.name, sample.script)
-      note(
-        `G2 not for free: ${sample.script.name}, a cheap maze an exploit hunt named`,
-        `${outcome.dewSpent} dew, ${result(outcome)}; ${spends}`,
-      )
-    }
+  // against what the reasonable build spends. On every level: the window always has a ceiling now.
+  const spends = `reasonable spends ${reasonable.dewSpent} for ${bitesKept(reasonable)}`
+  const frugalNote = `G2 not for free: the cheapest known game that keeps ${GATES.frugalBites} or more bites without bonuses`
+  if (builds.frugal) {
+    const frugal = winner(builds.frugal.script.name, builds.frugal.script)
+    const flawless = frugal.won && frugal.bitesLeft >= GATES.frugalBites
+    note(
+      frugalNote,
+      flawless
+        ? `${frugal.dewSpent} dew for ${frugal.bitesLeft}; ${spends}`
+        : `the frugal sample no longer keeps ${GATES.frugalBites} (${result(frugal)}): search it again`,
+    )
+  } else {
+    note(frugalNote, 'no frugal build is registered')
+  }
+  // Cheap mazes an exploit hunt once named, played on the data as it stands.
+  for (const sample of builds.cheapSamples ?? []) {
+    const outcome = run(sample.script.name, sample.script)
+    note(
+      `G2 not for free: ${sample.script.name}, a cheap maze an exploit hunt named`,
+      `${outcome.dewSpent} dew, ${result(outcome)}; ${spends}`,
+    )
   }
 
   // --- G3: a slow learner and a tougher swarm
@@ -365,40 +603,16 @@ export function evaluateLevel(
   )
 
   // --- G1: the maze must matter
-  const noMazeGames: NoMazeGame[] = []
-  const noMazeGame = (bot: string, build: Build, options: PlayOptions, asFound = false) => {
-    noMazeGames.push({ bot, outcome: run(bot, build.script, options), asFound })
-  }
-  for (const build of noMazeSamples) {
-    const name = build.script.name
-    const hard = hardTactics(level, build)
-    const hardName = `${name} [mid${hard.rushBelow === undefined ? '' : ', rush'}]`
-    for (const bonuses of POLICIES) {
-      const plus = bonuses === 'none' ? '' : ` + ${bonuses}`
-      noMazeGame(`${name}${plus}`, build, { bonuses })
-      noMazeGame(`${hardName}${plus}`, build, { ...hard, bonuses })
-    }
-    // Its own tactics, drops and all, exactly as it was found.
-    if (build.tactics?.drops) noMazeGame(`${name} [as found]`, build, build.tactics, true)
-  }
+  const noMazeGames = noMazeSamplesOf(builds).flatMap((build) => noMazeGamesOf(level, build, run))
   gates.push(...judgeNoMaze(limits, noMazeGames, reasonable))
 
   // --- G4: builds that must not work
   const hopeless: [Build, PlayOptions][] = [
     [builds.none, {}],
-    ...wallSamples.map((b): [Build, PlayOptions] => [b, { startDew: wallBudget(level) }]),
+    ...wallSamplesOf(builds).map((b): [Build, PlayOptions] => [b, { startDew: wallBudget(level) }]),
   ]
   for (const [build, options] of hopeless) {
-    const name = build.script.name
-    const outcomes = runEvery(name, build.script, options)
-    if (build.tactics?.drops) {
-      outcomes.push(run(`${name} [as found]`, build.script, { ...options, ...build.tactics }))
-    }
-    gate(
-      `G4 ${name} loses by wave ${GATES.hopelessByWave} under every bonus policy`,
-      outcomes.every((o) => lostBy(o, GATES.hopelessByWave)),
-      `at best ${result(outcomes.reduce(furthest))}`,
-    )
+    gates.push(judgeHopeless(build.script.name, hopelessGamesOf(build, options, run)))
   }
   if (!builds.wallsFound) {
     gate(
@@ -407,7 +621,9 @@ export function evaluateLevel(
       'no wallsFound build is registered',
     )
   }
-  const lazy = runEvery('lazy', lazyOf(builds.reasonable.script))
+  const lazy = POLICIES.map((bonuses) =>
+    run(bonuses === 'none' ? 'lazy' : `lazy + ${bonuses}`, lazyOf(builds.reasonable.script), { bonuses }),
+  )
   gate(
     'G4 lazy (the first third of reasonable, then nothing) loses under every bonus policy',
     lazy.every((o) => !o.won),
@@ -415,21 +631,13 @@ export function evaluateLevel(
   )
 
   // --- G4: more than one answer, and Lancegrass alone is not it
-  const lanceGate = `G4 lanceOnly keeps ${GATES.lanceBitesBehind} bites fewer than reasonable, or costs ${GATES.lanceDewRatio}x the dew`
-  if (builds.lanceOnly) {
-    const lance = run('lanceOnly', builds.lanceOnly.script)
-    const behind = reasonable.bitesLeft - bitesKept(lance)
-    const ratio = lance.dewSpent / Math.max(1, reasonable.dewSpent)
-    gate(
-      lanceGate,
-      behind >= GATES.lanceBitesBehind || ratio >= GATES.lanceDewRatio,
-      `${result(lance)} for ${lance.dewSpent} dew; reasonable ${reasonable.bitesLeft} for ${reasonable.dewSpent}`,
-    )
+  if (lanceOnly) {
+    gates.push(judgeLance(run('oneKind.lancegrass', lanceOnly.script), reasonable))
     // Shown, not gated: the comparison is made without bonuses, as it always was. With them the Shield
     // Bugs a Lancegrass maze cannot stop are exactly what one spray and one match are for.
-    run('lanceOnly + greedy', builds.lanceOnly.script, greedy)
+    run('oneKind.lancegrass + greedy', lanceOnly.script, greedy)
   } else if (limits.secondAnswer) {
-    gate(lanceGate, false, 'no lanceOnly build is registered')
+    gate(LANCE_GATE, false, 'no oneKind.lancegrass build is registered')
   }
   if (builds.alternative) {
     const alternative = winner('alternative', builds.alternative.script)
@@ -451,7 +659,7 @@ export function evaluateLevel(
     gate(
       `G4 Gumweed earns its cell: a Bramblet there keeps at least ${GATES.gumweedBites} bites fewer, and no other plant there keeps more`,
       reasonable.bitesLeft - bitesKept(bare) >= GATES.gumweedBites && beaten.length === 0,
-      `Bramblet ${bitesKept(bare)}, ${others.map((o) => `${PLANTS[o.plant].name} ${bitesKept(o.outcome)}`).join(', ')}; Gumweed ${reasonable.bitesLeft}`,
+      `Bramblet ${bitesKept(bare)}, ${others.map((o) => `${DEFS.plants[o.plant].name} ${bitesKept(o.outcome)}`).join(', ')}; Gumweed ${reasonable.bitesLeft}`,
     )
   }
   const seconds = reasonable.fightTicks / TICK_RATE
@@ -460,6 +668,21 @@ export function evaluateLevel(
     reasonable.won && seconds >= GATES.fightSecondsMin && seconds <= GATES.fightSecondsMax,
     `${seconds.toFixed(0)} s`,
   )
+
+  // --- D3 and D4a: the Dare can be earned, and is not free
+  if (level.dare) {
+    let dareGames: DareGames['dare'] = null
+    if (builds.dare) {
+      const build = builds.dare
+      const bot = playedName(build)
+      const toughBot = `${bot}, hp x${GATES.dareHpScale}`
+      const hpScale = (build.options.hpScale ?? 1) * GATES.dareHpScale
+      const plain = { bot, outcome: winner(bot, build.script, build.options) }
+      const tough = { bot: toughBot, outcome: winner(toughBot, build.script, { ...build.options, hpScale }) }
+      dareGames = { plain, tough }
+    }
+    gates.push(...judgeDare(level.dare, { dare: dareGames, reasonable, late }))
+  }
 
   // --- G5 and G6: what a fight looks like
   const deadAir = Math.max(reasonable.deadAirTicks, reasonableBonus.deadAirTicks) / TICK_RATE
@@ -475,7 +698,204 @@ export function evaluateLevel(
     `${peak}`,
   )
 
-  return { level, rows, gates, slowLearner: late, purseSlack: purseSlack(level, builds.reasonable.script) }
+  // --- L: the tiers of the tray
+  gates.push(judgeTiers(level.plants, DEFS))
+
+  // --- T: the work this level costs, its last games (the purse slack of G7) included
+  const slack = purseSlack(level, builds.reasonable.script, count)
+  gates.push(judgeWork(limits, work.games, work.steps))
+
+  return { level, rows, gates, slowLearner: late, purseSlack: slack }
+}
+
+/** G2 (a): the reasonable game without bonuses ends inside the window, under Crisp. */
+export function judgeWindow(level: LevelDef, limits: LevelLimits, reasonable: Outcome): GateResult {
+  const [least, most] = g2Window(level, limits)
+  return {
+    gate: `G2 reasonable wins with ${least} to ${most} bites left, under Crisp (${level.crispBites})`,
+    ok: reasonable.won && reasonable.bitesLeft >= least && reasonable.bitesLeft <= most,
+    detail: result(reasonable),
+  }
+}
+
+/**
+ * G2 (b): Crisp can be earned. `games` are the crisp build's games (reasonable under every policy where
+ * the level registers no crisp build); the best of them has to win with crispBites or more, and the
+ * line names it, so the policy that got there can be read.
+ */
+export function judgeCrisp(level: LevelDef, build: string, games: BotRow[]): GateResult {
+  let best: BotRow | null = null
+  for (const game of games) {
+    if (best === null || furthest(best.outcome, game.outcome) !== best.outcome) best = game
+  }
+  const ok = best !== null && best.outcome.won && best.outcome.bitesLeft >= level.crispBites
+  return {
+    gate: `G2 Crisp can be earned: ${build} wins with at least ${level.crispBites} bites left under some bonus policy`,
+    ok,
+    detail:
+      best === null
+        ? 'no game was played'
+        : ok
+          ? `${best.bot}: ${result(best.outcome)}`
+          : `at best ${best.bot}: ${result(best.outcome)}`,
+  }
+}
+
+/** What D3 and D4a read: the dare build's games (null when none is registered) and the plain games. */
+export interface DareGames {
+  dare: { plain: BotRow; tough: BotRow } | null
+  /** reasonable without bonuses, and late with greedy bonuses: the plain builds D4a holds. */
+  reasonable: Outcome
+  late: Outcome
+}
+
+/** A Dare in the words of the table. */
+export function dareWords(dare: Dare): string {
+  switch (dare.kind) {
+    case 'maxPlants':
+      return `at most ${dare.count} ${dare.attackersOnly ? 'attackers' : 'plants'}`
+    case 'maxDew':
+      return `at most ${dare.amount} dew`
+    case 'maxBonuses':
+      return `at most ${dare.count} ${dare.bonus ?? 'bonus'} drops`
+    case 'neverSell':
+      return 'never dig up a plant'
+    case 'minRushes':
+      return `at least ${dare.count} rushes`
+  }
+}
+
+/** Won with the Dare held: the Dare star of the run. */
+function holds(o: Outcome): boolean {
+  return o.won && o.stars.dare
+}
+
+/** A game and where its Dare stood at the end. */
+function dareDetail(bot: string, o: Outcome): string {
+  const status = o.dare ? `, Dare ${o.dare.state} (${o.dare.value} of ${o.dare.limit})` : ''
+  return `${bot}: ${result(o)}${status}`
+}
+
+/**
+ * D3 and D4a on the games of one level. D3: the dare build wins holding the Dare, at its own hp and at
+ * GATES.dareHpScale x. D4a (maxPlants, maxDew): neither the reasonable game nor the late game with
+ * greedy bonuses wins holding it. A Dare whose "not free" gate lands in a later slice fails here.
+ */
+export function judgeDare(dare: Dare, games: DareGames): GateResult[] {
+  const words = dareWords(dare)
+  const d3 = `D3 the Dare (${words}) can be earned: the dare build wins holding it, also at ${GATES.dareHpScale}x hp`
+  const out: GateResult[] = []
+  if (games.dare === null) {
+    out.push({ gate: d3, ok: false, detail: 'no dare build is registered' })
+  } else {
+    const { plain, tough } = games.dare
+    out.push({
+      gate: d3,
+      ok: holds(plain.outcome) && holds(tough.outcome),
+      detail: `${dareDetail(plain.bot, plain.outcome)}; ${dareDetail(tough.bot, tough.outcome)}`,
+    })
+  }
+  const d4 = `D4a the Dare (${words}) is not free: neither reasonable nor late + greedy wins holding it`
+  if (dare.kind === 'maxPlants' || dare.kind === 'maxDew') {
+    out.push({
+      gate: d4,
+      ok: !holds(games.reasonable) && !holds(games.late),
+      detail: `${dareDetail('reasonable', games.reasonable)}; ${dareDetail('late + greedy', games.late)}`,
+    })
+  } else {
+    // minRushes has its half of D4a from slice 5 on, the abstentions gate D4b from slice 4 on.
+    const by = dare.kind === 'minRushes' ? 'D4a with rush windows (slice 5)' : 'D4b (slice 4)'
+    out.push({
+      gate: `D4 the Dare (${words}) is not free`,
+      ok: false,
+      detail: `a ${dare.kind} Dare is judged by ${by}, which this harness does not have yet`,
+    })
+  }
+  return out
+}
+
+/** Every step above tier 1 of the plants named, with the lint's least price for it. */
+function tierSteps(plants: readonly PlantId[], defs: GameDefs) {
+  return plants.flatMap((id) => {
+    const tiers = defs.plants[id].tiers
+    return tiers.slice(1).map((tier, i) => ({
+      plant: defs.plants[id].name,
+      tier: i + 2,
+      cost: tier.cost,
+      gain: tierWorth(tier.attack) - tierWorth(tiers[i]!.attack),
+      least: minStepCost(tiers[0]!, tiers[i]!.attack, tier.attack),
+    }))
+  })
+}
+
+/** L: no tier step of the plants named pays more per dew than their tier 1 (lintTiers). */
+export function judgeTiers(plants: readonly PlantId[], defs: GameDefs): GateResult {
+  const problems = plants.flatMap((id) => lintTiers(defs.plants[id].name, defs.plants[id].tiers))
+  const steps = tierSteps(plants, defs)
+  let detail = problems.join('; ')
+  if (problems.length === 0) {
+    const tightest = steps.reduce<(typeof steps)[number] | null>(
+      (a, s) => (a === null || s.cost - s.least < a.cost - a.least ? s : a),
+      null,
+    )
+    detail =
+      tightest === null
+        ? 'no plant of the tray has a tier above the first'
+        : `${steps.length} steps hold; the tightest, ${tightest.plant} tier ${tightest.tier}, costs ${tightest.cost} for a least of ${tightest.least}`
+  }
+  return {
+    gate: 'L tier lint: no tier step of the tray pays more per dew than tier 1',
+    ok: problems.length === 0,
+    detail,
+  }
+}
+
+const round2 = (n: number) => String(Math.round(n * 100) / 100)
+
+/** The lint's table for every plant of the definitions (tier-lint.md, section 2): what run.ts prints. */
+export function tierTable(defs: GameDefs): string {
+  const lines = [
+    ['plant', 'tier 1: price, worth, per dew', 'tier 2: gain, least, price', 'tier 3: gain, least, price'],
+  ]
+  for (const id of Object.keys(defs.plants) as PlantId[]) {
+    const plant = defs.plants[id]
+    const first = plant.tiers[0]!
+    const worth = tierWorth(first.attack)
+    const steps = tierSteps([id], defs)
+    const step = (tier: number) => {
+      const s = steps.find((x) => x.tier === tier)
+      return s ? `+${round2(s.gain)}, ${s.least}, ${s.cost}` : `no tier ${tier}`
+    }
+    lines.push([
+      plant.name,
+      `${first.cost}, ${round2(worth)}, ${round2(worth / first.cost)}`,
+      step(2),
+      step(3),
+    ])
+  }
+  return table(lines)
+}
+
+/** A gate T budget: the first measured run plus half again (levels.md, gate T). */
+export function workBudget(measured: number): number {
+  return Math.ceil(measured * 1.5)
+}
+
+/** T: the games and step() calls of a level's balance run against its budgets. */
+export function judgeWork(limits: LevelLimits, games: number, steps: number): GateResult {
+  const measured = `${games} games, ${steps} step() calls`
+  if (limits.games === undefined || limits.steps === undefined) {
+    return {
+      gate: 'T work: the balance run stays inside the budgets of LEVEL_GATES (games, steps)',
+      ok: false,
+      detail: `no budget is set; measured ${measured} (the first run plus half again: ${workBudget(games)} and ${workBudget(steps)})`,
+    }
+  }
+  return {
+    gate: `T work: at most ${limits.games} games and ${limits.steps} step() calls`,
+    ok: games <= limits.games && steps <= limits.steps,
+    detail: measured,
+  }
 }
 
 /** The game that got furthest (the first of equals), or null when there is none. */
@@ -492,7 +912,7 @@ function strongest(games: NoMazeGame[]): NoMazeGame | null {
  * as found against the sensible band, and (where the level asks for it) every game against the margin
  * below `reasonable`, the reasonable build's game without bonuses. Each line names its strongest row.
  */
-export function judgeNoMaze(limits: LevelGates, games: NoMazeGame[], reasonable: Outcome): GateResult[] {
+export function judgeNoMaze(limits: LevelLimits, games: NoMazeGame[], reasonable: Outcome): GateResult[] {
   /** Bites of the strongest game: -1 when every one of them loses. */
   const kept = (game: NoMazeGame | null) => (game !== null && game.outcome.won ? game.outcome.bitesLeft : -1)
   const row = (game: NoMazeGame, among: NoMazeGame[]) =>
@@ -544,13 +964,19 @@ export function judgeNoMaze(limits: LevelGates, games: NoMazeGame[], reasonable:
  * How much of the starting purse the reasonable build can do without: the purse is cut in steps of
  * GATES.purseStep until the build (no bonuses, buying each purchase as soon as it can) first loses.
  * A first-time player wastes dew before anything else; this is how much the level lets them waste.
+ * `count` hears every game it plays (gate T).
  */
-export function purseSlack(level: LevelDef, script: BuildScript): number {
-  if (!play(level, script).won) return -1
+export function purseSlack(level: LevelDef, script: BuildScript, count?: (o: Outcome) => void): number {
+  const game = (options: PlayOptions = {}): boolean => {
+    const outcome = play(level, script, options)
+    count?.(outcome)
+    return outcome.won
+  }
+  if (!game()) return -1
   let slack = 0
   while (
     slack + GATES.purseStep <= level.startDew &&
-    play(level, script, { startDew: level.startDew - slack - GATES.purseStep }).won
+    game({ startDew: level.startDew - slack - GATES.purseStep })
   ) {
     slack += GATES.purseStep
   }
@@ -558,19 +984,32 @@ export function purseSlack(level: LevelDef, script: BuildScript): number {
 }
 
 /** The outcome that got further: a win over a loss, then more bites, then the later wave. */
-function furthest(a: Outcome, b: Outcome): Outcome {
+export function furthest(a: Outcome, b: Outcome): Outcome {
   if (a.won !== b.won) return a.won ? a : b
   if (a.won) return a.bitesLeft >= b.bitesLeft ? a : b
   return a.lostInWave >= b.lostInWave ? a : b
 }
 
 /**
- * G7, the gates that look across levels: in campaign order a level is never kinder to a first-time
- * player than the one before it. Two measures, because one alone can be met by accident: the bites the
- * slow learner keeps (late with greedy bonuses), and the dew of the starting purse the reasonable build
- * can leave unspent and still win.
+ * G7, the gates that look across levels: in campaign order, inside each area, a level is never kinder
+ * to a first-time player than the one before it. Two measures, because one alone can be met by
+ * accident: the bites the slow learner keeps (late with greedy bonuses), and the dew of the starting
+ * purse the reasonable build can leave unspent and still win. Across an area border neither is judged:
+ * the first level of an area introduces something and may be gentler than the last level before it.
  */
 export function evaluateCurve(reports: LevelReport[]): GateResult[] {
+  const areas: number[] = []
+  for (const r of reports) if (!areas.includes(r.level.area)) areas.push(r.level.area)
+  return areas.flatMap((area) =>
+    curveOf(
+      area,
+      reports.filter((r) => r.level.area === area),
+    ),
+  )
+}
+
+/** The two lines of G7 on the levels of one area, in campaign order. */
+function curveOf(area: number, reports: LevelReport[]): GateResult[] {
   const names = (values: number[]) =>
     reports.map((r, i) => `${r.level.name} ${values[i]! < 0 ? 'not played' : values[i]}`).join(', ')
   const neverRises = (values: number[]) => {
@@ -582,12 +1021,12 @@ export function evaluateCurve(reports: LevelReport[]): GateResult[] {
   const slack = reports.map((r) => r.purseSlack)
   return [
     {
-      gate: 'G7 the curve rises: late with greedy bonuses keeps no more bites on a later level',
+      gate: `G7 the curve rises inside area ${area}: late with greedy bonuses keeps no more bites on a later level`,
       ok: neverRises(kept),
       detail: names(kept),
     },
     {
-      gate: 'G7 the curve rises: reasonable can leave no more of its purse unspent on a later level',
+      gate: `G7 the curve rises inside area ${area}: reasonable can leave no more of its purse unspent on a later level`,
       ok: neverRises(slack),
       detail: names(slack),
     },
@@ -596,7 +1035,7 @@ export function evaluateCurve(reports: LevelReport[]): GateResult[] {
 
 // --- the table -------------------------------------------------------------------------------------------
 
-function table(lines: string[][]): string {
+export function table(lines: string[][]): string {
   const widths: number[] = []
   for (const line of lines) line.forEach((cell, i) => (widths[i] = Math.max(widths[i] ?? 0, cell.length)))
   return lines

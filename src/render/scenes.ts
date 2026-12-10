@@ -3,9 +3,10 @@
  * the real renderer, one per situation the player meets. A development tool, not part of the game.
  *
  *   dev/scene.html?scene=battle          calm | maze | battle | crowd | ghost-ok | ghost-bad |
- *                                        ghost-grow | ghost-spray | ghost-fire | selected | bitten | hints
+ *                                        ghost-grow | ghost-spray | ghost-fire | ghost-dare | selected |
+ *                                        bitten | hints | tiers | paving
  *                                        and, made to be stepped: pop | thrust | lash | death | bloom |
- *                                        ignite | gaits
+ *                                        ignite | gaits | upgrade | undo
  *   &freeze=1     stop time after the scene is set up, for repeatable screenshots
  *   &advance=N    frozen: then play N more frames of 1/60 s, clock, hit-stop and all, and stop again
  *   &touch=1      aim with a finger: crosshair and bubble
@@ -23,6 +24,9 @@
  * cannot refuse a step of the set-up; e2e/scenes.spec.ts sets every scene up on every run. Some copies
  * also have other waves, because no real wave puts every species on the field at once. Nothing in a
  * world is ever written by hand; scenes are reached with commands and step().
+ *
+ * Two things no shipping level has yet are staged the same way: tiers on a copy without the level's
+ * tier cap, and paving on a copy of Rockery with flagstones laid over some of its soil (paved()).
  */
 import { LEVELS, wave } from '../data/levels.ts'
 import { TICK_DT, TICK_RATE } from '../sim/constants.ts'
@@ -30,10 +34,15 @@ import {
   checkBonus,
   checkGrow,
   checkPlace,
+  checkSell,
+  checkUpgrade,
   cloneWorld,
   createWorld,
+  plantAtCell,
   plantCoverage,
   step,
+  topTier,
+  wouldBreakDare,
 } from '../sim/index.ts'
 import type { BonusId, Command, LevelDef, PlantId, SimEvent, World } from '../sim/types.ts'
 import { cellCentreToScreen, fitCamera, gridToScreen } from './camera.ts'
@@ -48,6 +57,8 @@ interface Scene {
   /** The aimed item, worked out afresh every frame because the world moves under it. */
   ghost?: (world: World) => Ghost | null
   selectedPlant?: number
+  /** The next tier's cells of the selected plant, as the shell hands them (ViewState.upgradePreview). */
+  upgradePreview?: (world: World) => number[] | null
   hintCells?: number[]
   /** Ticks to play through the renderer before freezing, so effects are caught in mid-air. */
   warmup?: number
@@ -67,8 +78,10 @@ interface SceneHook {
   /** Where the sim has each insect (the middle of the trail), on screen. */
   insects(): { id: number; kind: string; x: number; y: number }[]
   /** `struck` is the number of ticks since the plant last attacked, or -1. */
-  plants(): { id: number; kind: string; x: number; y: number; struck: number }[]
+  plants(): { id: number; kind: string; tier: number; x: number; y: number; struck: number }[]
   apple: { x: number; y: number }
+  /** The centre on screen of every cell of the level's map drawn with `char` ('=' paving, '.' soil). */
+  ground(char: string): { x: number; y: number }[]
   /** Where and on which tick insects died since the freeze, so a strip can be aimed at a death. */
   deaths: { x: number; y: number; tick: number; kind: string }[]
 }
@@ -94,6 +107,26 @@ function staged(id: string): LevelDef {
       { id: 'fire', charges: 9 },
     ],
   }
+}
+
+/**
+ * A staged bed where every plant may reach its own top tier, with the dew for it. The three shipping
+ * levels cap the tier at 1; the cap is taken off the copy (an absent maxTier means no cap).
+ */
+function uncapped(id: string): LevelDef {
+  const { maxTier: _cap, ...open } = staged(id)
+  return { ...open, startDew: 5000 }
+}
+
+/** A staged bed with flagstones laid over the soil cells `cells` ([x, y] each). */
+function paved(id: string, cells: readonly (readonly [number, number])[]): LevelDef {
+  const base = staged(id)
+  const rows = base.terrain.map((row) => [...row])
+  for (const [x, y] of cells) {
+    must(rows[y]?.[x] === '.', `(${x}, ${y}) is not soil to pave`)
+    rows[y]![x] = '='
+  }
+  return { ...base, terrain: rows.map((row) => row.join('')) }
 }
 
 function must(condition: boolean, what: string): void {
@@ -153,21 +186,52 @@ function untilBefore(world: World, wanted: (e: SimEvent) => boolean, lead: numbe
   world.events.length = 0
 }
 
+/**
+ * Raises the plant on (x, y) to `tier`, one upgrade a tick, and waits out the pop. Each step is checked:
+ * a command the sim does not know is dropped without a word, and the scene would show tier 1.
+ */
+function raise(world: World, x: number, y: number, tier: number): void {
+  for (let guard = 0; guard < 3 && (plantAtCell(world, x, y)?.tier ?? tier) < tier; guard++) {
+    act(world, [{ type: 'upgrade', x, y }])
+  }
+  must(plantAtCell(world, x, y)?.tier === tier, `the plant on (${x}, ${y}) did not reach tier ${tier}`)
+  for (let i = 0; i < 12; i++) step(world)
+  world.events.length = 0
+}
+
+/** The aimed plant as the shell builds it: a ghost is always tier 1, and wears the star as the sim says. */
 function plantGhost(world: World, kind: PlantId, x: number, y: number): Ghost {
+  const check = checkPlace(world, kind, x, y)
   return {
     kind: 'plant',
     plant: kind,
     x,
     y,
-    check: checkPlace(world, kind, x, y),
-    coverage: plantCoverage(world, kind, x, y),
+    check,
+    coverage: plantCoverage(world, kind, x, y, 1),
     grow: false,
     growOk: false,
+    breaksDare: check.ok && wouldBreakDare(world, { type: 'place', plant: kind, x, y }),
   }
 }
 
 function bonusGhost(world: World, bonus: BonusId, x: number, y: number): Ghost {
-  return { kind: 'bonus', bonus, x, y, check: checkBonus(world, bonus, x, y) }
+  const check = checkBonus(world, bonus, x, y)
+  return {
+    kind: 'bonus',
+    bonus,
+    x,
+    y,
+    check,
+    breaksDare: check.ok && wouldBreakDare(world, { type: 'bonus', bonus, x, y }),
+  }
+}
+
+/** The cells the plant `id` would cover one tier up, or null when it has no upgrade on offer. */
+function nextTierCells(world: World, id: number): number[] | null {
+  const plant = world.plants.find((p) => p.id === id)
+  if (!plant || plant.tier >= topTier(world, plant.kind)) return null
+  return plantCoverage(world, plant.kind, plant.x, plant.y, plant.tier + 1)
 }
 
 /** Twin Burrows with a two-fold maze: both trails are pulled round the pond past the same attackers. */
@@ -379,16 +443,20 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
     return {
       world,
       showTrail: true,
-      ghost: (w) => ({
-        kind: 'plant',
-        plant: 'coilvine',
-        x: 3,
-        y: 3,
-        check: checkPlace(w, 'coilvine', 3, 3),
-        coverage: plantCoverage(w, 'coilvine', 3, 3),
-        grow: true,
-        growOk: checkGrow(w, 3, 3, 'coilvine').ok,
-      }),
+      ghost: (w) => {
+        const growOk = checkGrow(w, 3, 3, 'coilvine').ok
+        return {
+          kind: 'plant',
+          plant: 'coilvine',
+          x: 3,
+          y: 3,
+          check: checkPlace(w, 'coilvine', 3, 3),
+          coverage: plantCoverage(w, 'coilvine', 3, 3, 1),
+          grow: true,
+          growOk,
+          breaksDare: growOk && wouldBreakDare(w, { type: 'grow', x: 3, y: 3, into: 'coilvine' }),
+        }
+      },
     }
   },
 
@@ -415,6 +483,115 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
     until(world, () => world.insects.length >= 4, 'no insects came')
     must(checkBonus(world, 'fire', 1, 4).ok, 'fire cannot be dropped')
     return { world, showTrail: true, ghost: (w) => bonusGhost(w, 'fire', 1, 4) }
+  },
+
+  'ghost-dare': () => {
+    // A Dare of the scene's own, at its limit, in the middle of a wave (in calm nothing is committed,
+    // so nothing breaks): the next plant would go through and break it, and its ghost wears the
+    // cracked star beside the tick.
+    const walls: [PlantId, number, number][] = [
+      ['bramblet', 3, 0],
+      ['bramblet', 3, 1],
+      ['bramblet', 3, 2],
+    ]
+    const world = createWorld({
+      ...staged('twin-burrows'),
+      dare: { kind: 'maxPlants', count: walls.length },
+    })
+    plant(world, walls)
+    act(world, [{ type: 'call' }])
+    until(world, () => world.insects.length >= 2, 'no insects came')
+    // Beside the hedge and off both trails, where roots hold lets a plant in during a fight.
+    const [x, y] = [4, 1]
+    must(checkPlace(world, 'lancegrass', x, y).ok, 'the placement that breaks the Dare is not legal')
+    must(
+      wouldBreakDare(world, { type: 'place', plant: 'lancegrass', x, y }),
+      'the placement does not break the Dare',
+    )
+    return { world, showTrail: true, ghost: (w) => plantGhost(w, 'lancegrass', x, y) }
+  },
+
+  tiers: () => {
+    // Every attacker at every tier it has, side by side; each tier-3 plant has a hedge planted under
+    // it afterwards (a pip must not end up under a neighbour drawn later). A fourth Lancegrass, at
+    // tier 2 with a clear row and column, is selected: its coverage is tinted and the cells its next
+    // tier would add are outlined.
+    const world = createWorld(uncapped('rockery'))
+    const rows: [PlantId, number, number][] = [
+      ['lancegrass', 0, 5],
+      ['coilvine', 8, 5],
+      ['gumweed', 8, 7],
+    ]
+    const stand: [PlantId, number, number][] = [['lancegrass', 6, 1]]
+    for (const [kind, x, y] of rows) {
+      must(topTier(world, kind) >= 3, `${kind} has no third tier to show`)
+      for (let tier = 1; tier <= 3; tier++) stand.push([kind, x + (tier - 1) * 2, y])
+    }
+    plant(world, stand)
+    for (const [, x, y] of rows) {
+      raise(world, x + 2, y, 2)
+      raise(world, x + 4, y, 3)
+    }
+    raise(world, 6, 1, 2)
+    plant(
+      world,
+      rows.map(([, x, y]): [PlantId, number, number] => ['bramblet', x + 4, y + 1]),
+    )
+    const lance = plantAtCell(world, 6, 1)
+    must(lance !== null && lance.tier === 2, 'no tier-2 Lancegrass to select')
+    const id = lance!.id
+    const next = nextTierCells(world, id)
+    must(next !== null, 'the selected plant has no upgrade on offer')
+    const now = plantCoverage(world, 'lancegrass', 6, 1, 2)
+    must(
+      next!.some((c) => !now.includes(c)),
+      'the next tier adds no cell to outline',
+    )
+    return { world, showTrail: true, selectedPlant: id, upgradePreview: (w) => nextTierCells(w, id) }
+  },
+
+  paving: () => {
+    // Flagstones in the gap of each rock bar and down the middle: ground the trail crosses and nothing
+    // is planted in. The ghost stands on a flagstone and is refused like one on a rock; the Lancegrass
+    // beside the path strikes along it, because a line passes over paving.
+    const flags: [number, number][] = [
+      [5, 3],
+      [6, 3],
+      [7, 3],
+      [6, 4],
+      [6, 5],
+      [6, 6],
+      [5, 7],
+      [6, 7],
+      [7, 7],
+      [4, 8],
+      [8, 8],
+    ]
+    const world = createWorld(paved('rockery', flags))
+    plant(world, [
+      ['bramblet', 0, 3],
+      ['bramblet', 1, 3],
+      ['bramblet', 11, 3],
+      ['bramblet', 12, 3],
+      ['lancegrass', 3, 4],
+      ['bramblet', 4, 5],
+      ['bramblet', 8, 5],
+      ['coilvine', 8, 4],
+    ])
+    const cols = world.cols
+    const isFlag = (cell: number): boolean => flags.some(([x, y]) => y * cols + x === cell)
+    must(
+      world.routes.every((route) => route.some(isFlag)),
+      'a trail does not cross the paving',
+    )
+    const onFlag = checkPlace(world, 'bramblet', 6, 5)
+    must(!onFlag.ok && onFlag.reason === 'terrain', 'a flagstone can be planted on')
+    const lance = plantAtCell(world, 3, 4)
+    must(
+      lance !== null && plantCoverage(world, 'lancegrass', 3, 4, 1).some(isFlag),
+      'no line passes over paving',
+    )
+    return { world, showTrail: true, ghost: (w) => plantGhost(w, 'bramblet', 6, 5) }
   },
 
   selected: () => {
@@ -502,6 +679,43 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
     return { world, showTrail: true, warmup: 30, cue: [{ type: 'bonus', bonus: 'fire', x: 1, y: 6 }] }
   },
 
+  upgrade: () => {
+    // Three attackers at tier 1; the cue raises each a tier: the pop, the leaf bits, the new pip.
+    const world = createWorld(uncapped('rockery'))
+    plant(world, [
+      ['lancegrass', 5, 5],
+      ['coilvine', 6, 5],
+      ['gumweed', 7, 5],
+    ])
+    for (const x of [5, 6, 7]) must(checkUpgrade(world, x, 5).ok, `the plant on (${x}, 5) cannot be upgraded`)
+    const cue: Command[] = [5, 6, 7].map((x) => ({ type: 'upgrade', x, y: 5 }))
+    return { world, showTrail: true, cue }
+  },
+
+  undo: () => {
+    // A wall that stood through a call is grown, an old Lancegrass is raised twice and one that stood
+    // through the call at tier 2 is raised once, all in this calm. The cue takes all three back with one
+    // 'sell' each: the Coilvine shrinks into its Bramblet, the first Lancegrass drops both pips, the
+    // second drops its newest and keeps the other one still, and the dew flies home.
+    const waves = [wave('1A'), wave('1A')]
+    const world = createWorld({ ...uncapped('rockery'), waves })
+    plant(world, [
+      ['bramblet', 5, 5],
+      ['lancegrass', 6, 5],
+      ['lancegrass', 7, 5],
+    ])
+    raise(world, 6, 5, 2)
+    act(world, [{ type: 'call' }])
+    until(world, () => world.phase === 'calm', 'the first wave never ended')
+    act(world, [{ type: 'grow', x: 5, y: 5, into: 'coilvine' }])
+    raise(world, 6, 5, 3)
+    raise(world, 7, 5, 3)
+    for (const x of [5, 6, 7]) must(checkSell(world, x, 5).undo, `the sell on (${x}, 5) is not an undo`)
+    must(checkSell(world, 6, 5).becomes?.tier === 2, 'the sell on (6, 5) does not go back to tier 2')
+    const cue: Command[] = [5, 6, 7].map((x) => ({ type: 'sell', x, y: 5 }))
+    return { world, showTrail: true, cue }
+  },
+
   gaits: () => {
     // One of each species on an open bed, so every gait can be watched without a crowd round it.
     const waves = [wave('1S', '1A+3.2', '1P+4.4', '1R+6.4')]
@@ -538,7 +752,7 @@ const bench = params.get('bench') === '1'
 const FROZEN_TIME = 2.3
 
 /** Scenes that restart when their fight is over, so the page never goes quiet. */
-const SCENES_THAT_FIGHT = new Set(['battle', 'crowd', 'ghost-spray', 'ghost-fire', 'bitten'])
+const SCENES_THAT_FIGHT = new Set(['battle', 'crowd', 'ghost-spray', 'ghost-fire', 'ghost-dare', 'bitten'])
 
 function fit(world: World): Camera {
   const width = window.innerWidth
@@ -589,6 +803,7 @@ function start(): void {
       // A finger covers the cell it points at: a little below and right of its centre.
       pointer: target ? { x: target.x + 4, y: target.y + 6 } : null,
       selectedPlant: scene.selectedPlant ?? -1,
+      upgradePreview: scene.upgradePreview ? scene.upgradePreview(scene.world) : null,
       hintCells: scene.hintCells ?? [],
       showTrail: scene.showTrail,
       dewAnchor: { x: 28, y: 20 },
@@ -703,6 +918,10 @@ function start(): void {
       advance,
       deaths,
       point: (gx, gy) => gridToScreen(camera, gx, gy),
+      ground: (char) =>
+        scene.world.level.terrain.flatMap((row, y) =>
+          [...row].flatMap((ch, x) => (ch === char ? [gridToScreen(camera, x + 0.5, y + 0.5)] : [])),
+        ),
       get cell() {
         return camera.cell
       },
@@ -712,6 +931,7 @@ function start(): void {
         scene.world.plants.map((p) => ({
           id: p.id,
           kind: p.kind,
+          tier: p.tier,
           ...gridToScreen(camera, p.x + 0.5, p.y + 0.5),
           struck: p.lastAttackTick < 0 ? -1 : scene.world.tick - p.lastAttackTick,
         })),

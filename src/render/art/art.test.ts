@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TEST_DEFS } from '../../sim/fixtures.ts'
-import type { BonusId, InsectId, PlantId } from '../../sim/types.ts'
+import type { BonusId, Dare, FeatureId, InsectId, PlantId } from '../../sim/types.ts'
+import type { InsectTrait } from '../../ui/types.ts'
 import { INSECT_ACCENT, PALETTE } from '../palette.ts'
 import {
   APPLE_STAGES,
   appleBiteStage,
   appleIcon,
   bonusIcon,
+  dareIcon,
   dewIcon,
   drawApple,
   drawBonusIcon,
@@ -15,10 +17,16 @@ import {
   drawInsect,
   drawPlant,
   drawRock,
+  drawStar,
+  featureIcon,
   insectIcon,
+  lockIcon,
   plantIcon,
+  starIcon,
+  traitIcon,
 } from './index.ts'
 import { lanceLength, lashOut } from './plants.ts'
+import { crackedStar } from './props.ts'
 import { popScale } from './shared.ts'
 
 // The roster of the frozen fixtures; the art covers every species, plant and bonus there is.
@@ -26,6 +34,26 @@ const PLANT_IDS = Object.keys(TEST_DEFS.plants) as PlantId[]
 const INSECT_IDS = Object.keys(TEST_DEFS.insects) as InsectId[]
 const BONUS_IDS = Object.keys(TEST_DEFS.bonuses) as BonusId[]
 const size = (kind: InsectId): number => TEST_DEFS.insects[kind].size
+
+// The marks of the full game. Each list is written as a record over its union, so a member added to
+// the contract does not compile here until it is listed, and then it must have a drawing.
+const FEATURE_IDS = Object.keys({
+  rush: true,
+  paving: true,
+  tier2: true,
+  tier3: true,
+  stars: true,
+} satisfies Record<FeatureId, true>) as FeatureId[]
+/** The HUD's own union (src/ui/types.ts): every trait it can hand over must be one traitIcon takes. */
+const TRAIT_IDS = Object.keys({ armoured: true } satisfies Record<InsectTrait, true>) as InsectTrait[]
+const DARE_KINDS = Object.keys({
+  maxPlants: true,
+  maxBonuses: true,
+  neverSell: true,
+  maxDew: true,
+  minRushes: true,
+} satisfies Record<Dare['kind'], true>) as Dare['kind'][]
+const STAR_STATES = ['filled', 'empty', 'cracked'] as const
 
 /**
  * Node has no canvas, so the sprites draw onto a recorder that accepts any context method and any
@@ -128,7 +156,16 @@ describe('drawPlant', () => {
         for (const t of TIMES) {
           for (const attack of UNIT) {
             for (const reach of [0, 1, 4]) {
-              const pose = { px, t, attack, attackAngle: (Math.PI / 2) * (t % 4), reach, rooting: 0, pop: 1 }
+              const pose = {
+                px,
+                t,
+                attack,
+                attackAngle: (Math.PI / 2) * (t % 4),
+                reach,
+                rooting: 0,
+                pop: 1,
+                tier: 1,
+              }
               expectNoRed(
                 kind,
                 check(`${kind} ${JSON.stringify(pose)}`, (ctx) => drawPlant(ctx, kind, pose)),
@@ -136,8 +173,17 @@ describe('drawPlant', () => {
             }
           }
           for (const k of UNIT) {
-            const rooting = { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: k, pop: 1 }
-            const popping = { px, t, attack: 0, attackAngle: -Math.PI / 2, reach: 0, rooting: 0, pop: k }
+            const rooting = { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: k, pop: 1, tier: 1 }
+            const popping = {
+              px,
+              t,
+              attack: 0,
+              attackAngle: -Math.PI / 2,
+              reach: 0,
+              rooting: 0,
+              pop: k,
+              tier: 1,
+            }
             expectNoRed(
               kind,
               check(`${kind} ${JSON.stringify(rooting)}`, (ctx) => drawPlant(ctx, kind, rooting)),
@@ -154,7 +200,16 @@ describe('drawPlant', () => {
 
   it('survives poses outside the documented ranges', () => {
     for (const kind of PLANT_IDS) {
-      const pose = { px: 1 / 48, t: -3, attack: 1.4, attackAngle: 17, reach: -2, rooting: 1.5, pop: -0.2 }
+      const pose = {
+        px: 1 / 48,
+        t: -3,
+        attack: 1.4,
+        attackAngle: 17,
+        reach: -2,
+        rooting: 1.5,
+        pop: -0.2,
+        tier: 1,
+      }
       check(kind, (ctx) => drawPlant(ctx, kind, pose))
       check(kind, (ctx) => drawPlant(ctx, kind, { ...pose, attack: -1, rooting: -1, pop: 2 }))
     }
@@ -162,7 +217,7 @@ describe('drawPlant', () => {
 
   it('keeps an idle plant to a few dozen context calls', () => {
     for (const kind of PLANT_IDS) {
-      const pose = { px: 1 / 48, t: 1, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1 }
+      const pose = { px: 1 / 48, t: 1, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1 }
       check(kind, (ctx) => drawPlant(ctx, kind, pose), 150)
     }
   })
@@ -367,12 +422,109 @@ describe('props', () => {
   })
 })
 
+/** A context that notes the shapes traced on it and forgets the colours. */
+function shapeRecorder(): { ctx: CanvasRenderingContext2D; shape: () => string } {
+  const calls: string[] = []
+  const state: Record<string, unknown> = {}
+  const text = (arg: unknown): string => (typeof arg === 'number' ? arg.toFixed(4) : String(arg))
+  const ctx = new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        const name = String(prop)
+        if (name in state) return state[name]
+        return (...args: unknown[]) => calls.push(`${name}(${args.map(text).join(',')})`)
+      },
+      set: (_target, prop, value) => {
+        const name = String(prop)
+        state[name] = value
+        if (name !== 'fillStyle' && name !== 'strokeStyle') calls.push(`${name}=${text(value)}`)
+        return true
+      },
+    },
+  ) as CanvasRenderingContext2D
+  return { ctx, shape: () => calls.join(';') }
+}
+
+/** The shapes a draw traces, without its colours: two drawings with the same trace differ by colour alone. */
+function shapeOf(draw: (ctx: CanvasRenderingContext2D) => void): string {
+  const rec = shapeRecorder()
+  draw(rec.ctx)
+  return rec.shape()
+}
+
+describe('drawStar', () => {
+  it('draws each state at every size, in the palette and without red', () => {
+    for (const state of STAR_STATES) {
+      for (const px of PX) {
+        expectNoRed(
+          state,
+          check(`star ${state} ${px}`, (ctx) => drawStar(ctx, px, state), 60),
+        )
+      }
+    }
+  })
+
+  it('tells the three states apart by shape, not by colour', () => {
+    for (const px of PX) {
+      const shapes = STAR_STATES.map((state) => shapeOf((ctx) => drawStar(ctx, px, state)))
+      expect(new Set(shapes).size).toBe(STAR_STATES.length)
+    }
+  })
+
+  it('draws an earned star in one unbroken line, an empty one as a stencil, a cracked one in two pieces', () => {
+    const shape = (state: (typeof STAR_STATES)[number]): string =>
+      shapeOf((ctx) => drawStar(ctx, 1 / 24, state))
+    const count = (state: (typeof STAR_STATES)[number], call: string): number =>
+      shape(state)
+        .split(';')
+        .filter((c) => c.startsWith(`${call}(`)).length
+    // Earned: one solid outline.
+    expect(count('filled', 'stroke')).toBe(1)
+    expect(shape('filled')).not.toContain('setLineDash')
+    // Empty: its one line is dashed, so the edges stand open.
+    expect(count('empty', 'stroke')).toBe(1)
+    expect(shape('empty')).toMatch(/setLineDash\(0\.\d+,0\.\d+\);.*stroke\(\)/)
+    // Cracked: two pieces, each with its own solid outline.
+    expect(count('cracked', 'fill')).toBe(2)
+    expect(count('cracked', 'stroke')).toBe(2)
+    expect(shape('cracked')).not.toContain('setLineDash')
+  })
+
+  it('keeps a cracked star inside its cell, with daylight through the crack, down to a 12 px mark', () => {
+    for (const px of [1 / 12, 1 / 16, 1 / 20, 1 / 24, 1 / 44, 1 / 96]) {
+      const { left, right, line } = crackedStar(px)
+      // Outline and all: nothing of either piece is cut off by the edge of an icon or a cell.
+      for (const [x, y] of [...left, ...right]) {
+        expect(Math.abs(x) + line / 2, `x at ${1 / px} px`).toBeLessThanOrEqual(0.5)
+        expect(Math.abs(y) + line / 2, `y at ${1 / px} px`).toBeLessThanOrEqual(0.5)
+      }
+      // The foot of the crack is where the pieces are nearest: the last corner of the left piece and
+      // the fourth of the right. Between their outlines at least one CSS pixel of the ground shows.
+      const foot = right[3]![0] - left[left.length - 1]![0]
+      expect(foot - line, `gap at ${1 / px} px`).toBeGreaterThanOrEqual(px)
+      // And the crack opens upward from there: the piece hangs, it has not just slid aside.
+      const top = right[right.length - 1]![0] - left[5]![0]
+      expect(top).toBeGreaterThan(foot * 1.3)
+    }
+  })
+
+  it('keeps the gold for an earned star', () => {
+    const colours = (state: (typeof STAR_STATES)[number]): Set<string> =>
+      check(state, (ctx) => drawStar(ctx, 1 / 24, state)).colours
+    expect(colours('filled').has(PALETTE.star)).toBe(true)
+    expect(colours('empty').has(PALETTE.star)).toBe(false)
+    expect(colours('cracked').has(PALETTE.star)).toBe(false)
+  })
+})
+
 describe('icons', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('makes canvases sized for the device pixel ratio and draws within the palette', () => {
+  /** Stands a recording canvas in for the DOM's and returns what each icon made drew. */
+  function recordIcons(ratio: number): Recording[] {
     const recs: Recording[] = []
-    vi.stubGlobal('devicePixelRatio', 2)
+    vi.stubGlobal('devicePixelRatio', ratio)
     vi.stubGlobal('document', {
       createElement: () => {
         const rec = recorder()
@@ -380,6 +532,67 @@ describe('icons', () => {
         return { width: 0, height: 0, style: {}, getContext: () => rec.ctx }
       },
     })
+    return recs
+  }
+
+  /** The marks of the full game by name, at one size. */
+  function marks(at: number): [string, HTMLCanvasElement][] {
+    return [
+      ...STAR_STATES.map((state): [string, HTMLCanvasElement] => [`star ${state}`, starIcon(state, at)]),
+      ['padlock', lockIcon(at)],
+      ...FEATURE_IDS.map((id): [string, HTMLCanvasElement] => [`feature ${id}`, featureIcon(id, at)]),
+      ...TRAIT_IDS.map((id): [string, HTMLCanvasElement] => [`trait ${id}`, traitIcon(id, at)]),
+      ...DARE_KINDS.map((kind): [string, HTMLCanvasElement] => [`dare ${kind}`, dareIcon(kind, at)]),
+    ]
+  }
+
+  it('draws a star in each state, the padlock, and every feature, trait and kind of Dare', () => {
+    // The sizes the HUD sets them at, on a phone's pixel ratio.
+    for (const at of [16, 20, 24, 44]) {
+      const recs = recordIcons(3)
+      const icons = marks(at)
+      expect(icons).toHaveLength(
+        STAR_STATES.length + 1 + FEATURE_IDS.length + TRAIT_IDS.length + DARE_KINDS.length,
+      )
+      expect(recs).toHaveLength(icons.length)
+      icons.forEach(([label, icon], i) => {
+        const rec = recs[i]!
+        expect(icon.width, label).toBe(at * 3)
+        expect(icon.height, label).toBe(at * 3)
+        expect(icon.style.width, label).toBe(`${at}px`)
+        expect(rec.problems, label).toEqual([])
+        expect(rec.depth, `${label}: save/restore balance`).toBe(0)
+        expect(rec.ctx.globalAlpha, `${label}: alpha left set`).toBe(1)
+        expect(rec.calls, label).toBeGreaterThan(5)
+        for (const colour of rec.colours) expect(ALLOWED.has(colour), `${label}: ${colour}`).toBe(true)
+        // Red means danger only: a broken Dare, a final purchase and a limit are none of them danger.
+        expectNoRed(label, rec)
+      })
+    }
+  })
+
+  it('gives every mark its own shape, but for the rush Dare, which wears the mark of the rush rule', () => {
+    for (const at of [16, 44]) {
+      const recs: ReturnType<typeof shapeRecorder>[] = []
+      vi.stubGlobal('devicePixelRatio', 1)
+      vi.stubGlobal('document', {
+        createElement: () => {
+          const rec = shapeRecorder()
+          recs.push(rec)
+          return { width: 0, height: 0, style: {}, getContext: () => rec.ctx }
+        },
+      })
+      const names = marks(at).map(([label]) => label)
+      expect(recs).toHaveLength(names.length)
+      const byShape = new Map<string, string[]>()
+      recs.forEach((rec, i) => byShape.set(rec.shape(), [...(byShape.get(rec.shape()) ?? []), names[i]!]))
+      const shared = [...byShape.values()].filter((group) => group.length > 1)
+      expect(shared).toEqual([['feature rush', 'dare minRushes']])
+    }
+  })
+
+  it('makes canvases sized for the device pixel ratio and draws within the palette', () => {
+    const recs = recordIcons(2)
     const icons = [
       ...PLANT_IDS.map((kind) => plantIcon(kind, 40)),
       ...INSECT_IDS.map((kind) => insectIcon(kind, 40)),

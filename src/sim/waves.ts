@@ -1,6 +1,7 @@
 /** Calling waves, scheduling their spawns, and what happens when a wave is cleared. */
 import { secondsToTicks } from './constants.ts'
-import type { BonusId, CallCheck, PendingSpawn, SpawnGroup, World } from './types.ts'
+import { raisePeaks } from './placement.ts'
+import type { BonusId, CallCheck, PendingSpawn, WaveDef, World } from './types.ts'
 import { emit, isOver, reject } from './world.ts'
 
 /** Would `{ type: 'call' }` succeed right now, and would it be a rush? Pure. */
@@ -13,13 +14,13 @@ export function checkCall(world: World): CallCheck {
 }
 
 /**
- * The spawn groups of the wave the next call would start, or null when no wave is left to call.
- * The array is the level's own: read it, do not change it.
+ * The wave the next call would start (its groups, and its hpScale when it has one), or null when no wave
+ * is left to call. The object is the level's own: read it, do not change it.
  */
-export function nextWavePreview(world: World): SpawnGroup[] | null {
+export function nextWavePreview(world: World): WaveDef | null {
   if (isOver(world)) return null
   const index = world.phase === 'calm' ? world.wave : world.wave + 1
-  return world.level.waves[index]?.groups ?? null
+  return world.level.waves[index] ?? null
 }
 
 export function applyCall(world: World): void {
@@ -32,12 +33,19 @@ export function applyCall(world: World): void {
     world.wave += 1
     world.dew += check.bonus
     world.stats.dewEarned += check.bonus
+    world.stats.rushes += 1
   } else {
-    // The calm is over: what was spent in it no longer comes back in full.
+    // The calm is over: what was spent in it no longer comes back in full, and every plant is now what
+    // an undo in a later calm returns to. Only here does this calm's spending count as committed, and
+    // what stands as standing: whatever was undone before the call never did.
     for (const plant of world.plants) {
+      world.stats.dewCommitted += plant.spentNow
       plant.spentBefore += plant.spentNow
       plant.spentNow = 0
+      plant.kindBefore = plant.kind
+      plant.tierBefore = plant.tier
     }
+    raisePeaks(world)
     world.phase = 'wave'
   }
   schedule(world, world.wave)
@@ -68,7 +76,7 @@ function schedule(world: World, wave: number): void {
 }
 
 /**
- * Step g. `cleared` holds the waves whose waveRemaining reached 0 during this tick.
+ * Step i. `cleared` holds the waves whose waveRemaining reached 0 during this tick.
  */
 export function resolveWaves(world: World, cleared: number[]): void {
   const rules = world.defs.rules
@@ -80,6 +88,7 @@ export function resolveWaves(world: World, cleared: number[]): void {
     world.dew += bonus
     world.stats.dewEarned += bonus
     world.jar += jar
+    world.stats.wavesCleared += 1
     emit(world, { type: 'waveCleared', wave, bonus, jar })
     pourJar(world)
   }

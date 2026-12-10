@@ -12,6 +12,8 @@ const battle: SimEvent[] = [
 
 function exerciseEverything(): void {
   const audio = createAudio()
+  audio.setSoundVolume(0.5)
+  audio.reset()
   for (const id of SOUND_IDS) audio.play(id, { pitch: 2, volume: 0.5 })
   audio.onEvents(battle, TEST_DEFS)
   audio.suspend()
@@ -20,6 +22,10 @@ function exerciseEverything(): void {
   audio.unlock()
   for (const id of SOUND_IDS) audio.play(id)
   audio.onEvents(battle, TEST_DEFS)
+  audio.setSoundVolume(Number.NaN)
+  audio.setSoundVolume(0)
+  audio.play('star')
+  audio.reset()
   audio.setMuted(true)
   audio.play('pop')
   audio.suspend()

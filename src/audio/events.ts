@@ -38,23 +38,46 @@ const PROTECTED: ReadonlySet<SoundId> = new Set<SoundId>(['bite', 'win', 'lose',
 /** Swarm sounds cut first when a batch is over the cap. */
 const EXPENDABLE: ReadonlySet<SoundId> = new Set<SoundId>(['pop', 'hit', 'hitArmour', 'dew'])
 
+/**
+ * The upgrade sound climbs with the tier it reaches: as designed for tier 2, one scale step up for tier 3
+ * and each tier above, so the last step of a plant is heard as the higher one.
+ */
+export function upgradePitch(tier: number): number {
+  return Number.isFinite(tier) ? stepRatio(Math.max(0, tier - 2)) : 1
+}
+
 export function createEventSoundState(): EventSoundState {
   return { lastPlayed: {}, streak: 0, lastPopAt: -Infinity }
+}
+
+/**
+ * An entry of a definition table, or undefined. hasOwn, as the sim's attackOf does, so that a name every
+ * object carries ('toString', 'constructor') does not pass for a plant or a bonus.
+ */
+function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined
 }
 
 /** The sound one event asks for, or null for events that stay silent. `defs` are its world's. */
 export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
   switch (e.type) {
     case 'placed':
-      return defs.plants[e.kind]?.wall ? 'placeWall' : 'place'
+      return own(defs.plants, e.kind)?.wall ? 'placeWall' : 'place'
     case 'grown':
       return 'grow'
+    case 'upgraded':
+      return 'upgrade'
     case 'sold':
       return 'sell'
+    case 'reverted':
+      return 'undo'
     case 'attack': {
       // By the shape of the blow, as the field shows it: a line thrusts, a ring whips round. A plant
       // given another attack by its world is heard by that one, and an aura has no moment to sound.
-      const shape = defs.plants[e.kind]?.attack.kind
+      // Read at the tier the plant struck at (the event says which), never at tier 1, so the sound is
+      // always that of the attack that landed. A tier the plant does not have is silent, and so is a
+      // definition without tiers: it must not throw and take the rest of the batch (a bite) with it.
+      const shape = own(defs.plants, e.kind)?.tiers?.[e.tier - 1]?.attack?.kind
       if (shape === 'line') return 'lance'
       if (shape === 'ring') return 'coil'
       return null
@@ -67,7 +90,7 @@ export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
       return 'bite'
     case 'bonusUsed':
       // By the effect, as the field draws it: a burn crackles, a cloud hisses.
-      return defs.bonuses[e.bonus]?.effect.kind === 'burn' ? 'fire' : 'spray'
+      return own(defs.bonuses, e.bonus)?.effect?.kind === 'burn' ? 'fire' : 'spray'
     case 'waveStarted':
       return 'waveStart'
     case 'waveCleared':
@@ -110,6 +133,7 @@ export function eventsToSounds(
       lastPopAt = now
       pitch = stepRatio(streak)
     }
+    if (e.type === 'upgraded') pitch = upgradePitch(e.tier)
     picked.push({ id, pitch, volume: 1 })
   }
 

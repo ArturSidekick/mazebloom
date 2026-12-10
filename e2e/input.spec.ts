@@ -4,6 +4,7 @@ import {
   bootPractice,
   cellPoint,
   centreOf,
+  closeSelection,
   drag,
   expect,
   expectToast,
@@ -261,8 +262,7 @@ test.describe('roots hold', () => {
     await page.evaluate(() => window.__game.command({ type: 'sell', x: 4, y: 4 }))
     await expectToast(page, 'Roots hold while bugs are about')
     expect(plantList(await state(page))).toEqual(['bramblet@4,4'])
-    await press(page, '.mb-sel__close', hasTouch)
-    await expect.poll(async () => (await state(page)).selected).toBeNull()
+    await closeSelection(page, hasTouch)
 
     // a wall in the gap would send the walking ants the long way round: refused
     await press(page, BRAMBLET, hasTouch)
@@ -325,7 +325,7 @@ test.describe('economy', () => {
     await press(page, '.mb-grow[data-grow="lancegrass"]', hasTouch)
     await expect
       .poll(async () => (await state(page)).plants)
-      .toEqual([{ id: 0, kind: 'lancegrass', x: 4, y: 4, rooting: 0 }])
+      .toEqual([{ id: 0, kind: 'lancegrass', tier: 1, x: 4, y: 4, rooting: 0, spentNow: 60 }])
     s = await state(page)
     expect(s.dew).toBe(50)
     expect(s.routes).toEqual([14])

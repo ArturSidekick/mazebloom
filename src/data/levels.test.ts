@@ -5,9 +5,9 @@
  * the fixture beds' exact routes), so a retune or a new level never costs a round of test repair here.
  */
 import { describe, expect, it } from 'vitest'
-import { createWorld, validateLevel } from '../sim/index.ts'
+import { arrivalKey, createWorld, levelContents, levelLabel, validateLevel } from '../sim/index.ts'
 import { DEFS } from './defs.ts'
-import { LEVELS, levelById, wave } from './levels.ts'
+import { AREAS, LEVELS, TAUGHT, levelById, wave } from './levels.ts'
 
 describe('wave notation', () => {
   // These test the parser itself on strings written here, not any level's waves.
@@ -89,7 +89,7 @@ describe('the campaign', () => {
         level.plants.some((id) => DEFS.plants[id].wall),
         `${level.id}: the tray has a wall plant`,
       ).toBe(true)
-      const cheapest = Math.min(...level.plants.map((id) => DEFS.plants[id].cost))
+      const cheapest = Math.min(...level.plants.map((id) => DEFS.plants[id].tiers[0]!.cost))
       expect(level.startDew, `${level.id}: start dew buys the cheapest plant`).toBeGreaterThanOrEqual(
         cheapest,
       )
@@ -115,5 +115,74 @@ describe('the campaign', () => {
     for (const [key, def] of Object.entries(DEFS.plants)) expect(def.id).toBe(key)
     for (const [key, def] of Object.entries(DEFS.insects)) expect(def.id).toBe(key)
     for (const [key, def] of Object.entries(DEFS.bonuses)) expect(def.id).toBe(key)
+  })
+})
+
+describe('the level format: areas, tier cap, stars and arrivals', () => {
+  it.each(LEVELS)('$id belongs to an area of AREAS', (level) => {
+    expect(
+      AREAS.map((a) => a.number),
+      `${level.id}: area ${level.area}`,
+    ).toContain(level.area)
+  })
+
+  it('every area of AREAS holds a level, and the first is open from the start', () => {
+    for (const area of AREAS) {
+      expect(
+        LEVELS.some((l) => l.area === area.number),
+        `area ${area.number} holds a level`,
+      ).toBe(true)
+    }
+    const first = AREAS[0]
+    expect(first, 'there is an area').toBeDefined()
+    expect(first?.starsToOpen, 'the first area asks for no star').toBe(0)
+    expect(first?.winsToOpen, 'the first area asks for no win').toBe(0)
+  })
+
+  it('labels each level by its area and its place in that area, in campaign order', () => {
+    for (const area of AREAS) {
+      LEVELS.filter((l) => l.area === area.number).forEach((level, i) => {
+        expect(levelLabel(LEVELS, level.id), level.id).toBe(`${area.number}-${i + 1}`)
+      })
+    }
+  })
+
+  it.each(LEVELS)('$id states a tier cap of 1, 2 or 3', (level) => {
+    expect([1, 2, 3], `${level.id}: maxTier`).toContain(level.maxTier)
+  })
+
+  it.each(LEVELS)('$id asks a Crisp its apple can give: a whole number in 1..appleBites', (level) => {
+    expect(Number.isInteger(level.crispBites), `${level.id}: crispBites is whole`).toBe(true)
+    expect(level.crispBites, `${level.id}: crispBites`).toBeGreaterThanOrEqual(1)
+    expect(level.crispBites, `${level.id}: crispBites`).toBeLessThanOrEqual(level.appleBites)
+  })
+
+  it.each(LEVELS)('$id has a Dare', (level) => {
+    expect(level.dare, `${level.id}: dare`).toBeDefined()
+  })
+
+  it.each(LEVELS)('$id lists as arrivals only what it contains, each once', (level) => {
+    const contained = levelContents(level, DEFS).map(arrivalKey)
+    const own = (level.arrivals ?? []).map(arrivalKey)
+    for (const key of own) expect(contained, `${level.id}: arrival ${key}`).toContain(key)
+    expect(new Set(own).size, `${level.id}: no arrival listed twice`).toBe(own.length)
+  })
+
+  // The data's own convention, not a contract rule: levels.md calls `arrivals` a level's "intended first
+  // meeting", and validateCampaign does not refuse a key two levels list. A level designer who needs a
+  // second listing (a thing re-introduced in a later area, say) changes this test, not validateCampaign.
+  it('no thing has two first meetings: an arrival is listed by one level only', () => {
+    const owners = new Map<string, string>()
+    for (const level of LEVELS) {
+      for (const key of (level.arrivals ?? []).map(arrivalKey)) {
+        expect(owners.get(key), `${key} is an arrival of ${level.id}`).toBeUndefined()
+        owners.set(key, level.id)
+      }
+    }
+  })
+
+  it('TAUGHT names levels of the campaign', () => {
+    const ids = LEVELS.map((l) => l.id)
+    for (const id of Object.keys(TAUGHT)) expect(ids, `TAUGHT names ${id}`).toContain(id)
   })
 })

@@ -117,6 +117,9 @@ export function applyBonus(world: World, command: Extract<Command, { type: 'bonu
   world.charges[bonus] = world.charges[bonus]! - 1
   world.bonusCooldown = secondsToTicks(world.defs.rules.bonusCooldownSeconds)
   world.stats.bonusesUsed += 1
+  // Per kind too, under the bonus's place in the tray: the tray check has found it there.
+  const tray = world.level.bonuses.findIndex((offered) => offered.id === bonus)
+  if (tray >= 0) world.stats.bonusUses[tray]! += 1
   emit(world, {
     type: 'bonusUsed',
     bonus,

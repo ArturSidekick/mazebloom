@@ -60,7 +60,7 @@ describe('refunds', () => {
   it('selling in the calm it was placed returns everything: a free undo', () => {
     const world = createWorld(TEST_LEVELS[0]!)
     run(world, 50, [place('lancegrass', 2, 2), place('bramblet', 3, 3)])
-    expect(checkSell(world, 2, 2)).toEqual({ ok: true, reason: null, refund: 60 })
+    expect(checkSell(world, 2, 2)).toEqual({ ok: true, reason: null, refund: 60, undo: false, becomes: null })
     world.events.length = 0
     step(world, [sell(2, 2), sell(3, 3)])
     expect(world.events).toEqual([
@@ -100,13 +100,29 @@ describe('refunds', () => {
     expect(world.dew).toBe(dew + 52)
   })
 
-  it('a wall from an earlier calm, grown now: the growth comes back in full, the wall at 75%', () => {
+  it('a wall from an earlier calm, grown now: the first sell is an undo of the growth, the second sells the wall at 75%', () => {
     const world = createWorld(lane('1A', '1A'))
     step(world, [place('bramblet', 6, 0), CALL])
     runUntil(world, calm)
     step(world, [{ type: 'grow', x: 6, y: 0, into: 'lancegrass' }])
     expect(world.plants[0]).toMatchObject({ kind: 'lancegrass', spentNow: 50, spentBefore: 10 })
-    expect(checkSell(world, 6, 0).refund).toBe(50 + 7)
+    // Spending of both sorts: the growth comes back in full and the plant stays, a wall again.
+    expect(checkSell(world, 6, 0)).toEqual({
+      ok: true,
+      reason: null,
+      refund: 50,
+      undo: true,
+      becomes: { kind: 'bramblet', tier: 1 },
+    })
+    const dew = world.dew
+    step(world, [sell(6, 0)])
+    expect(world.dew).toBe(dew + 50)
+    expect(world.plants[0]).toMatchObject({ kind: 'bramblet', spentNow: 0, spentBefore: 10 })
+    // The same command again is the sale, for the wall's share.
+    expect(checkSell(world, 6, 0)).toEqual({ ok: true, reason: null, refund: 7, undo: false, becomes: null })
+    step(world, [sell(6, 0)])
+    expect(world.dew).toBe(dew + 50 + 7)
+    expect(world.plants).toEqual([])
   })
 
   it('a plant placed or grown mid-wave is refunded at 75% in the calm that follows', () => {

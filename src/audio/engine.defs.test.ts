@@ -75,6 +75,49 @@ describe('createAudio plays events by the definitions passed with them', () => {
     expect(rendered).toEqual(['place', 'placeWall'])
   })
 
+  it('one engine handed two definitions in turn hears each batch by its own', () => {
+    // A level started on other definitions after the first: the engine must not keep the first it saw.
+    const ringed = structuredClone(TEST_DEFS) as GameDefs
+    const second = ringed.plants.lancegrass.tiers[1]!
+    second.attack = { kind: 'ring', damage: 14, interval: 1, targets: 1 }
+    const blow: SimEvent = {
+      type: 'attack',
+      plant: 1,
+      kind: 'lancegrass',
+      tier: 2,
+      cell: 0,
+      arm: 0,
+      reach: 1,
+      targets: [1],
+    }
+    const audio = createAudio()
+    audio.unlock()
+    audio.onEvents([blow], TEST_DEFS)
+    audio.reset()
+    audio.onEvents([blow], ringed)
+    audio.reset()
+    audio.onEvents([blow], TEST_DEFS)
+    expect(rendered).toEqual(['lance', 'coil', 'lance'])
+  })
+
+  it('an event naming no plant does not cost the batch its bite', () => {
+    const odd = {
+      type: 'attack',
+      plant: 1,
+      kind: 'constructor',
+      tier: 1,
+      cell: 0,
+      arm: 0,
+      reach: 1,
+      targets: [],
+    }
+    const bite: SimEvent = { type: 'bite', insect: 1, kind: 'ant', bites: 1, bitesLeft: 3 }
+    const audio = createAudio()
+    audio.unlock()
+    audio.onEvents([odd as unknown as SimEvent, bite], TEST_DEFS)
+    expect(rendered).toEqual(['bite'])
+  })
+
   it('stays silent before unlock, whatever the definitions', () => {
     createAudio().onEvents([placed('bramblet')], TEST_DEFS)
     expect(rendered).toEqual([])

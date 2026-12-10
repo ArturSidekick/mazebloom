@@ -3,11 +3,16 @@
  * levels exactly as src/data shipped them at commit eb5604c. The rule tests pin these numbers, so the
  * shipping data can be retuned without touching a test.
  *
+ * Added by hand when tiers, stars and areas came in (never derived from src/data, so a retune cannot
+ * move them): tiers 2 and 3 of the attackers, the levels' area and Crisp threshold, TEST_AREAS and
+ * TEST_CAMPAIGN.
+ *
  * Tests only: index.ts does not export this file and no non-test code may import it. Never edit a number
  * here to follow a balance change; change one only to write a new rule test, and then expect to update
  * the expectations that hang on it.
  */
 import type {
+  AreaDef,
   BonusDef,
   BonusId,
   GameDefs,
@@ -36,36 +41,52 @@ const PLANTS: Record<PlantId, PlantDef> = {
     name: 'Bramblet',
     role: 'Wall',
     blurb: 'A cheap hedge. Bends the trail, and can grow into any attacker later.',
-    cost: 10,
     wall: true,
-    attack: { kind: 'none' },
+    tiers: [{ cost: 10, attack: { kind: 'none' }, note: '' }],
   },
   lancegrass: {
     id: 'lancegrass',
     name: 'Lancegrass',
     role: 'Piercer',
     blurb: 'Thrusts a blade down its row or column and skewers the first three bugs in line.',
-    cost: 60,
     wall: false,
-    attack: { kind: 'line', damage: 10, range: 4, interval: 1.0, maxTargets: 3 },
+    tiers: [
+      { cost: 60, attack: { kind: 'line', damage: 10, range: 4, interval: 1.0, maxTargets: 3 }, note: '' },
+      {
+        cost: 40,
+        attack: { kind: 'line', damage: 14, range: 4, interval: 1.0, maxTargets: 3 },
+        note: 'Sharper blade',
+      },
+      {
+        cost: 60,
+        attack: { kind: 'line', damage: 14, range: 6, interval: 1.0, maxTargets: 3 },
+        note: 'Longer blade',
+      },
+    ],
   },
   coilvine: {
     id: 'coilvine',
     name: 'Coilvine',
     role: 'Bruiser',
     blurb: 'One heavy lash at the toughest bug in the eight cells around it. Loves a U-turn.',
-    cost: 75,
     wall: false,
-    attack: { kind: 'ring', damage: 28, interval: 1.4, targets: 1 },
+    tiers: [
+      { cost: 75, attack: { kind: 'ring', damage: 28, interval: 1.4, targets: 1 }, note: '' },
+      { cost: 45, attack: { kind: 'ring', damage: 40, interval: 1.4, targets: 1 }, note: 'Heavier lash' },
+      { cost: 115, attack: { kind: 'ring', damage: 40, interval: 1.4, targets: 2 }, note: 'Lashes two bugs' },
+    ],
   },
   gumweed: {
     id: 'gumweed',
     name: 'Gumweed',
     role: 'Slower',
     blurb: 'Sticky sap halves the speed of every bug near it. Deals no damage.',
-    cost: 50,
     wall: false,
-    attack: { kind: 'slow', radius: 1.5, factor: 0.5 },
+    tiers: [
+      { cost: 50, attack: { kind: 'slow', radius: 1.5, factor: 0.5 }, note: '' },
+      { cost: 30, attack: { kind: 'slow', radius: 1.5, factor: 0.4 }, note: 'Stickier sap' },
+      { cost: 50, attack: { kind: 'slow', radius: 2, factor: 0.4 }, note: 'Sap spreads wider' },
+    ],
   },
 }
 
@@ -190,6 +211,7 @@ const LEVELS: LevelDef[] = [
     id: 'first-furrow',
     name: 'First Furrow',
     blurb: 'One burrow, one fence, three gaps. Learn to bend the trail.',
+    area: 1,
     cols: 9,
     rows: 9,
     terrain: [
@@ -218,11 +240,13 @@ const LEVELS: LevelDef[] = [
       wave('8R@0.5', '16A@0.8+3', '6R@0.5+10', '10A@0.8+15'),
       wave('14A@0.8', '1S+4', '8R@0.5+8', '14A@0.8+11', '8R@0.5+20'),
     ],
+    crispBites: 17,
   },
   {
     id: 'twin-burrows',
     name: 'Twin Burrows',
     blurb: 'Two trails and a pond between them. Merge them, or fight on two fronts.',
+    area: 1,
     cols: 11,
     rows: 9,
     terrain: [
@@ -266,11 +290,13 @@ const LEVELS: LevelDef[] = [
         '3S@4+14/E2',
       ),
     ],
+    crispBites: 17,
   },
   {
     id: 'rockery',
     name: 'Rockery',
     blurb: 'Two corners, three rock bars. Funnel both trails into one fold, if you dare.',
+    area: 1,
     cols: 13,
     rows: 10,
     terrain: [
@@ -326,8 +352,54 @@ const LEVELS: LevelDef[] = [
         '20P@0.2+16/E2',
       ),
     ],
+    crispBites: 17,
   },
 ]
 
 /** First Furrow, Twin Burrows and Rockery as they shipped. Frozen: spread a copy to vary one. */
 export const TEST_LEVELS: readonly LevelDef[] = deepFreeze(LEVELS)
+
+/** Two areas for the unlock, label and save tests: the second opens at 5 stars and 3 wins in the first. */
+export const TEST_AREAS: readonly AreaDef[] = deepFreeze([
+  { number: 1, name: 'One', blurb: '', starsToOpen: 0, winsToOpen: 0 },
+  { number: 2, name: 'Two', blurb: '', starsToOpen: 5, winsToOpen: 3 },
+])
+
+/**
+ * One level of TEST_CAMPAIGN: a five-cell strip and one ant. Written out here rather than with drawLevel,
+ * which lives in testkit.ts and imports this file.
+ */
+function campaignLevel(id: string, area: number): LevelDef {
+  return {
+    id,
+    name: id,
+    blurb: '',
+    area,
+    cols: 5,
+    rows: 1,
+    terrain: ['.....'],
+    entrances: [{ x: 0, y: 0 }],
+    apple: { x: 4, y: 0 },
+    startDew: 1000,
+    appleBites: 20,
+    plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed'],
+    bonuses: [
+      { id: 'spray', charges: 2 },
+      { id: 'fire', charges: 1 },
+    ],
+    maxTier: 1,
+    allowRush: true,
+    waves: [wave('1A')],
+    crispBites: 17,
+    dare: { kind: 'maxPlants', count: 3 },
+  }
+}
+
+/**
+ * Ten one-wave levels in TEST_AREAS' two areas: a1 to a5, then b1 to b5. For the unlock, label and save
+ * tests. Not a sound campaign (no level lists its arrivals): validateCampaign is never run on it.
+ */
+export const TEST_CAMPAIGN: readonly LevelDef[] = deepFreeze([
+  ...['a1', 'a2', 'a3', 'a4', 'a5'].map((id) => campaignLevel(id, 1)),
+  ...['b1', 'b2', 'b3', 'b4', 'b5'].map((id) => campaignLevel(id, 2)),
+])

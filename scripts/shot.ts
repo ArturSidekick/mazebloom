@@ -1,7 +1,7 @@
 /**
  * Takes a screenshot of a running page, for looking at the game without a human.
  *
- *   node scripts/shot.ts --url http://127.0.0.1:5173/ --out /tmp/shot.png
+ *   node scripts/shot.ts --url http://localhost:5173/ --out /tmp/shot.png
  *        [--width 1280] [--height 800] [--scale 1] [--mobile]
  *        [--eval "window.__game.startLevel('first-furrow')"]... [--wait 400] [--full]
  *

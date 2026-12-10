@@ -26,6 +26,11 @@ export type SoundId =
   | 'dew' // dew collected
   | 'win'
   | 'lose'
+  | 'upgrade' // NEW. a plant raised a tier (pitch up one step for tier 3)
+  | 'undo' // NEW. this calm's grow or upgrade taken back: a soft rising pluck
+  | 'star' // NEW. a star lands on the result sheet (pitch rises per star)
+  | 'arrival' // NEW. an arrival card opens
+  | 'areaOpen' // NEW. an area unlocks
 
 export interface PlayOptions {
   /** Playback pitch multiplier (1 = as designed). */
@@ -42,6 +47,15 @@ export interface AudioEngine {
   unlock(): void
   setMuted(muted: boolean): void
   isMuted(): boolean
+  /** NEW. 0..1, on top of mute. */
+  setSoundVolume(volume: number): void
+  /**
+   * NEW. An attempt begins or is left: a level starts or restarts, or the player goes to the menu.
+   * Stops every looping sound, and clears the kill streak and the rate limits, so the first pop of the
+   * next attempt is not pitched or muted by the last one. Volumes and mute are kept. The shell calls it
+   * wherever it calls Renderer.reset(world), and in toMenu.
+   */
+  reset(): void
   play(id: SoundId, options?: PlayOptions): void
   /**
    * Turns a batch of sim events into sound. It rate-limits (a pack of aphids dying must not become

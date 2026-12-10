@@ -6,9 +6,9 @@
 import { describe, expect, it } from 'vitest'
 import { secondsToTicks } from './constants.ts'
 import { TEST_DEFS, wave } from './fixtures.ts'
-import { checkCall, checkPlace, checkSell, cloneWorld, hashWorld, step } from './index.ts'
+import { checkCall, checkPlace, checkSell, cloneWorld, hashWorld, step, validateDefs } from './index.ts'
 import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
-import type { Command, GameDefs, LevelDef, RulesDef } from './types.ts'
+import type { BonusEffect, Command, GameDefs, LevelDef, PlantAttack, PlantTier, RulesDef } from './types.ts'
 
 const RULES: RulesDef = {
   sellRefund: 0.5,
@@ -22,7 +22,10 @@ const RULES: RulesDef = {
   bonusCooldownSeconds: 1,
 }
 const ANT = { ...TEST_DEFS.insects.ant, hp: 77, bites: 2 }
-const BRAMBLET = { ...TEST_DEFS.plants.bramblet, cost: 14 }
+const BRAMBLET = {
+  ...TEST_DEFS.plants.bramblet,
+  tiers: [{ ...TEST_DEFS.plants.bramblet.tiers[0]!, cost: 14 }],
+}
 const OTHER: GameDefs = {
   ...TEST_DEFS,
   plants: { ...TEST_DEFS.plants, bramblet: BRAMBLET },
@@ -98,7 +101,7 @@ describe('a world plays by its own defs', () => {
     const world = createWorld(strip(['1A']), 1, OTHER)
     step(world, [CALL])
     step(world, [{ type: 'bonus', bonus: 'spray', x: 4, y: 2 }])
-    // Set on the drop, then one battle tick has already run it down (step d).
+    // Set on the drop, then one battle tick has already run it down (step e).
     expect(world.bonusCooldown).toBe(secondsToTicks(1) - 1)
   })
 
@@ -125,5 +128,280 @@ describe('defs and the hash', () => {
       step(b, t === 0 ? [CALL] : [])
       expect(hashWorld(b)).toBe(hashWorld(a))
     }
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------
+// validateDefs: what a set of definitions must hold for the sim to run on it
+// ---------------------------------------------------------------------------------------------------
+
+type Line = Extract<PlantAttack, { kind: 'line' }>
+type Ring = Extract<PlantAttack, { kind: 'ring' }>
+type Slow = Extract<PlantAttack, { kind: 'slow' }>
+type Cloud = Extract<BonusEffect, { kind: 'cloud' }>
+type Burn = Extract<BonusEffect, { kind: 'burn' }>
+
+/** The tiers of a plant of a copy, and the attack of one of them as the kind it is known to be. */
+const tiers = (defs: GameDefs, plant: keyof GameDefs['plants']): PlantTier[] => defs.plants[plant].tiers
+const line = (defs: GameDefs, tier = 1) => tiers(defs, 'lancegrass')[tier - 1]!.attack as Line
+const ring = (defs: GameDefs, tier = 1) => tiers(defs, 'coilvine')[tier - 1]!.attack as Ring
+const slow = (defs: GameDefs, tier = 1) => tiers(defs, 'gumweed')[tier - 1]!.attack as Slow
+const cloud = (defs: GameDefs) => defs.bonuses.spray.effect as Cloud
+const burn = (defs: GameDefs) => defs.bonuses.fire.effect as Burn
+
+/** validateDefs on a copy of TEST_DEFS changed in one place. */
+function refusals(change: (defs: GameDefs) => void): string[] {
+  const defs = structuredClone(TEST_DEFS)
+  change(defs)
+  return validateDefs(defs)
+}
+
+describe('validateDefs', () => {
+  it('TEST_DEFS is sound', () => {
+    expect(validateDefs(TEST_DEFS)).toEqual([])
+  })
+
+  it('reads the definitions and changes nothing: the frozen fixture passes twice', () => {
+    const before = JSON.stringify(TEST_DEFS)
+    expect(validateDefs(TEST_DEFS)).toEqual(validateDefs(TEST_DEFS))
+    expect(JSON.stringify(TEST_DEFS)).toBe(before)
+  })
+
+  it('createWorld does not call it: a world is made on definitions it refuses', () => {
+    const defs = structuredClone(TEST_DEFS)
+    defs.insects.ant.bounty = 2.5
+    expect(validateDefs(defs)).toHaveLength(1)
+    expect(() => createWorld(strip(['1A']), 1, defs)).not.toThrow()
+  })
+
+  // One refusal per rule. Each change breaks one thing, and exactly one problem names it.
+  const refused: [string, (defs: GameDefs) => void, RegExp][] = [
+    // Tables.
+    [
+      'a plant under a key that is not its id',
+      (d) => (d.plants.coilvine.id = 'gumweed'),
+      /plant "coilvine" has the id "gumweed"/,
+    ],
+    [
+      'an insect under a key that is not its id',
+      (d) => (d.insects.rove.id = 'ant'),
+      /insect "rove" has the id "ant"/,
+    ],
+    [
+      'a bonus under a key that is not its id',
+      (d) => (d.bonuses.fire.id = 'spray'),
+      /bonus "fire" has the id "spray"/,
+    ],
+    // Tiers.
+    ['a plant with no tier', (d) => (d.plants.gumweed.tiers = []), /"gumweed" has 0 tiers/],
+    [
+      'a plant with more than three tiers',
+      (d) => tiers(d, 'coilvine').push({ ...tiers(d, 'coilvine')[2]! }),
+      /"coilvine" has 4 tiers/,
+    ],
+    [
+      'tiers of different attack kinds on one plant',
+      (d) => (tiers(d, 'lancegrass')[1]!.attack = { ...ring(d) }),
+      /"lancegrass" has tiers of different attack kinds/,
+    ],
+    ['a tier that costs nothing', (d) => (tiers(d, 'coilvine')[1]!.cost = 0), /"coilvine" tier 2: cost 0/],
+    [
+      'a tier cost that is not whole',
+      (d) => (tiers(d, 'gumweed')[2]!.cost = 49.5),
+      /"gumweed" tier 3: cost 49\.5/,
+    ],
+    ['a tier cost that is not a number', (d) => (tiers(d, 'lancegrass')[1]!.cost = NaN), /tier 2: cost NaN/],
+    // Walls and attackers.
+    [
+      'a wall with more than one tier',
+      (d) => tiers(d, 'bramblet').push({ cost: 5, attack: { kind: 'none' }, note: '' }),
+      /"bramblet" is a wall with 2 tiers/,
+    ],
+    [
+      'a wall with an attack',
+      (d) => (tiers(d, 'bramblet')[0]!.attack = { ...slow(d) }),
+      /"bramblet" is a wall with the attack "slow"/,
+    ],
+    [
+      'a plant that is no wall and has no attack',
+      (d) => (d.plants.gumweed.tiers = [{ cost: 50, attack: { kind: 'none' }, note: '' }]),
+      /"gumweed" is no wall and has no attack/,
+    ],
+    [
+      'an attacker whose first tier costs the same as the wall: the grow would be free',
+      (d) => (tiers(d, 'gumweed')[0]!.cost = 10),
+      /"gumweed" costs 10, which is not more than a wall \(10\)/,
+    ],
+    [
+      'an attacker whose first tier costs less than the wall',
+      (d) => (tiers(d, 'bramblet')[0]!.cost = 55),
+      /"gumweed" costs 50, which is not more than a wall \(55\)/,
+    ],
+    // Line.
+    ['a line with no range', (d) => (line(d).range = 0), /"lancegrass" tier 1: range 0/],
+    ['a line with a range that is not whole', (d) => (line(d, 3).range = 5.5), /tier 3: range 5\.5/],
+    ['a line that hits nobody', (d) => (line(d).maxTargets = 0), /tier 1: maxTargets 0/],
+    [
+      'a line with a target count that is not whole',
+      (d) => (line(d, 2).maxTargets = 2.5),
+      /tier 2: maxTargets 2\.5/,
+    ],
+    ['a line with more than 99 targets', (d) => (line(d).maxTargets = 100), /maxTargets 100 is above 99/],
+    ['a line with a blow of less than 1', (d) => (line(d).damage = 0.5), /"lancegrass" tier 1: damage 0\.5/],
+    ['a line with no interval', (d) => (line(d).interval = 0), /"lancegrass" tier 1: interval 0/],
+    [
+      'a line with a reach above 12 cells',
+      (d) => (line(d, 3).range = 13),
+      /tier 3: range 13 is above 12 cells/,
+    ],
+    // Ring.
+    ['a ring that hits nobody', (d) => (ring(d).targets = 0), /"coilvine" tier 1: targets 0/],
+    [
+      'a ring with a target count that is not whole',
+      (d) => (ring(d, 3).targets = 1.5),
+      /tier 3: targets 1\.5/,
+    ],
+    ['a ring with more than 99 targets', (d) => (ring(d, 3).targets = 100), /targets 100 is above 99/],
+    ['a ring with a blow of less than 1', (d) => (ring(d, 2).damage = 0), /"coilvine" tier 2: damage 0/],
+    ['a ring with a negative interval', (d) => (ring(d).interval = -1), /"coilvine" tier 1: interval -1/],
+    ['an interval above 600 seconds', (d) => (ring(d).interval = 601), /interval 601 is above 600 seconds/],
+    // Slow.
+    ['a slow aura of no radius', (d) => (slow(d).radius = 0), /"gumweed" tier 1: radius 0/],
+    [
+      'a slow aura above 12 cells',
+      (d) => (slow(d, 3).radius = 12.5),
+      /tier 3: radius 12\.5 is above 12 cells/,
+    ],
+    [
+      'a slow factor under 0.1: it would nearly stop a walker',
+      (d) => (slow(d, 2).factor = 0.05),
+      /tier 2: factor 0\.05/,
+    ],
+    [
+      'a slow factor above 1: it would speed a walker up',
+      (d) => (slow(d).factor = 1.2),
+      /tier 1: factor 1\.2/,
+    ],
+    // Insects.
+    ['an insect with no hp', (d) => (d.insects.ant.hp = 0), /insect "ant": hp 0/],
+    ['an insect that does not move', (d) => (d.insects.rove.speed = 0), /insect "rove": speed 0/],
+    ['an insect that moves backwards', (d) => (d.insects.rove.speed = -1), /insect "rove": speed -1/],
+    ['bites that are not whole', (d) => (d.insects.shield.bites = 1.5), /insect "shield": bites 1\.5/],
+    ['negative bites', (d) => (d.insects.aphid.bites = -1), /insect "aphid": bites -1/],
+    [
+      'a bounty that is not whole: dew is always a whole number',
+      (d) => (d.insects.ant.bounty = 2.5),
+      /bounty 2\.5/,
+    ],
+    ['a negative bounty', (d) => (d.insects.ant.bounty = -2), /insect "ant": bounty -2/],
+    ['negative armour', (d) => (d.insects.shield.armour = -6), /insect "shield": armour -6/],
+    // Bonuses.
+    ['a cloud of no radius', (d) => (cloud(d).radius = 0), /bonus "spray": radius 0/],
+    ['a cloud of negative radius', (d) => (cloud(d).radius = -2), /bonus "spray": radius -2/],
+    ['a cloud that lasts no time', (d) => (cloud(d).duration = 0), /bonus "spray": duration 0/],
+    ['a cloud that heals', (d) => (cloud(d).dps = -1), /bonus "spray": dps -1/],
+    [
+      'a cloud that lasts above 600 seconds',
+      (d) => (cloud(d).duration = 601),
+      /duration 601 is above 600 seconds/,
+    ],
+    ['a fire of no cells', (d) => (burn(d).cells = 0), /bonus "fire": cells 0/],
+    ['a fire of half a cell', (d) => (burn(d).cells = 4.5), /bonus "fire": cells 4\.5/],
+    [
+      'a fire that lasts a time that is not a number',
+      (d) => (burn(d).duration = NaN),
+      /bonus "fire": duration NaN/,
+    ],
+    ['a fire that heals', (d) => (burn(d).dps = -30), /bonus "fire": dps -30/],
+    [
+      'an afterburn of negative length',
+      (d) => (burn(d).ablazeDuration = -1),
+      /bonus "fire": ablazeDuration -1/,
+    ],
+    ['an afterburn that heals', (d) => (burn(d).ablazeDps = -1), /bonus "fire": ablazeDps -1/],
+    // Rules.
+    ['a sell share above 1', (d) => (d.rules.sellRefund = 1.1), /sellRefund 1\.1/],
+    ['a negative sell share', (d) => (d.rules.sellRefund = -0.1), /sellRefund -0\.1/],
+    ['a wave bonus that is not whole', (d) => (d.rules.waveClearBase = 10.5), /waveClearBase 10\.5/],
+    ['a negative bonus per wave', (d) => (d.rules.waveClearPerWave = -2), /waveClearPerWave -2/],
+    ['a rush bonus that is not whole', (d) => (d.rules.rushBonus = 0.5), /rushBonus 0\.5/],
+    ['a negative detour cap', (d) => (d.rules.midWaveDetourCap = -1), /midWaveDetourCap -1/],
+    ['a jar that is full when empty', (d) => (d.rules.jarFull = 0), /jarFull 0/],
+    ['a jar share that is not whole', (d) => (d.rules.jarPerWave = 33.3), /jarPerWave 33\.3/],
+    ['a negative rooting time', (d) => (d.rules.rootingSeconds = -1), /rootingSeconds -1/],
+    [
+      'a rooting time above 600 seconds',
+      (d) => (d.rules.rootingSeconds = 601),
+      /rootingSeconds 601 is above 600/,
+    ],
+    [
+      'a bonus cooldown that is not a number',
+      (d) => (d.rules.bonusCooldownSeconds = NaN),
+      /bonusCooldownSeconds NaN/,
+    ],
+  ]
+
+  it.each(refused)('refuses %s', (_name, change, message) => {
+    const problems = refusals(change)
+    expect(problems.join('\n')).toMatch(message)
+    expect(problems).toHaveLength(1)
+  })
+
+  it('names every broken thing, not only the first', () => {
+    const problems = refusals((d) => {
+      d.insects.ant.hp = -1
+      d.rules.jarFull = 0
+      line(d).range = 0
+    })
+    expect(problems).toHaveLength(3)
+  })
+
+  // The edges that are sound: each is the last value a rule lets through.
+  const accepted: [string, (defs: GameDefs) => void][] = [
+    ['a slow factor of exactly 0.1', (d) => (slow(d).factor = 0.1)],
+    ['a slow factor of exactly 1', (d) => (slow(d).factor = 1)],
+    ['a reach of exactly 12 cells', (d) => (line(d, 3).range = 12)],
+    ['a slow aura of exactly 12 cells', (d) => (slow(d, 3).radius = 12)],
+    ['99 targets', (d) => (ring(d, 3).targets = 99)],
+    ['a blow of exactly 1', (d) => (line(d).damage = 1)],
+    ['a time of exactly 600 seconds', (d) => (cloud(d).duration = 600)],
+    [
+      'an insect that takes no bite and pays no bounty',
+      (d) => Object.assign(d.insects.aphid, { bites: 0, bounty: 0 }),
+    ],
+    [
+      'a damage, a speed and an hp that are not whole',
+      (d) => Object.assign(d.insects.ant, { hp: 26.5, speed: 1.25 }),
+    ],
+    ['a sell share of 0, and of 1', (d) => (d.rules.sellRefund = 0)],
+    ['a sell share of 1', (d) => (d.rules.sellRefund = 1)],
+    [
+      'no rooting, no cooldown, no wave bonus, no rush bonus',
+      (d) =>
+        Object.assign(d.rules, {
+          rootingSeconds: 0,
+          bonusCooldownSeconds: 0,
+          waveClearBase: 0,
+          waveClearPerWave: 0,
+          rushBonus: 0,
+          jarPerWave: 0,
+        }),
+    ],
+    ['a fire with no afterburn', (d) => Object.assign(burn(d), { ablazeDuration: 0, ablazeDps: 0 })],
+    ['a cloud that does no harm', (d) => (cloud(d).dps = 0)],
+    ['an attacker one dew dearer than the wall', (d) => (tiers(d, 'gumweed')[0]!.cost = 11)],
+    ['an attacker with one tier only', (d) => (d.plants.coilvine.tiers.length = 1)],
+    [
+      'definitions without a wall',
+      (d) =>
+        Object.assign(d.plants.bramblet, {
+          wall: false,
+          tiers: [{ cost: 10, attack: { ...line(d) }, note: '' }],
+        }),
+    ],
+  ]
+
+  it.each(accepted)('accepts %s', (_name, change) => {
+    expect(refusals(change)).toEqual([])
   })
 })

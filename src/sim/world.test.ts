@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { TEST_LEVELS, wave } from './fixtures.ts'
 import { UNREACHABLE } from './grid.ts'
-import { cloneWorld, defaultEntranceHeading, hashWorld, plantAtCell, plantById, step } from './index.ts'
+import {
+  cloneWorld,
+  dareStatus,
+  defaultEntranceHeading,
+  hashWorld,
+  plantAtCell,
+  plantById,
+  step,
+} from './index.ts'
 import { createWorld, drawLevel, run, validateLevel } from './testkit.ts'
-import { TERRAIN_BUILD, TERRAIN_OPEN, TERRAIN_WALK, type LevelDef } from './types.ts'
+import { TERRAIN_BUILD, TERRAIN_OPEN, TERRAIN_WALK, type Dare, type LevelDef, type World } from './types.ts'
 
 const [firstFurrow, twinBurrows, rockery] = TEST_LEVELS as [LevelDef, LevelDef, LevelDef]
 
@@ -70,6 +78,11 @@ describe('validateLevel', () => {
     ['negative spacing', (l) => (l.waves[0]!.groups[0]!.spacing = -1), /spacing/],
     ['a delay that is not a number', (l) => (l.waves[0]!.groups[0]!.delay = NaN), /delay/],
     ['a group from an entrance that does not exist', (l) => (l.waves = [wave('1A/E2')]), /no entrance 2/],
+    ['a Crisp threshold of no bites', (l) => (l.crispBites = 0), /crispBites 0/],
+    ['a negative Crisp threshold', (l) => (l.crispBites = -3), /crispBites -3/],
+    ['a Crisp threshold that is not whole', (l) => (l.crispBites = 16.5), /crispBites 16\.5/],
+    ['a Crisp threshold that is not a number', (l) => (l.crispBites = NaN), /crispBites NaN/],
+    ['a missing Crisp threshold', (l) => delete (l as Partial<LevelDef>).crispBites, /crispBites undefined/],
   ]
 
   it.each(broken)('reports %s', (_name, breakIt, message) => {
@@ -78,6 +91,74 @@ describe('validateLevel', () => {
     const problems = validateLevel(level)
     expect(problems.length).toBeGreaterThan(0)
     expect(problems.join('\n')).toMatch(message)
+  })
+
+  it('crispBites: any whole number from 1 up passes, also one above appleBites', () => {
+    // The star then cannot be earned; the sim runs all the same, so a small apple need not restate it.
+    for (const crispBites of [1, 17, 20, 21, 500]) {
+      expect(validateLevel({ ...sound(), appleBites: 20, crispBites })).toEqual([])
+    }
+    expect(validateLevel({ ...sound(), appleBites: 1, crispBites: 17 })).toEqual([])
+    expect(() => createWorld({ ...sound(), appleBites: 2, crispBites: 17 })).not.toThrow()
+  })
+
+  describe('a Dare, when given, is well formed', () => {
+    const withDare = (dare: Dare, over: Partial<LevelDef> = {}) =>
+      validateLevel({ ...sound(), dare, ...over })
+
+    it('a level without a Dare is sound', () => {
+      expect('dare' in sound()).toBe(false)
+      expect(validateLevel(sound())).toEqual([])
+    })
+
+    it.each<Dare>([
+      { kind: 'maxPlants', count: 0 },
+      { kind: 'maxPlants', count: 8, attackersOnly: true },
+      { kind: 'maxBonuses', count: 0 },
+      { kind: 'maxBonuses', count: 1, bonus: 'fire' },
+      { kind: 'neverSell' },
+      { kind: 'maxDew', amount: 0 },
+      { kind: 'maxDew', amount: 310 },
+      { kind: 'minRushes', count: 3 },
+    ])('accepts %o', (dare) => {
+      expect(withDare(dare)).toEqual([])
+    })
+
+    it.each<[string, Dare]>([
+      ['a negative count of plants', { kind: 'maxPlants', count: -1 }],
+      ['a count of plants that is not whole', { kind: 'maxPlants', count: 2.5 }],
+      ['a count of drops that is not a number', { kind: 'maxBonuses', count: NaN }],
+      ['an amount of dew that is not whole', { kind: 'maxDew', amount: 99.5 }],
+      ['a negative amount of dew', { kind: 'maxDew', amount: -10 }],
+      ['an amount of dew without end', { kind: 'maxDew', amount: Infinity }],
+      ['a negative count of rushes', { kind: 'minRushes', count: -1 }],
+      ['a count that is missing', { kind: 'minRushes' } as Dare],
+    ])('reports %s', (_name, dare) => {
+      const problems = withDare(dare)
+      expect(problems).toHaveLength(1)
+      expect(problems[0]).toMatch(/the Dare's (count|amount) .* is not a whole number >= 0/)
+      expect(() => createWorld({ ...sound(), dare })).toThrow(/Dare/)
+    })
+
+    it('reports a Dare about a bonus the tray does not hold: its drops are counted by tray position', () => {
+      const spray = [{ id: 'spray' as const, charges: 2 }]
+      const dare: Dare = { kind: 'maxBonuses', count: 0, bonus: 'fire' }
+      expect(withDare(dare, { bonuses: spray }).join('\n')).toMatch(/Dare names the bonus "fire"/)
+      expect(withDare({ ...dare, bonus: 'spray' }, { bonuses: spray })).toEqual([])
+      expect(withDare({ kind: 'maxBonuses', count: 0 }, { bonuses: [] })).toEqual([])
+    })
+
+    it('reports a Dare of a kind the sim does not know', () => {
+      expect(withDare({ kind: 'neverRush' } as unknown as Dare).join('\n')).toMatch(
+        /unknown kind "neverRush"/,
+      )
+    })
+
+    it('asks nothing about whether the Dare can be earned: that is proven by play, not by form', () => {
+      // No rush is allowed here and there is one wave; a count of 9 rushes is still well formed.
+      const level = { ...sound(), allowRush: false, dare: { kind: 'minRushes', count: 9 } as Dare }
+      expect(validateLevel(level)).toEqual([])
+    })
   })
 })
 
@@ -116,6 +197,20 @@ describe('createWorld', () => {
       plantsPlaced: 0,
       plantsSold: 0,
       bonusesUsed: 0,
+      spawned: 0,
+      upgrades: 0,
+      rushes: 0,
+      wavesCleared: 0,
+      plantsUprooted: 0,
+      peakPlants: 0,
+      peakAttackers: 0,
+      dewCommitted: 0,
+      // One entry per offered bonus (First Furrow offers one) and per offered plant (two).
+      bonusUses: [0],
+      damageBySource: { plant: 0, spray: 0, fire: 0 },
+      damageByPlant: [0, 0],
+      hpLeaked: 0,
+      peakInsects: 0,
     })
     expect(createWorld(firstFurrow).seed).toBe(1)
     expect(createWorld(twinBurrows).charges).toEqual({ spray: 2, fire: 1 })
@@ -313,10 +408,126 @@ describe('cloneWorld and hashWorld', () => {
 
   it('follows the stats counters that the next ids are derived from', () => {
     const world = busy()
-    for (const key of ['plantsPlaced', 'kills', 'leaks', 'bonusesUsed'] as const) {
+    for (const key of ['plantsPlaced', 'kills', 'leaks', 'bonusesUsed', 'spawned'] as const) {
       const copy = cloneWorld(world)
       copy.stats[key] += 1
       expect(hashWorld(copy), key).not.toBe(hashWorld(world))
     }
+  })
+
+  it('covers tier, kindBefore and tierBefore of a plant, and the maximum hp of an insect', () => {
+    const world = busy()
+    const hash = hashWorld(world)
+    const changes: [string, (w: World) => void][] = [
+      ['plant.tier', (w) => (w.plants[0]!.tier += 1)],
+      ['plant.kindBefore', (w) => (w.plants[0]!.kindBefore = 'bramblet')],
+      ['plant.tierBefore', (w) => (w.plants[0]!.tierBefore += 1)],
+      ['insect.maxHp', (w) => (w.insects[0]!.maxHp += 1e-9)],
+    ]
+    for (const [name, change] of changes) {
+      const copy = cloneWorld(world)
+      change(copy)
+      expect(hashWorld(copy), name).not.toBe(hash)
+    }
+  })
+
+  it('covers every new counter: what the stars read and what tuning reads', () => {
+    const world = busy()
+    const hash = hashWorld(world)
+    const changes: [string, (w: World) => void][] = [
+      ['upgrades', (w) => (w.stats.upgrades += 1)],
+      ['rushes', (w) => (w.stats.rushes += 1)],
+      ['wavesCleared', (w) => (w.stats.wavesCleared += 1)],
+      ['plantsUprooted', (w) => (w.stats.plantsUprooted += 1)],
+      ['peakPlants', (w) => (w.stats.peakPlants += 1)],
+      ['peakAttackers', (w) => (w.stats.peakAttackers += 1)],
+      ['dewCommitted', (w) => (w.stats.dewCommitted += 1)],
+      ['bonusUses of the first bonus', (w) => (w.stats.bonusUses[0]! += 1)],
+      ['bonusUses of the second', (w) => (w.stats.bonusUses[1]! += 1)],
+      ['damageBySource.plant', (w) => (w.stats.damageBySource.plant += 1e-9)],
+      ['damageBySource.spray', (w) => (w.stats.damageBySource.spray += 1e-9)],
+      ['damageBySource.fire', (w) => (w.stats.damageBySource.fire += 1e-9)],
+      ['damageByPlant of the first plant', (w) => (w.stats.damageByPlant[0]! += 1e-9)],
+      ['damageByPlant of the last', (w) => (w.stats.damageByPlant[2]! += 1e-9)],
+      ['hpLeaked', (w) => (w.stats.hpLeaked += 1e-9)],
+      ['peakInsects', (w) => (w.stats.peakInsects += 1)],
+    ]
+    for (const [name, change] of changes) {
+      const copy = cloneWorld(world)
+      change(copy)
+      expect(hashWorld(copy), name).not.toBe(hash)
+    }
+    // The run behind it was worth hashing: the counters under test had all moved.
+    expect(world.stats.damageBySource.fire).toBeGreaterThan(0)
+    expect(world.stats.damageByPlant).toHaveLength(3)
+    expect(world.stats.bonusUses).toEqual([0, 1])
+  })
+
+  it('reads the damage of each source by its name: the order of the keys is no part of the hash', () => {
+    const world = busy()
+    const copy = cloneWorld(world)
+    const { plant, spray, fire } = copy.stats.damageBySource
+    copy.stats.damageBySource = { fire, spray, plant }
+    expect(Object.keys(copy.stats.damageBySource)).not.toEqual(Object.keys(world.stats.damageBySource))
+    expect(hashWorld(copy)).toBe(hashWorld(world))
+    // Two sources with their totals swapped are another world.
+    copy.stats.damageBySource = { plant: fire, spray, fire: plant }
+    expect(hashWorld(copy)).not.toBe(hashWorld(world))
+  })
+
+  it('leaves deathBy out: nothing reads it across a tick', () => {
+    const world = busy()
+    const copy = cloneWorld(world)
+    copy.insects[0]!.deathBy = 'fire'
+    expect(hashWorld(copy)).toBe(hashWorld(world))
+  })
+
+  it('a clone shares nothing mutable: a bonus dropped and a hit landed in the clone leave the original alone', () => {
+    const level: LevelDef = drawLevel(['E.......A', '.........'], {
+      waves: [wave('3S@1')],
+      dare: { kind: 'maxBonuses', count: 0 },
+    })
+    const world = createWorld(level)
+    run(world, 200, [{ type: 'place', plant: 'coilvine', x: 6, y: 1 }, { type: 'call' }])
+    expect(world.stats.damageBySource.plant).toBe(0)
+    const stats = JSON.stringify(world.stats)
+    const hash = hashWorld(world)
+
+    const clone = cloneWorld(world)
+    expect(clone.stats).toEqual(world.stats)
+    expect(clone.stats).not.toBe(world.stats)
+    expect(clone.stats.bonusUses).not.toBe(world.stats.bonusUses)
+    expect(clone.stats.damageBySource).not.toBe(world.stats.damageBySource)
+    expect(clone.stats.damageByPlant).not.toBe(world.stats.damageByPlant)
+    // In the clone: a drop (it breaks the clone's Dare) and, some ticks on, the Coilvine's lash.
+    const events = run(clone, 400, [{ type: 'bonus', bonus: 'spray', x: 2, y: 0 }])
+    expect(events.some((event) => event.type === 'hit')).toBe(true)
+    expect(clone.stats.bonusUses).toEqual([1, 0])
+    expect(clone.stats.damageBySource.spray).toBeGreaterThan(0)
+    expect(clone.stats.damageByPlant[2]).toBeGreaterThan(0)
+    expect(dareStatus(clone)!.state).toBe('broken')
+
+    expect(JSON.stringify(world.stats)).toBe(stats)
+    expect(world.stats.bonusUses).toEqual([0, 0])
+    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 0 })
+    expect(world.stats.damageByPlant).toEqual([0, 0, 0, 0])
+    expect(dareStatus(world)).toEqual({ state: 'open', value: 0, limit: 0 })
+    expect(hashWorld(world)).toBe(hash)
+  })
+
+  it('a clone copies the lists inside its events', () => {
+    // Events pile up until the caller empties them: a drop, then steps until the Coilvine has lashed.
+    const world = createWorld(drawLevel(['E.......A', '.........'], { waves: [wave('3S@1')] }))
+    step(world, [{ type: 'place', plant: 'coilvine', x: 3, y: 1 }, { type: 'call' }])
+    step(world, [{ type: 'bonus', bonus: 'fire', x: 1, y: 0 }])
+    for (let t = 0; t < 600 && !world.events.some((event) => event.type === 'attack'); t++) step(world)
+    const copy = cloneWorld(world)
+    const lists = (w: World) =>
+      w.events.flatMap((event) =>
+        event.type === 'attack' ? [event.targets] : event.type === 'bonusUsed' ? [event.cells] : [],
+      )
+    expect(lists(copy)).toEqual(lists(world))
+    expect(lists(world).length).toBeGreaterThan(1)
+    lists(copy).forEach((list, i) => expect(list).not.toBe(lists(world)[i]))
   })
 })

@@ -12,6 +12,7 @@ import {
   TERRAIN_WALK,
   type BonusId,
   type Command,
+  type Dare,
   type GameDefs,
   type InsectId,
   type LevelDef,
@@ -43,8 +44,34 @@ function isAmount(n: unknown): n is number {
 }
 
 /**
+ * What is wrong with the form of a Dare. Only the form: whether it can be earned is proven by play (the
+ * balance gates), and what a campaign level may ask is validateCampaign's.
+ */
+function dareProblems(level: LevelDef, dare: Dare): string[] {
+  const problems: string[] = []
+  const limit = (name: string, value: number) => {
+    if (!isCount(value)) problems.push(`the Dare's ${name} ${String(value)} is not a whole number >= 0`)
+  }
+  if (dare.kind === 'maxPlants' || dare.kind === 'minRushes') limit('count', dare.count)
+  else if (dare.kind === 'maxDew') limit('amount', dare.amount)
+  else if (dare.kind === 'maxBonuses') {
+    limit('count', dare.count)
+    // Its drops are counted under the bonus's place in the tray, so the tray must hold it.
+    if (dare.bonus !== undefined && !level.bonuses.some((offered) => offered.id === dare.bonus)) {
+      problems.push(`the Dare names the bonus "${String(dare.bonus)}", which the level does not offer`)
+    }
+  } else if (dare.kind !== 'neverSell') {
+    problems.push(`the Dare has the unknown kind "${String((dare as { kind: unknown }).kind)}"`)
+  }
+  return problems
+}
+
+/**
  * Problems with a level definition, as human-readable strings. Empty when the level is sound. Plant,
  * bonus and insect names are checked against `defs`.
+ *
+ * It holds what createWorld and step cannot run without, and nothing else: authoring policy (tray
+ * sizes, a Crisp threshold the apple can reach, a Dare on every level) is validateCampaign's, in src/data.
  */
 export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] {
   const problems: string[] = []
@@ -60,19 +87,24 @@ export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] 
   terrain.forEach((line, y) => {
     if (line.length !== cols) problems.push(`terrain row ${y} has ${line.length} cells, expected ${cols}`)
     for (const ch of line) {
-      if (ch !== '.' && ch !== '#' && ch !== '~') problems.push(`terrain row ${y} has unknown cell "${ch}"`)
+      if (ch !== '.' && ch !== '#' && ch !== '~' && ch !== '=') {
+        problems.push(`terrain row ${y} has unknown cell "${ch}"`)
+      }
     }
   })
   // Nothing below can be judged on a malformed grid.
   if (problems.length > 0) return problems
 
   const onField = (x: number, y: number) => isCount(x) && isCount(y) && x < cols && y < rows
-  const isSoil = (x: number, y: number) => terrain[y]![x] === '.'
+  // Soil and paving are the ground insects walk on; the apple and the burrows may stand on either.
+  const isGround = (x: number, y: number) => terrain[y]![x] === '.' || terrain[y]![x] === '='
 
   const apple = level.apple
   const appleOk = onField(apple.x, apple.y)
   if (!appleOk) problems.push(`the apple (${apple.x}, ${apple.y}) is outside the field`)
-  else if (!isSoil(apple.x, apple.y)) problems.push(`the apple (${apple.x}, ${apple.y}) is not on soil`)
+  else if (!isGround(apple.x, apple.y)) {
+    problems.push(`the apple (${apple.x}, ${apple.y}) is not on soil or paving`)
+  }
 
   if (level.entrances.length === 0) problems.push('there is no entrance')
   const seen = new Set<number>()
@@ -82,7 +114,7 @@ export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] 
       problems.push(`${label} is outside the field`)
       return
     }
-    if (!isSoil(e.x, e.y)) problems.push(`${label} is not on soil`)
+    if (!isGround(e.x, e.y)) problems.push(`${label} is not on soil or paving`)
     if (appleOk && e.x === apple.x && e.y === apple.y) problems.push(`${label} is on the apple`)
     const cell = e.y * cols + e.x
     if (seen.has(cell)) problems.push(`${label} shares its cell with another entrance`)
@@ -97,6 +129,13 @@ export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] 
     problems.push(`appleBites ${level.appleBites} is not a whole number >= 1`)
   }
 
+  // Not held to appleBites: with more bites asked than the apple has, the star simply cannot be earned,
+  // so a test level with a small apple need not restate it.
+  if (!isCount(level.crispBites) || level.crispBites < 1) {
+    problems.push(`crispBites ${String(level.crispBites)} is not a whole number >= 1`)
+  }
+  if (level.dare !== undefined) problems.push(...dareProblems(level, level.dare))
+
   level.plants.forEach((id, i) => {
     if (!Object.hasOwn(defs.plants, id)) problems.push(`unknown plant "${id}"`)
     if (level.plants.indexOf(id) !== i) problems.push(`plant "${id}" is offered twice`)
@@ -108,8 +147,17 @@ export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] 
       problems.push(`bonus "${b.id}" has ${b.charges} charges, expected a whole number`)
   })
 
+  // The cap is only ever compared with a plant's tier, but a level that states one must mean a tier.
+  if (level.maxTier !== undefined && ![1, 2, 3].includes(level.maxTier)) {
+    problems.push(`maxTier ${String(level.maxTier)} is not 1, 2 or 3`)
+  }
+
   if (level.waves.length === 0) problems.push('there are no waves')
   level.waves.forEach((w, wi) => {
+    // An insect appears with def.hp * hpScale: a scale of 0, below it or not a number spawns the dead.
+    if (w.hpScale !== undefined && !(isAmount(w.hpScale) && w.hpScale > 0)) {
+      problems.push(`wave ${wi + 1}: hpScale ${String(w.hpScale)} is not a number above 0`)
+    }
     if (w.groups.length === 0) problems.push(`wave ${wi + 1} has no spawn groups`)
     w.groups.forEach((g, gi) => {
       const label = `wave ${wi + 1} group ${gi + 1}`
@@ -124,19 +172,30 @@ export function validateLevel(level: LevelDef, defs: GameDefs = DEFS): string[] 
     })
   })
 
-  if (appleOk && isSoil(apple.x, apple.y)) {
+  if (appleOk && isGround(apple.x, apple.y)) {
     const walkable = new Uint8Array(cols * rows)
     for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) walkable[y * cols + x] = isSoil(x, y) ? 1 : 0
+      for (let x = 0; x < cols; x++) walkable[y * cols + x] = isGround(x, y) ? 1 : 0
     }
     const flow = computeFlow(cols, rows, walkable, apple.y * cols + apple.x)
     level.entrances.forEach((e, i) => {
-      if (onField(e.x, e.y) && isSoil(e.x, e.y) && flow[e.y * cols + e.x] === UNREACHABLE) {
+      if (onField(e.x, e.y) && isGround(e.x, e.y) && flow[e.y * cols + e.x] === UNREACHABLE) {
         problems.push(`entrance ${i + 1} (${e.x}, ${e.y}) cannot reach the apple`)
       }
     })
   }
   return problems
+}
+
+/**
+ * The flags of one cell of LevelDef.terrain. Soil is walked, built on and seen over; water only seen
+ * over; a rock nothing. Paving ('=') is ground nobody may plant on: walked and seen over, never built on.
+ */
+function terrainFlags(ch: string): number {
+  if (ch === '.') return TERRAIN_WALK | TERRAIN_BUILD | TERRAIN_OPEN
+  if (ch === '=') return TERRAIN_WALK | TERRAIN_OPEN
+  if (ch === '~') return TERRAIN_OPEN
+  return 0
 }
 
 /**
@@ -153,9 +212,7 @@ export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): W
   for (let y = 0; y < rows; y++) {
     const line = level.terrain[y]!
     for (let x = 0; x < cols; x++) {
-      const ch = line[x]
-      terrain[y * cols + x] =
-        ch === '.' ? TERRAIN_WALK | TERRAIN_BUILD | TERRAIN_OPEN : ch === '~' ? TERRAIN_OPEN : 0
+      terrain[y * cols + x] = terrainFlags(line[x]!)
     }
   }
   const appleCell = level.apple.y * cols + level.apple.x
@@ -211,6 +268,20 @@ export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): W
       plantsPlaced: 0,
       plantsSold: 0,
       bonusesUsed: 0,
+      spawned: 0,
+      upgrades: 0,
+      rushes: 0,
+      wavesCleared: 0,
+      plantsUprooted: 0,
+      peakPlants: 0,
+      peakAttackers: 0,
+      dewCommitted: 0,
+      // One entry per offered bonus and per offered plant, in tray order.
+      bonusUses: level.bonuses.map(() => 0),
+      damageBySource: { plant: 0, spray: 0, fire: 0 },
+      damageByPlant: level.plants.map(() => 0),
+      hpLeaked: 0,
+      peakInsects: 0,
     },
   }
   recomputeRoutes(world)
@@ -324,7 +395,13 @@ export function cloneWorld(world: World): World {
     jar: world.jar,
     bonusCooldown: world.bonusCooldown,
     events: world.events.map(cloneEvent),
-    stats: { ...world.stats },
+    // The per-tray arrays and the damage totals are copied too: a clone shares nothing it could change.
+    stats: {
+      ...world.stats,
+      bonusUses: world.stats.bonusUses.slice(),
+      damageBySource: { ...world.stats.damageBySource },
+      damageByPlant: world.stats.damageByPlant.slice(),
+    },
   }
 }
 
@@ -363,10 +440,11 @@ function mixFloat(n: number): void {
 
 /**
  * A 32-bit hash of all gameplay state of one level, the grid the insects walk on included. Left out:
- * the level itself (terrain, apple, entrances, seed), the defs, routes (they follow from flow), events, the
- * presentation-only insect fields (maxHp, inSpray, inFire) and stats apart from the counters that ids
- * are derived from. Two worlds on the same level that hash alike on every tick have played the same
- * game; this is how determinism is proven.
+ * the level itself (terrain, apple, entrances, seed), the defs, routes (they follow from flow), events,
+ * the insect fields nothing reads across a tick (inSpray, inFire, and deathBy, which is null on every
+ * insect between ticks) and the three money and sale tallies of stats (dewEarned, dewSpent, plantsSold).
+ * Two worlds on the same level that hash alike on every tick have played the same game, earn the same
+ * stars and report the same tuning totals; this is how determinism is proven.
  */
 export function hashWorld(world: World): number {
   acc = 0x811c9dc5
@@ -380,12 +458,32 @@ export function hashWorld(world: World): number {
   mixInt(world.bonusCooldown)
   mixInt(world.rng.state)
   mixInt(world.gridVersion)
-  // The four counters that the next plant, insect and zone id are derived from. The rest of stats is
-  // bookkeeping and stays out.
-  mixInt(world.stats.plantsPlaced)
-  mixInt(world.stats.kills)
-  mixInt(world.stats.leaks)
-  mixInt(world.stats.bonusesUsed)
+  const stats = world.stats
+  // The counters the next plant, insect and zone id are derived from, and the two tallies of how
+  // insects left the field.
+  mixInt(stats.plantsPlaced)
+  mixInt(stats.kills)
+  mixInt(stats.leaks)
+  mixInt(stats.bonusesUsed)
+  mixInt(stats.spawned)
+  mixInt(stats.upgrades)
+  // What the stars and a score read, so that two runs with one hash earn the same stars.
+  mixInt(stats.rushes)
+  mixInt(stats.wavesCleared)
+  mixInt(stats.plantsUprooted)
+  mixInt(stats.peakPlants)
+  mixInt(stats.peakAttackers)
+  mixFloat(stats.dewCommitted)
+  for (const n of stats.bonusUses) mixInt(n)
+  // The tuning totals. They are sums of real numbers made in the fixed order of the tick, so they are
+  // as reproducible as hp itself. Each source is read by name: the order of an object's keys is no
+  // part of the hash.
+  mixFloat(stats.damageBySource.plant)
+  mixFloat(stats.damageBySource.spray)
+  mixFloat(stats.damageBySource.fire)
+  for (const n of stats.damageByPlant) mixFloat(n)
+  mixFloat(stats.hpLeaked)
+  mixInt(stats.peakInsects)
   for (const b of world.level.bonuses) mixInt(world.charges[b.id] ?? 0)
   for (const n of world.waveRemaining) mixInt(n)
 
@@ -393,6 +491,7 @@ export function hashWorld(world: World): number {
   for (const p of world.plants) {
     mixInt(p.id)
     mixInt(PLANT_ORDER.indexOf(p.kind))
+    mixInt(p.tier)
     mixInt(p.cell)
     mixInt(p.x)
     mixInt(p.y)
@@ -401,6 +500,8 @@ export function hashWorld(world: World): number {
     mixInt(p.rootingTotal)
     mixFloat(p.spentNow)
     mixFloat(p.spentBefore)
+    mixInt(PLANT_ORDER.indexOf(p.kindBefore))
+    mixInt(p.tierBefore)
     mixInt(p.lastAttackTick)
     mixInt(p.lastArm)
     mixInt(p.bornTick)
@@ -411,6 +512,8 @@ export function hashWorld(world: World): number {
     mixInt(i.id)
     mixInt(INSECT_ORDER.indexOf(i.kind))
     mixFloat(i.hp)
+    // With a wave's hpScale the maximum no longer follows from the kind, and the ring's order reads it.
+    mixFloat(i.maxHp)
     mixFloat(i.x)
     mixFloat(i.y)
     mixInt(i.from)

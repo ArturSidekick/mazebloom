@@ -7,7 +7,8 @@
  * - Ground is straw. Plants are leaf greens. Insects are ink with one accent colour each.
  * - RED MEANS DANGER ONLY: the apple, a bite, an illegal placement. Plants and fire never use it.
  * - Fire is cream and yellow. Helpful tools (bonuses, previews) are teal.
- * - Nothing is signalled by colour alone: illegal cells also get a cross, slowed bugs trail gum...
+ * - Nothing is signalled by colour alone: illegal cells also get a cross, slowed bugs trail gum, and a
+ *   star that is not earned or is broken differs from a gold one by its shape.
  */
 export const PALETTE = {
   // ground
@@ -44,6 +45,10 @@ export const PALETTE = {
   water: '#6FB7C9',
   waterLight: '#A6D9E2',
   waterDeep: '#4A93AB',
+  // paving: flagstones, a warm grey lighter than rock, so it reads as ground an insect can walk on
+  paving: '#B9AD9A',
+  pavingLight: '#D0C6B5',
+  pavingDark: '#8C8272',
   wood: '#8A5A3C',
   woodLight: '#A9764F',
   woodDark: '#5E3B27',
@@ -56,6 +61,9 @@ export const PALETTE = {
   // rewards
   dew: '#7FD3E6',
   dewLight: '#D6F3FA',
+  // stars: an earned star is gold; one not earned is pale as paper inside its stencil
+  star: '#F0B323',
+  starEmpty: '#EADFC4',
   // the lawn around the bed: calm and dark, so the bed is the only bright thing on screen
   lawn: '#2F4D36',
   lawnLight: '#3B5E41',

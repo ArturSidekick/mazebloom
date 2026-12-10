@@ -185,27 +185,150 @@
   pointer-events: auto;
 }
 
+/* Where you are, as one button (topbar.ts): the second door to the pause sheet. It is as high as the
+   round controls, 44 px, in every layout and with or without goals, and each of its lines has a fixed
+   height: the bar is the same size whatever it says and whatever the font. */
 .mb-top__where {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  min-width: 0;
-  line-height: 1.15;
+  align-items: flex-start;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  margin: 0 0 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+}
+
+.mb-top__where:active {
+  background: var(--cream-dark);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mb-top__where:hover {
+    background: color-mix(in srgb, var(--cream-dark) 55%, transparent);
+  }
+}
+
+.mb-top__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--name-line, 16px);
+}
+
+/* "1-2": only where the name has room beside it */
+.mb-top__label {
+  display: none;
+  flex: none;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--cream);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 15px;
 }
 
 .mb-top__name {
+  min-width: 0;
   overflow: hidden;
   font-size: 14px;
   font-weight: 900;
+  line-height: var(--name-line, 16px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .mb-top__wave {
+  height: var(--wave-line, 14px);
   color: var(--ink-soft);
   font-size: 12px;
   font-weight: 700;
+  line-height: var(--wave-line, 14px);
   white-space: nowrap;
+}
+
+/* With the goals under it the block holds three lines in its 44 px: 15, 13 and 16. (Only where the
+   block is a column: the layouts that make it a row set their own heights and never read these.) */
+.mb-top__where[data-goals] {
+  --name-line: 15px;
+  --wave-line: 13px;
+}
+
+/* The two stars still to play for. On a phone they are a third line under the wave, in the height the
+   block already has; where the block is a row they stand beside the wave. Each star says its state by
+   its shape. What does not fit is cut at the side, never wrapped: the picture of what the Dare counts
+   gives way first. (The row is a little wider than it looks, so a star has room to jump.) */
+.mb-goals {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% + 8px);
+  height: 16px;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-x: clip;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.mb-goal {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.mb-goal--dare {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.mb-star {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.mb-goal .mb-star canvas {
+  width: 16px;
+  height: 16px;
+}
+
+.mb-goal__what {
+  display: none;
+}
+
+.mb-goal--dare .mb-goal__what {
+  display: block;
+  flex: 0 1 13px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mb-goal__what canvas {
+  width: 13px;
+  height: 13px;
+}
+
+.mb-goal__count {
+  flex: none;
+}
+
+/* over the limit while that can still be put right (calm): the count stands on a ringed amber plate */
+.mb-goal--dare.is-over .mb-goal__count {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--gum-light);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
 }
 
 .mb-top__wave b {
@@ -262,6 +385,14 @@
   .mb-top {
     gap: 8px;
     padding-left: calc(10px + env(safe-area-inset-left));
+  }
+
+  .mb-top__label {
+    display: block;
+  }
+
+  .mb-goal--crisp .mb-goal__what {
+    display: block;
   }
 
   .mb-top__stats {
@@ -357,6 +488,12 @@
   white-space: nowrap;
 }
 
+/* The text of a name that is drawn smaller to fit its box (dom.ts, fitNames): the size is set on it alone,
+   and it adds no height of its own, so its lines keep the name's own line-height and nothing moves. */
+.mb-fit {
+  line-height: 0;
+}
+
 .mb-card.is-dim {
   background: var(--cream-dark);
 }
@@ -410,8 +547,54 @@
   }
 }
 
+/* The marks a control wears (marks.ts): the cracked star on its paper disc, and the "new" tag. They hang
+   over the control's top edge, inside its sides, so they cover nothing of it and it stays one tap target. */
+.mb-marks {
+  position: absolute;
+  top: -8px;
+  right: 3px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.mb-crack {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--cream);
+}
+
+.mb-new {
+  padding: 0 5px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--sprout);
+  color: var(--ink);
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 12px;
+  text-transform: uppercase;
+}
+
+.mb-new::after {
+  content: 'new';
+}
+
+/* the docked selection sheet stands in the plant rows' place: the cards are put away, their box stays */
+.mb-tray__plants.is-docked {
+  visibility: hidden;
+}
+
+/* 52 px wide on a phone: every pixel the tools give up is room for the wave on the Call slab beside them */
 .mb-bonus {
-  width: 58px;
+  width: 52px;
   min-height: 62px;
   border-radius: 22px;
   background: var(--teal-light);
@@ -527,6 +710,8 @@
   opacity: 0.85;
 }
 
+/* The Call slab has a fixed height in every layout: its title and ONE line of chips. Nothing the wave
+   brings and no font can make it, the tray or the field a pixel taller or shorter. */
 .mb-call {
   grid-area: call;
   display: flex;
@@ -535,8 +720,8 @@
   justify-content: center;
   gap: 4px;
   min-width: 0;
-  min-height: 78px;
-  padding: 5px 6px;
+  height: 78px;
+  padding: 0 4px;
   border-radius: 18px;
   background: var(--leaf);
   color: var(--cream);
@@ -545,10 +730,13 @@
 
 .mb-call__title {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 3px;
+  max-width: 100%;
+  height: 20px;
   font-size: 17px;
-  line-height: 1.1;
+  line-height: 20px;
   white-space: nowrap;
 }
 
@@ -556,30 +744,37 @@
   display: none;
 }
 
-.mb-call__chips {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  max-width: 100%;
+.mb-call .mb-marks {
+  right: 10px;
 }
 
-/* Everything one burrow sends: the dark disc is the burrow's number. A chip that does not fit breaks onto
-   a second line, and the Call button, the tray and so the field follow (20 px in the plain tray, 27 in
-   the crowded one). This is the one place left where the height of a bar depends on how wide the
-   platform's font runs: a burrow that sends four species breaks at 360 px in any font, and at 390 px
-   fits in the platform's font and breaks in a wider one. (Card names used to do the same; they now keep
-   two lines whatever they need, see the crowded tray below.) */
-.mb-chip {
-  display: inline-flex;
-  flex-wrap: wrap;
+/* One line. tray.ts measures the parts and puts away what does not fit (.is-out), so the line is never
+   wider than its slab; the hidden overflow is only the net under that. */
+.mb-call__chips {
+  position: relative;
+  display: flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  gap: 0 4px;
-  max-width: 100%;
-  padding: 0 7px 0 1px;
+  gap: 3px;
+  width: 100%;
+  height: 22px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* Everything one burrow sends: the dark disc is the burrow's number, then an icon and a count for each
+   species. A chip that cannot draw all of its species ends with "+N". */
+.mb-chip,
+.mb-burrows {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 5px 0 1px;
   border: 2px solid var(--ink);
-  border-radius: 13px;
+  border-radius: 11px;
   background: var(--cream);
   color: var(--ink);
   font-size: 13px;
@@ -589,18 +784,60 @@
 
 .mb-chip__burrow {
   display: grid;
+  flex: none;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
   background: var(--burrow);
   color: var(--cream);
   font-size: 11px;
 }
 
 .mb-chip__bugs {
+  position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
+}
+
+/* an insect's icon has air round the body: the count and the next icon stand a little into it */
+.mb-chip__bugs > canvas:first-child {
+  margin: 0 -2px;
+}
+
+.mb-chip__more {
+  flex: none;
+  font-size: 11px;
+}
+
+/* the burrows that got no chip: the same dark disc, reading "+2" */
+.mb-burrows {
+  padding: 0 1px;
+}
+
+.mb-burrows .mb-chip__burrow {
+  padding: 0 5px;
+}
+
+/* a species met for the first time: a bud on its icon */
+.mb-chip__new {
+  position: absolute;
+  top: -1px;
+  left: 11px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--sprout);
+}
+
+/* put away by the fitting: out of the line and unseen, but still laid out, so it can be measured again */
+.mb-call__chips .is-out {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
 }
 
 /* rush: striped like a warning tape, but amber, because red is for danger only */
@@ -674,11 +911,12 @@
   margin-left: 3px;
 }
 
-/* a long name gets a smaller face, and a second line rather than an ellipsis */
+/* A long name gets a smaller face, and a second line at a space rather than an ellipsis. A word is never
+   broken: one too long for the card is drawn a little smaller (dom.ts, fitNames), and only in a face far
+   wider than any platform's does it end in an ellipsis; the card's name says it all. */
 .mb-tray[data-plant-rows='2'] .mb-card__name {
   font-size: 10.5px;
   letter-spacing: -0.015em;
-  overflow-wrap: anywhere;
   text-align: center;
   text-wrap: balance;
   white-space: normal;
@@ -690,9 +928,8 @@
    costs the field a few pixels below its 300 at 360 x 640. */
 .mb-tray[data-plant-rows='2'] .mb-plant .mb-card__name {
   grid-area: name;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  align-content: center;
   min-height: calc(2em * 1.15);
 }
 
@@ -733,14 +970,13 @@
 
 /* the Call button runs the width of the tray: what the wave brings stands in a line under the title */
 .mb-tray[data-many-tools] .mb-call {
-  gap: 3px;
-  min-height: 52px;
-  padding: 4px 6px;
+  gap: 2px;
+  height: 54px;
 }
 
-.mb-tray[data-many-tools] .mb-call__chips {
-  flex-flow: row wrap;
-  justify-content: center;
+.mb-tray[data-many-tools] .mb-call__title {
+  height: 19px;
+  line-height: 19px;
 }
 
 /* the control a tutorial caption points at */
@@ -783,6 +1019,31 @@
   background: var(--cream);
   box-shadow: 0 5px 0 var(--ink);
   pointer-events: auto;
+  /* Where it has to lie over the tray (a low window), it lies over all of it: the marks and hotkey
+     badges that hang over the cards' edges stand on 1 and 2. The sheets and cards stand on 10. */
+  z-index: 3;
+}
+
+/* The floating panel is a column held to the most its bounds allow (selection.ts sets max-height);
+   only its middle gives way, and scrolls. The middle reaches into the panel's padding at the sides, so
+   the focus ring of a control in it is not cut by the scroller. */
+.mb-sel[data-mode='float'] {
+  display: flex;
+  flex-direction: column;
+}
+
+.mb-sel[data-mode='float'] > * {
+  flex: none;
+}
+
+.mb-sel[data-mode='float'] > .mb-sel__body {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0 -8px;
+  padding: 0 8px 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* an ink tooth pointing back at the plant; --tail is its place along the edge that faces it */
@@ -856,15 +1117,65 @@
   padding-right: 34px;
 }
 
-/* the plant stands on a patch of the bed, as it does on the field */
+/* The plant stands on a patch of the bed, as it does on the field, wearing the pips of its tier. The
+   patch is a button: a press opens the plant's card. */
 .mb-sel__icon {
+  position: relative;
   display: grid;
+  flex: none;
   place-items: center;
   width: 50px;
   height: 50px;
+  padding: 0;
   border: 2px solid var(--ink);
   border-radius: 12px;
   background: var(--straw);
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.mb-sel__icon:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.mb-sel__plant {
+  display: grid;
+  place-items: center;
+}
+
+/* Tier pips, by the field's own count: one bud for tier 2, two for tier 3. A bud is filled; a tier
+   still to buy is an open ring, and one this level holds back a dashed ring. */
+.mb-tier {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.mb-tier__pip {
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+}
+
+.mb-tier__pip.is-full {
+  background: var(--sprout);
+}
+
+.mb-tier__pip.is-open {
+  border-width: 1.5px;
+  background: var(--straw-light);
+}
+
+.mb-tier__pip.is-capped {
+  border-width: 1.5px;
+  border-style: dashed;
+  background: none;
 }
 
 .mb-sel__title {
@@ -882,6 +1193,13 @@
   line-height: 1.1;
 }
 
+.mb-sel__tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+}
+
 .mb-sel__role {
   padding: 1px 8px;
   border-radius: 999px;
@@ -891,12 +1209,189 @@
   font-weight: 800;
 }
 
+.mb-sel__tier {
+  padding: 0 7px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.45;
+}
+
 .mb-sel__blurb {
   margin: 9px 0 0;
   color: var(--ink-soft);
   font-size: 13.5px;
   font-weight: 600;
   line-height: 1.35;
+}
+
+/* what is holding the plant back or pushing it on, with the seconds left */
+.mb-sel__status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mb-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+/* its numbers at this tier, and behind an arrow what the tier on offer would make them: two to a row,
+   and a line too long for half the row (a wide font, a long label) takes the whole of it */
+.mb-sel__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin: 9px 0 0;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: var(--cream-dark);
+  list-style: none;
+}
+
+.mb-statline {
+  display: flex;
+  flex: 1 0 calc(50% - 6px);
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.mb-statline__label {
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+
+.mb-statline__value {
+  font-weight: 900;
+}
+
+.mb-statline__next {
+  color: var(--leaf-dark);
+  font-weight: 900;
+}
+
+/* the upgrade on offer: the button, and beside it what the tier adds and a hint or the reason it is off */
+.mb-sel__up {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 11px;
+}
+
+.mb-upgrade {
+  flex: none;
+  gap: 5px;
+  min-height: 52px;
+  padding: 0 14px 0 7px;
+  --lift: 3px;
+  background: var(--sprout);
+  font-size: 15px;
+  line-height: 1.15;
+}
+
+.mb-upgrade__icon canvas {
+  width: 34px;
+  height: 34px;
+}
+
+.mb-upgrade__text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.mb-sel__upwords {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.mb-sel__perk {
+  font-weight: 900;
+}
+
+.mb-sel__upnote {
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+
+/* The padlock of a purchase that cannot be taken back (a wave is under way): in the corner of its
+   button, a shape beside the price, and before the words that say what it means. */
+.mb-lock {
+  display: none;
+  flex: none;
+}
+
+/* The top-left corner: the top-right one is the marks' (the cracked star hangs over the top edge
+   there), and a control may be final and break the Dare at once. */
+.mb-btn > .mb-lock {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+}
+
+/* five options to a docked row leave each 40 px inside its border: the padlock and the cracked star
+   move out to the corners to stand apart */
+.mb-sel[data-mode='dock'] .mb-btn > .mb-lock {
+  left: 1px;
+}
+
+.mb-sel[data-mode='dock'] .mb-btn > .mb-marks {
+  right: 0;
+}
+
+/* the floating panel's Upgrade is a row with room: its padlock closes the row */
+.mb-sel[data-mode='float'] .mb-upgrade > .mb-lock {
+  position: static;
+  margin-left: 3px;
+}
+
+.mb-btn[data-final] > .mb-lock,
+.mb-sel__final > .mb-lock,
+.mb-strip[data-kind='final'] > .mb-lock {
+  display: block;
+}
+
+.mb-sel__final {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 9px 0 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+/* A control of the selection that is switched off. In the floating panel it is disabled; on the docked
+   sheet it only looks and reads so (selection.ts). Its marks and its reason keep their full ink. */
+.mb-sel .mb-btn.is-off {
+  box-shadow: none;
+  transform: translateY(var(--lift));
+  opacity: 1;
+  background: var(--cream-dark);
+  color: var(--ink);
+  cursor: default;
+}
+
+.mb-sel .mb-btn.is-off > :not(.mb-grow__note, .mb-lock, .mb-marks) {
+  opacity: 0.5;
 }
 
 .mb-sel__grow {
@@ -943,11 +1438,13 @@
   height: 32px;
 }
 
+/* a second line at a space, never inside a word: a word too long for the option is drawn a little smaller
+   (dom.ts, fitNames), and in a far wider face ends in an ellipsis; the option's name says it whole */
 .mb-grow__name {
   max-width: 100%;
-  overflow-wrap: anywhere;
-  hyphens: auto;
+  overflow: hidden;
   text-align: center;
+  text-overflow: ellipsis;
   text-wrap: balance;
 }
 
@@ -961,15 +1458,6 @@
   line-height: 1.1;
   text-align: center;
   text-wrap: balance;
-}
-
-.mb-grow:disabled {
-  opacity: 1;
-  background: var(--cream-dark);
-}
-
-.mb-grow:disabled > :not(.mb-grow__note) {
-  opacity: 0.5;
 }
 
 .mb-sel__options[data-many] .mb-grow {
@@ -1000,6 +1488,14 @@
   grid-area: cost;
 }
 
+/* a compact row has its icon in the top-left corner: the padlock closes its price line instead */
+.mb-sel[data-mode='float'] .mb-sel__options[data-many] .mb-btn > .mb-lock {
+  top: auto;
+  right: 5px;
+  bottom: 4px;
+  left: auto;
+}
+
 .mb-sel__options[data-many] .mb-grow__note {
   grid-area: cost;
   text-align: left;
@@ -1026,12 +1522,160 @@
 }
 
 .mb-sell {
+  flex: none;
+  gap: 5px;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0 12px 0 9px;
   --lift: 3px;
   background: var(--wood);
   color: var(--cream);
   font-size: 15px;
+}
+
+/* the trowel that digs a plant up; for an undo, the arrow that takes a purchase back */
+.mb-sell__glyph {
+  display: grid;
+  place-items: center;
+}
+
+.mb-sell__glyph > svg,
+.mb-sell[data-undo] .mb-sell__glyph > canvas {
+  display: none;
+}
+
+.mb-sell[data-undo] .mb-sell__glyph > svg {
+  display: block;
+}
+
+/* an undo is a helping hand, not a sale: the teal of the tools */
+.mb-sell[data-undo] {
+  background: var(--teal-light);
+  color: var(--ink);
+}
+
+/* ---------- the docked selection sheet ----------
+   On a narrow screen the selection is a row of controls lying exactly over the tray's plant rows
+   (selection.ts gives it their box): the same box, never taller, so it never covers the plant, its
+   coverage or a field row. At most seven controls of 44 px and no sentence: the plant's icon, its
+   statuses, then Upgrade and Sell, or up to five grow options and Sell. */
+.mb-sel[data-mode='dock'] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.mb-sel[data-mode='dock'] .mb-sel__tail,
+.mb-sel[data-mode='dock'] .mb-sel__close,
+.mb-sel[data-mode='dock'] .mb-sel__title,
+.mb-sel[data-mode='dock'] .mb-sel__blurb,
+.mb-sel[data-mode='dock'] .mb-sel__stats,
+.mb-sel[data-mode='dock'] .mb-sel__upwords,
+.mb-sel[data-mode='dock'] .mb-sel__label,
+.mb-sel[data-mode='dock'] .mb-sel__note,
+.mb-sel[data-mode='dock'] .mb-sel__final,
+.mb-sel[data-mode='dock'] .mb-status__label,
+.mb-sel[data-mode='dock'] .mb-grow__name {
+  display: none;
+}
+
+.mb-sel[data-mode='dock'] .mb-sel__head,
+.mb-sel[data-mode='dock'] .mb-sel__body,
+.mb-sel[data-mode='dock'] .mb-sel__up,
+.mb-sel[data-mode='dock'] .mb-sel__grow,
+.mb-sel[data-mode='dock'] .mb-sel__options,
+.mb-sel[data-mode='dock'] .mb-sel__foot {
+  display: contents;
+}
+
+/* every control is as high as the box, up to a comfortable card */
+.mb-sel[data-mode='dock'] .mb-sel__icon,
+.mb-sel[data-mode='dock'] .mb-btn {
+  height: min(100%, 76px);
+  min-height: 0;
+}
+
+.mb-sel[data-mode='dock'] .mb-sel__icon {
+  width: 48px;
+  padding-bottom: 8px;
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.mb-sel[data-mode='dock'] .mb-sel__icon canvas {
+  width: 36px !important;
+  height: 36px !important;
+}
+
+/* a glyph and the seconds left for each, stacked, in the tray's own ink on wood */
+.mb-sel[data-mode='dock'] .mb-sel__status {
+  flex: none;
+  flex-flow: column nowrap;
+  gap: 2px;
+  margin: 0 2px;
+  color: var(--cream);
+}
+
+/* a wall with all five grow options leaves no column for them: they stand on the icon's top edge */
+.mb-sel[data-mode='dock'][data-tight] .mb-sel__status {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 48px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.mb-sel[data-mode='dock'][data-tight] .mb-status {
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--ink);
+  font-size: 11px;
+}
+
+.mb-sel[data-mode='dock'] .mb-upgrade,
+.mb-sel[data-mode='dock'] .mb-grow,
+.mb-sel[data-mode='dock'] .mb-sell {
+  flex: 1 1 0;
+  min-width: 44px;
+}
+
+.mb-sel[data-mode='dock'] .mb-upgrade {
+  flex-grow: 1.5;
+  padding: 0 8px 0 4px;
+}
+
+.mb-sel[data-mode='dock'] .mb-grow {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 1px;
+}
+
+.mb-sel[data-mode='dock'] .mb-grow > canvas {
+  width: 30px;
+  height: 30px;
+}
+
+/* five options: each is the narrowest a thumb allows, and its price is set a size smaller */
+.mb-sel[data-mode='dock'][data-tight] .mb-grow .mb-cost {
+  font-size: 12px;
+}
+
+.mb-sel[data-mode='dock'] .mb-sell {
+  flex-direction: column;
+  gap: 0;
+  padding: 0 3px;
+  font-size: 13px;
+  line-height: 1.15;
+}
+
+.mb-sel[data-mode='dock'] .mb-sell .mb-cost {
+  font-size: 12px;
 }
 
 /* short screens: the same panel, packed tighter, so it more often fits beside the plant */
@@ -1048,6 +1692,23 @@
   .mb-sel__icon canvas {
     width: 38px !important;
     height: 38px !important;
+  }
+
+  .mb-sel__stats {
+    margin-top: 7px;
+    padding: 5px 9px;
+  }
+
+  .mb-sel__up {
+    margin-top: 8px;
+  }
+
+  .mb-upgrade {
+    min-height: 46px;
+  }
+
+  .mb-sel__final {
+    margin-top: 7px;
   }
 
   .mb-sel__blurb {
@@ -1071,6 +1732,133 @@
   .mb-sel__foot {
     margin-top: 11px;
     padding-top: 9px;
+  }
+}
+
+/* ---------- the strip above the tray ----------
+   A few words lying over the bottom edge of the field (strip.ts): what the tray item in hand is, or
+   what the padlock on the docked sheet means. An overlay of a fixed height: it takes no pointer events
+   and never moves the field. The padlock's words are one line that never wraps. The description is one
+   line where there is room; on a phone it is the name and role, then two lines for the blurb, three
+   lines high whatever it says (a blurb of eighty letters cannot be read in one line of 340 px). */
+.mb-strip {
+  position: absolute;
+  bottom: 9px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  height: 30px;
+  padding: 0 12px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 13px;
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 17px;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+/* the selected plant stands in the strip's place: the padlock's words lie along the top edge instead */
+.mb-strip[data-dock='top'] {
+  top: 8px;
+  bottom: auto;
+}
+
+.mb-strip[data-kind='final'] {
+  font-weight: 800;
+}
+
+.mb-strip__words {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mb-strip__title {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* one line that ends in an ellipsis where it must: the words never leave the strip */
+.mb-strip__text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mb-strip[data-kind='final'] .mb-strip__text {
+  color: var(--ink);
+}
+
+.mb-strip[data-kind='hint'] {
+  height: 66px;
+  border-radius: 15px;
+}
+
+.mb-strip[data-kind='hint'] .mb-strip__words {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.mb-strip[data-kind='hint'] .mb-strip__text {
+  display: -webkit-box;
+  flex: none;
+  height: 34px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+}
+
+/* a phone on its side: the name, then the blurb in the one line the wide stage has room for */
+@media (max-height: 520px) and (orientation: landscape) {
+  .mb-strip[data-kind='hint'] {
+    height: 48px;
+  }
+
+  .mb-strip[data-kind='hint'] .mb-strip__text {
+    display: block;
+    height: auto;
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 900px) and (min-height: 521px) {
+  .mb-strip {
+    max-width: min(860px, calc(100% - 24px));
+    font-size: 14px;
+  }
+
+  .mb-strip[data-kind='hint'] {
+    height: 32px;
+    border-radius: 13px;
+  }
+
+  .mb-strip[data-kind='hint'] .mb-strip__words {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 7px;
+  }
+
+  .mb-strip[data-kind='hint'] .mb-strip__text {
+    display: block;
+    flex: 0 1 auto;
+    height: auto;
+    white-space: nowrap;
   }
 }
 
@@ -1098,12 +1886,38 @@
     visibility 0s;
 }
 
+/* a strip lies along the bottom edge: the toast stands above it */
+.mb-stage[data-strip='final'] .mb-toast {
+  bottom: 50px;
+}
+
+.mb-stage[data-strip='hint'] .mb-toast {
+  bottom: 86px;
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .mb-stage[data-strip='hint'] .mb-toast {
+    bottom: 68px;
+  }
+}
+
+@media (min-width: 900px) and (min-height: 521px) {
+  .mb-stage[data-strip='hint'] .mb-toast {
+    bottom: 52px;
+  }
+}
+
 .mb-toast.is-empty {
   visibility: hidden;
   opacity: 0;
   transition:
     opacity 140ms ease-out,
     visibility 0s 140ms;
+}
+
+/* an earlier attempt's toast leaves at once when a level starts (messages.ts) */
+.mb-toast.is-empty.is-cut {
+  transition: none;
 }
 
 .mb-toast__text {
@@ -1258,6 +2072,8 @@
 .mb-overlay {
   position: absolute;
   inset: 0;
+  /* above every mark of the bars (the jar's lid, a card's "new" tag), which stand on z-index 1 and 2 */
+  z-index: 10;
   display: grid;
   place-items: center;
   overflow: auto;
@@ -1339,6 +2155,11 @@
   gap: 10px;
 }
 
+.mb-result__apple canvas {
+  width: 84px;
+  height: 84px;
+}
+
 .mb-result__count {
   display: flex;
   flex-direction: column;
@@ -1375,6 +2196,794 @@
   list-style: none;
 }
 
+/* ---------- tall sheets: a title, a scrolling middle, buttons that stay put ---------- */
+
+/* The overlay's one row is exactly its height, so a tall sheet can be held to it (max-height) and its
+   middle scrolls instead of the page. */
+.mb-overlay--tall {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.mb-sheet--tall {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+}
+
+.mb-sheet--tall > * {
+  flex: none;
+}
+
+/* The middle: a dashed fold above and below, like a page of a field notebook. It reaches 6 px into the
+   sheet's padding at each side and pads its content by 8: the content stands where it did, and the focus
+   ring of a control in it (3 px out, 3 px off) is drawn whole, not cut by the scroller. */
+.mb-sheet--tall > .mb-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin-top: 12px;
+  margin-inline: -6px;
+  padding: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 2px dashed color-mix(in srgb, var(--ink) 30%, transparent);
+  border-bottom: 2px dashed color-mix(in srgb, var(--ink) 30%, transparent);
+  text-align: left;
+}
+
+.mb-sheet--tall .mb-sheet__actions {
+  margin-top: 14px;
+}
+
+/* a quieter button for what is not the way on: Field guide, Settings, Back of a list */
+.mb-btn--tool {
+  font-size: 15px;
+}
+
+/* the small capitals over a group: "Next wave", "Plants", "Motion" */
+.mb-wavelist__head,
+.mb-guide__head,
+.mb-set__head {
+  margin: 0 0 6px;
+  padding: 0;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+/* a trait is its glyph and its word, on a small paper tag */
+.mb-trait {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px 1px 3px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 16px;
+}
+
+/* ---------- the pause sheet: the goals in words, and the whole next wave ---------- */
+
+.mb-paused .mb-sheet__actions .mb-btn:not(.mb-btn--go) {
+  flex: 1 1 calc(50% - 5px);
+}
+
+.mb-aims {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 7px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  background: var(--straw-light);
+  text-align: left;
+}
+
+.mb-aim {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.mb-aim .mb-star canvas {
+  width: 22px;
+  height: 22px;
+}
+
+.mb-aim__icon canvas {
+  width: 20px;
+  height: 20px;
+}
+
+.mb-aim__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mb-aim__count {
+  flex: none;
+  font-weight: 900;
+}
+
+/* over the limit while it can still be put right: a ringed amber plate, as in the top bar */
+.mb-aim__count[data-over] {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--gum-light);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.mb-aim__tag {
+  flex: none;
+  padding: 0 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  background: var(--cream);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 16px;
+  text-transform: uppercase;
+}
+
+.mb-wavelist__head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mb-wavelist__total {
+  color: var(--ink);
+}
+
+.mb-wavelist__rows {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mb-waverow {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 2px 6px 2px 2px;
+  border-radius: 10px;
+}
+
+.mb-waverow:nth-child(odd) {
+  background: color-mix(in srgb, var(--straw) 32%, transparent);
+}
+
+.mb-waverow__icon {
+  display: grid;
+  place-items: center;
+}
+
+.mb-waverow__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+/* never narrower than its longest word: where the marks leave less, they go to the next line */
+.mb-waverow__what {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 800;
+}
+
+.mb-waverow__count {
+  flex: none;
+  font-size: 17px;
+  font-weight: 900;
+}
+
+.mb-waverow__name {
+  font-size: 14.5px;
+  line-height: 1.2;
+}
+
+.mb-waverow__traits {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.mb-waverow__traits:empty {
+  display: none;
+}
+
+/* the burrow it comes from: the dark disc of the Call slab's chips, larger */
+.mb-waverow__burrow {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--burrow);
+  color: var(--cream);
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.mb-wavelist__none {
+  margin: 6px 0;
+  color: var(--ink-soft);
+  font-weight: 700;
+  text-align: center;
+}
+
+/* ---------- the result sheet's three stars ---------- */
+
+.mb-stars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mb-stars[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.mb-starrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mb-starrow__star {
+  position: relative;
+  width: 46px;
+  height: 46px;
+}
+
+.mb-starrow__star canvas,
+.mb-starrow__fill {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* filled for a star the save holds now: earned in this run, or kept from before */
+.mb-starrow[data-state='open'] .mb-starrow__fill {
+  display: none;
+}
+
+.mb-starrow__words {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  max-width: 100%;
+}
+
+.mb-starrow__text {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.mb-starrow__detail {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.mb-starrow__detail:empty,
+.mb-starrow__tag:empty {
+  display: none;
+}
+
+.mb-starrow__tag {
+  margin-top: 2px;
+  padding: 0 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--sprout);
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+.mb-starrow[data-state='kept'] .mb-starrow__tag {
+  background: var(--cream);
+}
+
+.mb-result__foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.mb-result__total {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+}
+
+/* a garden this run opened: a leaf-green tag, and the words say what opened */
+.mb-result__opened {
+  margin: 0;
+  padding: 2px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 9px;
+  background: var(--leaf);
+  color: var(--cream);
+  font-weight: 900;
+}
+
+/* ---------- the arrival card ---------- */
+
+.mb-arrival__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.mb-arrival__kicker {
+  padding: 1px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background: var(--gum);
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  transform: rotate(-3deg);
+}
+
+/* a card the player asked for is a page of the guide, not news */
+.mb-arrival[data-mode='reference'] .mb-arrival__kicker {
+  background: var(--cream-dark);
+  transform: none;
+}
+
+.mb-arrival__counter {
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+/* the thing itself, on a round patch of the bed */
+.mb-arrival__icon {
+  display: grid;
+  place-items: center;
+  width: 108px;
+  height: 108px;
+  margin: 6px auto 8px;
+  border: var(--bd) dashed color-mix(in srgb, var(--ink) 40%, transparent);
+  border-radius: 50%;
+  background: var(--straw-light);
+}
+
+.mb-arrival__icon canvas {
+  width: 88px;
+  height: 88px;
+}
+
+.mb-arrival__tagline {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.mb-arrival__tag:empty {
+  display: none;
+}
+
+.mb-arrival__traits {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.mb-arrival__traits:empty {
+  display: none;
+}
+
+.mb-arrival__line {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.mb-arrival__line:first-child {
+  font-weight: 800;
+}
+
+.mb-stats {
+  display: grid;
+  gap: 3px;
+  margin: 4px 0 2px;
+  padding: 8px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: var(--straw-light);
+  list-style: none;
+}
+
+.mb-stats__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.mb-stats__value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 900;
+}
+
+/* what the tier on offer would make it: after an arrow, so not only its colour says so */
+.mb-stats__arrow {
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid var(--ink);
+  border-right: 2px solid var(--ink);
+  transform: rotate(45deg);
+}
+
+.mb-stats__next {
+  color: var(--leaf);
+}
+
+.mb-also {
+  display: grid;
+  gap: 9px;
+  margin: 2px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.mb-also__entry,
+.mb-guide__entry {
+  position: relative;
+  display: grid;
+  align-items: center;
+  width: 100%;
+  min-height: 56px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 14px;
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+  text-align: left;
+  transition:
+    transform 70ms ease-out,
+    box-shadow 70ms ease-out;
+}
+
+.mb-also__entry:active,
+.mb-guide__entry:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.mb-also__entry {
+  grid-template-columns: 40px minmax(0, 1fr) 10px;
+  gap: 10px;
+  padding: 6px 14px 6px 8px;
+}
+
+.mb-also__words,
+.mb-guide__words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mb-also__title,
+.mb-guide__title {
+  font-size: 16px;
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.mb-also__line,
+.mb-guide__tag {
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+/* it opens: a chevron, drawn in ink */
+.mb-also__more {
+  width: 9px;
+  height: 9px;
+  border-top: 2.5px solid var(--ink);
+  border-right: 2.5px solid var(--ink);
+  transform: translateX(-3px) rotate(45deg);
+}
+
+/* ---------- the Field guide ---------- */
+
+.mb-guide .mb-sheet {
+  width: min(420px, 100%);
+}
+
+.mb-guide__group + .mb-guide__group {
+  margin-top: 14px;
+}
+
+.mb-guide__entries {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 3px;
+  list-style: none;
+}
+
+.mb-guide__entry {
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 10px 6px 8px;
+}
+
+.mb-guide__empty {
+  margin: 18px 6px;
+  color: var(--ink-soft);
+  font-weight: 700;
+  text-align: center;
+}
+
+/* ---------- settings ---------- */
+
+.mb-settings .mb-sheet {
+  width: min(380px, 100%);
+}
+
+.mb-settings__body {
+  display: grid;
+  gap: 16px;
+}
+
+.mb-set {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.mb-set__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mb-set__value {
+  flex: none;
+  font-size: 14px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+/* The slider: a 44 px band to press anywhere on; the groove fills in teal up to the knob. */
+.mb-slider {
+  --fill: 50%;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.mb-slider::-webkit-slider-runnable-track {
+  height: 14px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--teal) var(--fill), var(--cream-dark) var(--fill));
+}
+
+/* The thumb is a 44 px target, as every control is, drawn as a 30 px paper disc with its ink ring and
+   hard shadow in the middle of it; the rest of it is clear. */
+.mb-slider::-webkit-slider-thumb {
+  width: 44px;
+  height: 44px;
+  /* centred on the 14 px track, inside its 2 px border */
+  margin-top: -17px;
+  border: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle closest-side, var(--cream) 0 12px, var(--ink) 12.5px 15px, transparent 15.5px),
+    radial-gradient(circle closest-side at 50% calc(50% + 2px), var(--ink) 0 15px, transparent 15.5px);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.mb-slider::-moz-range-track {
+  height: 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream-dark);
+}
+
+.mb-slider::-moz-range-progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--teal);
+}
+
+.mb-slider::-moz-range-thumb {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle closest-side, var(--cream) 0 10px, var(--ink) 10.5px 13px, transparent 13.5px),
+    radial-gradient(circle closest-side at 50% calc(50% + 2px), var(--ink) 0 13px, transparent 13.5px);
+}
+
+/* while the sound is off the volume is kept but not heard: the slider fades, and its words say so */
+.mb-set[data-muted] .mb-slider {
+  opacity: 0.55;
+}
+
+.mb-choices {
+  display: flex;
+  gap: 8px;
+}
+
+/* A choice: the native radio is the box (so it is the tap target and wears the focus ring) and the
+   words lie on top of it, letting every press through to it. */
+.mb-choice {
+  position: relative;
+  display: grid;
+  flex: 1 1 0;
+  place-items: center;
+  min-width: 0;
+  min-height: 52px;
+  cursor: pointer;
+}
+
+.mb-choice__box {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: var(--bd) solid var(--ink);
+  border-radius: 12px;
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.mb-choice__box:checked {
+  background: var(--leaf);
+  box-shadow: 0 1px 0 var(--ink);
+  transform: translateY(2px);
+}
+
+.mb-choice__words {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 6px;
+  line-height: 1.1;
+  pointer-events: none;
+}
+
+.mb-choice:has(:checked) .mb-choice__words {
+  color: var(--cream);
+  transform: translateY(2px);
+}
+
+.mb-choice__word {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+/* the chosen one wears a dot as well as the green: a shape, not a colour alone */
+.mb-choice:has(:checked) .mb-choice__word::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mb-choice__note {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mb-choice__note:empty {
+  display: none;
+}
+
+.mb-reset {
+  width: 100%;
+  min-height: 50px;
+  padding: 6px 14px;
+  white-space: normal;
+}
+
+.mb-reset:not([data-armed]) .mb-glyph {
+  display: none;
+}
+
+/* armed: erasing everything is a danger to the player's progress, so it is red, with a cross */
+.mb-reset[data-armed] {
+  border-color: var(--danger);
+  color: var(--danger);
+  box-shadow: 0 var(--lift) 0 var(--danger);
+}
+
+.mb-reset__note {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.mb-reset[data-armed] + .mb-reset__note {
+  color: var(--danger);
+}
+
 /* ---------- menu ---------- */
 
 .mb-menu {
@@ -1397,19 +3006,26 @@
 }
 
 .mb-menu__bar {
-  position: absolute;
-  top: calc(14px + env(safe-area-inset-top));
-  right: calc(16px + env(safe-area-inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-.mb-menu__head {
-  /* room for the sound button above the title */
-  padding-top: 50px;
+.mb-menu__bar .mb-btn {
+  min-height: 44px;
+  padding: 0 14px;
 }
 
+.mb-menu__bar + .mb-title {
+  margin-top: 14px;
+}
+
+/* As large as the page allows, and never wider than it: "Mazebloom" is 5.3 em wide in a UI font and 6.4
+   in the widest (Verdana Bold), so the page's width over 6.6 holds it in any of them. */
 .mb-title {
   margin: 0;
-  font-size: clamp(50px, 15.5vw, 84px);
+  font-size: clamp(44px, calc((min(100vw, 560px) - 32px) / 6.6), 84px);
   font-weight: 900;
   letter-spacing: -0.035em;
   line-height: 0.95;
@@ -1447,10 +3063,95 @@
   height: var(--c);
 }
 
+/* every star earned so far, on a paper token */
+.mb-menu__stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding: 4px 12px 4px 7px;
+  border: var(--bd) solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream);
+  font-size: 16px;
+  font-weight: 900;
+}
+
+.mb-areas {
+  display: grid;
+  gap: 30px;
+  margin-top: 26px;
+}
+
+.mb-area__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+}
+
+.mb-area__kicker {
+  width: 100%;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.mb-area__name {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+.mb-area__stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.mb-area__blurb {
+  margin: 3px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* what a locked area lacks, on a dashed label with the padlock */
+.mb-area__lock {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 7px 11px;
+  border: 2px dashed var(--ink);
+  border-radius: 12px;
+  background: var(--straw-light);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+/* the menu points here: nothing open is left to win, and this is what opens next */
+.mb-area.is-next .mb-area__lock {
+  border-style: solid;
+  background: var(--cream);
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.mb-area[data-locked] .mb-levels {
+  opacity: 0.72;
+}
+
 .mb-levels {
   display: grid;
   gap: 16px;
-  margin: 24px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -1472,8 +3173,9 @@
   border-right: var(--bd) solid var(--ink);
   background: var(--leaf);
   color: var(--cream);
-  font-size: 36px;
+  font-size: 23px;
   font-weight: 900;
+  letter-spacing: -0.02em;
 }
 
 .mb-level__body {
@@ -1497,13 +3199,69 @@
   line-height: 1.3;
 }
 
+.mb-level__goals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin-top: 4px;
+}
+
+/* one star a level asks for: its shape says held or open, its words what it asks */
+.mb-lgoal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.mb-lgoal .mb-star canvas {
+  width: 16px;
+  height: 16px;
+}
+
+.mb-level__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+}
+
 .mb-level__best {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-top: 5px;
   font-size: 14.5px;
   font-weight: 900;
+}
+
+/* what the level brings to the bed for the first time */
+.mb-level__brings {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 1px;
+}
+
+.mb-level__next {
+  padding: 0 7px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  background: var(--gum);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 16px;
+  text-transform: uppercase;
+}
+
+.mb-level.is-next {
+  box-shadow:
+    0 var(--lift) 0 var(--ink),
+    0 0 0 4px var(--gum-light);
 }
 
 .mb-level__best .mb-glyph {
@@ -1548,9 +3306,75 @@
   opacity: 0.75;
 }
 
+/* A short phone held upright (360 x 640): the result sheet holds its three stars, the apple and three
+   buttons without a scroll, in any font, by drawing each a little smaller. */
+@media (max-height: 720px) and (orientation: portrait) {
+  .mb-result .mb-sheet {
+    padding: 20px 16px 16px;
+  }
+
+  .mb-result .mb-sheet__title {
+    font-size: 26px;
+  }
+
+  .mb-stars {
+    margin-top: 10px;
+  }
+
+  .mb-starrow__star {
+    width: 38px;
+    height: 38px;
+  }
+
+  .mb-result__body {
+    margin-top: 10px;
+    padding: 6px 10px 8px;
+  }
+
+  .mb-result__apple canvas {
+    width: 60px;
+    height: 60px;
+  }
+
+  .mb-result__num {
+    font-size: 44px;
+  }
+
+  .mb-result__stats {
+    margin-top: 6px;
+  }
+
+  .mb-result__foot {
+    margin-top: 8px;
+  }
+
+  .mb-result .mb-sheet__actions {
+    margin-top: 14px;
+    gap: 10px;
+  }
+
+  .mb-result .mb-sheet__actions .mb-btn {
+    min-height: 46px;
+  }
+
+  .mb-result .mb-sheet__actions .mb-btn--go {
+    min-height: 50px;
+  }
+}
+
 /* ---------- low landscape: the tray is a column on the right ---------- */
 
 @media (max-height: 520px) and (orientation: landscape) {
+  /* The stage is some 330 px high and the panel must stand inside it, under the top bar: it shows what
+     the plant does and what it can become, not its blurb (a press on its icon opens the card with it). */
+  .mb-sel[data-mode='float'] .mb-sel__blurb {
+    display: none;
+  }
+
+  .mb-sel__status {
+    margin-top: 6px;
+  }
+
   .mb-play {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto minmax(0, 1fr);
@@ -1564,8 +3388,14 @@
 
   .mb-top__where {
     flex-direction: row;
-    align-items: baseline;
+    align-items: center;
+    justify-content: flex-start;
     gap: 10px;
+  }
+
+  .mb-top__title {
+    flex: 0 1 auto;
+    min-width: 0;
   }
 
   .mb-tray {
@@ -1618,7 +3448,9 @@
     height: 32px;
   }
 
-  .mb-call {
+  /* as high as the column leaves it: by the window, never by what the button says */
+  .mb-call,
+  .mb-tray[data-many-tools] .mb-call {
     align-self: end;
     height: 100%;
     min-height: 74px;
@@ -1672,13 +3504,54 @@
     font-size: 25px;
   }
 
+  /* the result: the stars as a list beside the apple, the buttons in a column on the right */
   .mb-result .mb-sheet {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 190px;
-    grid-template-areas: 'title actions' 'sub actions' 'body actions';
-    column-gap: 22px;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 180px;
+    grid-template-areas: 'title title actions' 'sub sub actions' 'stars body actions' 'foot foot actions';
+    column-gap: 18px;
     align-items: center;
-    width: min(580px, 100%);
+    width: min(700px, 100%);
+  }
+
+  .mb-stars,
+  .mb-stars[data-count='2'] {
+    grid-area: stars;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    margin-top: 10px;
+  }
+
+  .mb-starrow {
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  .mb-starrow__star {
+    flex: none;
+    width: 28px;
+    height: 28px;
+  }
+
+  .mb-starrow__words {
+    flex-flow: row wrap;
+    align-items: baseline;
+    gap: 0 6px;
+    text-align: left;
+  }
+
+  .mb-result__foot {
+    grid-area: foot;
+    margin-top: 8px;
+  }
+
+  .mb-result__apple canvas {
+    width: 52px;
+    height: 52px;
+  }
+
+  .mb-result__num {
+    font-size: 40px;
   }
 
   .mb-result .mb-sheet__title {
@@ -1716,17 +3589,96 @@
     max-width: 860px;
   }
 
+  /* the title, and the guide, the settings and the sound above it, stay in view beside the list */
   .mb-menu__head {
-    padding-top: 6px;
+    position: sticky;
+    top: calc(14px + env(safe-area-inset-top));
+    align-self: start;
   }
 
   .mb-title {
     font-size: 54px;
   }
 
-  .mb-levels {
+  .mb-areas {
+    margin-top: 0;
+  }
+
+  /* The sheets lie on their side too. The pause sheet: the goals and the wave on the left, the buttons
+     in a column on the right. */
+  .mb-paused .mb-sheet {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 176px;
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-areas: 'title actions' 'sub actions' 'aims actions' 'list actions';
+    column-gap: 20px;
+    width: min(640px, 100%);
+  }
+
+  .mb-paused .mb-sheet__title {
+    grid-area: title;
+  }
+
+  .mb-paused .mb-sheet__sub {
+    grid-area: sub;
+  }
+
+  .mb-paused .mb-aims {
+    grid-area: aims;
     margin-top: 8px;
-    padding-right: 54px;
+  }
+
+  .mb-paused .mb-wavelist {
+    grid-area: list;
+    margin-top: 8px;
+  }
+
+  .mb-paused .mb-sheet__actions {
+    grid-area: actions;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-self: center;
+    gap: 8px;
+    margin-top: 0;
+  }
+
+  .mb-paused .mb-sheet__actions .mb-btn,
+  .mb-paused .mb-sheet__actions .mb-btn:not(.mb-btn--go) {
+    flex: none;
+    min-height: 44px;
+    font-size: 15px;
+  }
+
+  /* a card: a smaller patch for its picture, so its words have room */
+  .mb-arrival__icon {
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 4px;
+  }
+
+  .mb-arrival__icon canvas {
+    width: 60px;
+    height: 60px;
+  }
+
+  .mb-arrival .mb-sheet,
+  .mb-guide .mb-sheet,
+  .mb-settings .mb-sheet {
+    width: min(620px, 100%);
+  }
+
+  .mb-sheet--tall .mb-sheet__actions {
+    margin-top: 10px;
+  }
+
+  .mb-sheet--tall .mb-sheet__actions .mb-btn--go {
+    min-height: 46px;
+    font-size: 16px;
+  }
+
+  .mb-settings__body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 14px 22px;
   }
 }
 
@@ -1748,18 +3700,66 @@
     padding: 5px 12px 8px 18px;
   }
 
+  /* a row: the name, the wave, the goals. The button is as wide as what it says, not the whole column */
   .mb-top__where {
+    flex: none;
     flex-direction: row;
-    align-items: baseline;
+    align-items: center;
+    justify-content: flex-start;
+    justify-self: start;
     gap: 12px;
+    max-width: 100%;
+    margin-left: -8px;
+    padding: 0 8px;
+  }
+
+  .mb-top__title {
+    flex: 0 1 auto;
+    gap: 8px;
+    min-width: 0;
+    height: 24px;
+  }
+
+  .mb-top__label {
+    font-size: 12.5px;
+    line-height: 18px;
   }
 
   .mb-top__name {
     font-size: 18px;
+    line-height: 24px;
   }
 
   .mb-top__wave {
+    height: 20px;
     font-size: 15px;
+    line-height: 20px;
+  }
+
+  .mb-goals {
+    gap: 12px;
+    height: 20px;
+    margin-left: 0;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .mb-goal {
+    gap: 3px;
+  }
+
+  .mb-goal .mb-star canvas {
+    width: 18px;
+    height: 18px;
+  }
+
+  .mb-goal--dare .mb-goal__what {
+    flex-basis: 16px;
+  }
+
+  .mb-goal__what canvas {
+    width: 16px;
+    height: 16px;
   }
 
   .mb-top__stats {
@@ -1855,11 +3855,13 @@
 
   .mb-call {
     gap: 6px;
-    min-height: 96px;
+    height: 96px;
   }
 
   .mb-call__title {
+    height: 24px;
     font-size: 20px;
+    line-height: 24px;
   }
 
   .mb-chip {
@@ -1923,7 +3925,13 @@
 
   .mb-tray[data-plant-rows='2'] .mb-call,
   .mb-tray[data-many-tools] .mb-call {
-    min-height: 76px;
+    gap: 5px;
+    height: 76px;
+  }
+
+  .mb-tray[data-many-tools] .mb-call__title {
+    height: 24px;
+    line-height: 24px;
   }
 
   .mb-toast {
@@ -1944,27 +3952,33 @@
     font-size: 18px;
   }
 
+  /* the title's column is never narrower than the title, whatever the font */
   .mb-menu__page {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(min-content, 1fr) minmax(0, 1fr);
     gap: 0 56px;
     align-items: start;
     align-content: center;
     max-width: 1060px;
     min-height: 100%;
-    padding-top: 56px;
+    padding-top: 32px;
     padding-right: 32px;
     padding-bottom: 72px;
     padding-left: 32px;
   }
 
   .mb-menu__bar {
-    top: 20px;
-    right: 32px;
+    justify-content: flex-start;
   }
 
+  .mb-menu__bar + .mb-title {
+    margin-top: 28px;
+  }
+
+  /* the title, and the guide, the settings and the sound above it, stay in view beside a long campaign */
   .mb-menu__head {
-    padding-top: 8px;
+    position: sticky;
+    top: 32px;
   }
 
   .mb-title {
@@ -1980,16 +3994,33 @@
     margin-top: 28px;
   }
 
-  .mb-levels {
+  .mb-areas {
     margin-top: 12px;
+  }
+
+  .mb-guide .mb-sheet {
+    width: min(640px, 100%);
+  }
+
+  .mb-arrival .mb-sheet {
+    width: min(440px, 100%);
   }
 }
 
+/* Less motion: what the player chose in the settings (the shell sets data-motion on <html>, dom.ts),
+   else what the system asks for. 'full' overrides a system that asks for less. */
 @media (prefers-reduced-motion: reduce) {
-  .mb *,
-  .mb *::before,
-  .mb *::after {
+  :root:not([data-motion='full']) .mb *,
+  :root:not([data-motion='full']) .mb *::before,
+  :root:not([data-motion='full']) .mb *::after {
     animation: none !important;
     transition: none !important;
   }
+}
+
+:root[data-motion='reduced'] .mb *,
+:root[data-motion='reduced'] .mb *::before,
+:root[data-motion='reduced'] .mb *::after {
+  animation: none !important;
+  transition: none !important;
 }

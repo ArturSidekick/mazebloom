@@ -38,6 +38,7 @@ function view(world: World, over: Partial<ViewState> = {}): ViewState {
     touch: false,
     pointer: null,
     selectedPlant: -1,
+    upgradePreview: null,
     hintCells: [],
     showTrail: true,
     dewAnchor: { x: 30, y: 20 },
@@ -95,9 +96,10 @@ function plantGhost(world: World, plant: PlantId, x: number, y: number, grow = f
     x,
     y,
     check: checkPlace(world, plant, x, y),
-    coverage: plantCoverage(world, plant, x, y),
+    coverage: plantCoverage(world, plant, x, y, 1),
     grow,
     growOk: grow && checkGrow(world, x, y, plant).ok,
+    breaksDare: false,
   }
 }
 
@@ -158,8 +160,22 @@ describe('createRenderer', () => {
             plantGhost(world, 'lancegrass', 6, 6),
             plantGhost(world, 'gumweed', 5, 4),
             plantGhost(world, 'coilvine', 2, 0, true),
-            { kind: 'bonus', bonus: 'spray', x: 4, y: 4, check: checkBonus(world, 'spray', 4, 4) },
-            { kind: 'bonus', bonus: 'fire', x: 5, y: 4, check: checkBonus(world, 'fire', 5, 4) },
+            {
+              kind: 'bonus',
+              bonus: 'spray',
+              x: 4,
+              y: 4,
+              check: checkBonus(world, 'spray', 4, 4),
+              breaksDare: false,
+            },
+            {
+              kind: 'bonus',
+              bonus: 'fire',
+              x: 5,
+              y: 4,
+              check: checkBonus(world, 'fire', 5, 4),
+              breaksDare: false,
+            },
           ]
           const ghost = ghosts[(i / 7) % ghosts.length]!
           renderer.draw(
@@ -270,6 +286,39 @@ describe('createRenderer', () => {
     renderer.onEvents([{ type: 'bite', insect: 0, kind: 'ant', bites: 1, bitesLeft: 19 }], world)
     renderer.reset(createWorld(FIRST))
     expect(renderer.takeHitStop()).toBe(0)
+  })
+
+  it('holds plants, the apple and the burrows still with reduced motion: the idle clock stands', () => {
+    // Every kind of plant, settled (past its pop), so only the idle clock could move a sprite.
+    const world = createWorld({
+      ...FIRST,
+      startDew: 1000,
+      plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed'],
+    })
+    const plants: [PlantId, number, number][] = [
+      ['bramblet', 2, 0],
+      ['lancegrass', 2, 2],
+      ['coilvine', 4, 4],
+      ['gumweed', 6, 6],
+    ]
+    step(
+      world,
+      plants.map(([plant, x, y]) => ({ type: 'place', plant, x, y })),
+    )
+    expect(world.plants).toHaveLength(plants.length)
+    for (let i = 0; i < 60; i++) step(world, [])
+    world.events.length = 0
+    const drawn = (time: number, reducedMotion: boolean): string => {
+      const fake = fakeCanvas()
+      const renderer = createRenderer(fake.canvas)
+      renderer.resize(WIDTH, HEIGHT, 1)
+      renderer.reset(world)
+      renderer.draw(world, view(world, { time, reducedMotion, showTrail: false }), 1 / 60)
+      return JSON.stringify(fake.rec.calls)
+    }
+    expect(drawn(9.7, true)).toBe(drawn(1.3, true))
+    // the control: with full motion the same two frames differ
+    expect(drawn(9.7, false)).not.toBe(drawn(1.3, false))
   })
 
   it('costs the same number of calls frame after frame on an idle field: nothing piles up', () => {

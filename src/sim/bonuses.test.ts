@@ -43,9 +43,10 @@ describe('checkBonus reasons, in order', () => {
     expect(checkBonus(world, 'fire', 1, 1)).toEqual(refused('tray', 1.5, 1.5))
   })
 
-  it('bounds: outside the field (beats calm)', () => {
+  it('bounds: outside the field (beats calm), and like over and tray it reports no shape', () => {
     const world = createWorld(long())
-    expect(checkBonus(world, 'spray', 16, 0).reason).toBe('bounds')
+    expect(checkBonus(world, 'spray', 16, 0)).toEqual(refused('bounds', 16.5, 0.5))
+    expect(checkBonus(world, 'fire', -1, 0)).toEqual(refused('bounds', -0.5, 0.5))
     expect(checkBonus(world, 'spray', 0, -1).reason).toBe('bounds')
     expect(checkBonus(world, 'fire', 2.5, 0).reason).toBe('bounds')
     step(world, [CALL])

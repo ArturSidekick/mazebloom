@@ -48,6 +48,7 @@ function lab(terrain: string[], over: Partial<LevelDef>): LevelDef {
     id: 'lab',
     name: 'Lab',
     blurb: 'review fixture',
+    area: 1,
     cols: terrain[0]!.length,
     rows: terrain.length,
     terrain,
@@ -62,6 +63,7 @@ function lab(terrain: string[], over: Partial<LevelDef>): LevelDef {
     ],
     allowRush: true,
     waves: [{ groups: [grp('ant')] }, { groups: [grp('ant')] }],
+    crispBites: 17,
     ...over,
   }
 }
@@ -186,7 +188,7 @@ describe('conformance: step frame and calm', () => {
     // Entrance (0,4) = cell 36, apple (8,4) = cell 44, row 4 is all soil.
     expect(world.routes).toEqual([[36, 37, 38, 39, 40, 41, 42, 43, 44]])
     expect(world.waveRemaining).toEqual([0, 0, 0, 0, 0, 0])
-    expect(nextWavePreview(world)).toEqual([grp('ant', 6, 1.2, 0, 0)])
+    expect(nextWavePreview(world)?.groups).toEqual([grp('ant', 6, 1.2, 0, 0)])
   })
 
   it('in calm only commands and tick += 1 happen: nothing moves, nothing spawns', () => {
@@ -437,9 +439,9 @@ describe('conformance: slows before movement (3b, 3c)', () => {
   })
 })
 
-// --- 3d zones ----------------------------------------------------------------------------------------
+// --- 3e zones ----------------------------------------------------------------------------------------
 
-describe('conformance: zones (3d)', () => {
+describe('conformance: zones (3e)', () => {
   it('spray: damage starts on the tick the centre is inside after moving, 0.25 per tick, kills an ant in 108 ticks', () => {
     // Spray on (4,1): centre (4.5, 1.5), radius 1.75, so 2.75 <= x <= 6.25 on row 1.
     // Ant x after n moves = 0.5 + 0.02 n: 2.74 after 112 (outside), 2.76 after 113 (inside).
@@ -655,9 +657,9 @@ describe('conformance: zones (3d)', () => {
   })
 })
 
-// --- 3e plants -----------------------------------------------------------------------------------------
+// --- 3g plants -----------------------------------------------------------------------------------------
 
-describe('conformance: plant attacks (3e)', () => {
+describe('conformance: plant attacks (3g)', () => {
   it('a lancegrass planted in calm is ready at once and kills an ant (27 hp) in exactly 3 hits, 60 ticks apart', () => {
     // Lancegrass (7,0): west arm (6,0) (5,0) (4,0) (3,0). The ant spawns on (3,0), 4 cells away.
     // After 61 moves it is at x = 4.72, cell (4,0); after 121 moves at x = 5.92, cell (5,0).
@@ -668,15 +670,42 @@ describe('conformance: plant attacks (3e)', () => {
     expect(logged(log, 'attack')).toEqual([
       {
         tick: 0,
-        event: { type: 'attack', plant: 0, kind: 'lancegrass', cell: 7, arm: 3, reach: 4, targets: [0] },
+        event: {
+          type: 'attack',
+          plant: 0,
+          kind: 'lancegrass',
+          tier: 1,
+          cell: 7,
+          arm: 3,
+          reach: 4,
+          targets: [0],
+        },
       },
       {
         tick: 60,
-        event: { type: 'attack', plant: 0, kind: 'lancegrass', cell: 7, arm: 3, reach: 3, targets: [0] },
+        event: {
+          type: 'attack',
+          plant: 0,
+          kind: 'lancegrass',
+          tier: 1,
+          cell: 7,
+          arm: 3,
+          reach: 3,
+          targets: [0],
+        },
       },
       {
         tick: 120,
-        event: { type: 'attack', plant: 0, kind: 'lancegrass', cell: 7, arm: 3, reach: 2, targets: [0] },
+        event: {
+          type: 'attack',
+          plant: 0,
+          kind: 'lancegrass',
+          tier: 1,
+          cell: 7,
+          arm: 3,
+          reach: 2,
+          targets: [0],
+        },
       },
     ])
     const hits = logged(log, 'hit')
@@ -799,7 +828,7 @@ describe('conformance: plant attacks (3e)', () => {
   it('an insect the spray killed earlier in the same tick is not a target: the plant keeps its thrust (decision)', () => {
     // B = lancegrass (3,1), id 0, north arm (3,0); A = lancegrass (7,0), id 1, west arm. Tick 0: both hit
     // the ant on (3,0): 27 -> 7. Spray on (4,0) from tick 33: ticks 33..59 are 27 ticks, 0.25 hp left.
-    // Tick 60: the spray takes the last 0.25 in step d. A is ready again and the ant (x = 4.72) is in its
+    // Tick 60: the spray takes the last 0.25 in step e. A is ready again and the ant (x = 4.72) is in its
     // arm, but it is already dead: no attack, the kill is the spray's, A stays ready.
     const world = createWorld(ell())
     const log: Logged[] = []
@@ -914,7 +943,7 @@ describe('conformance: plant attacks (3e)', () => {
 
   it('line attack: at most maxTargets = 3, the three nearest the plant; a rooting plant waits', () => {
     // Five aphids 12 ticks apart, lancegrass (7,0) planted mid-wave on tick 0: rooting runs down on ticks
-    // 0..119, so its first thrust is on tick 119 (step e: run down, then attack).
+    // 0..119, so its first thrust is on tick 119 (step g: run down, then attack).
     // Aphid k has moved 0.025 * (120 - 12k) cells by then: 3.0, 2.7, 2.4, 2.1, 1.8, all in the west arm.
     // Nearest the plant: ids 0, 1, 2; the furthest of those is in (5,0), 2 cells away.
     const world = createWorld(
@@ -928,7 +957,16 @@ describe('conformance: plant attacks (3e)', () => {
     expect(logged(log, 'attack')).toEqual([])
     const events = tick(world, [], log)
     expect(ofType(events, 'attack')).toEqual([
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 7, arm: 3, reach: 2, targets: [0, 1, 2] },
+      {
+        type: 'attack',
+        plant: 0,
+        kind: 'lancegrass',
+        tier: 1,
+        cell: 7,
+        arm: 3,
+        reach: 2,
+        targets: [0, 1, 2],
+      },
     ])
     expect(ofType(events, 'hit').map((e) => [e.insect, e.damage, e.blocked])).toEqual([
       [0, 10, 0],
@@ -1005,14 +1043,14 @@ describe('conformance: plant attacks (3e)', () => {
     const wet = createWorld(lab(['.~~...', '......'], base))
     expect(wet.entranceHeadings).toEqual([2])
     expect(wet.routes).toEqual([[4, 10, 11]])
-    expect(plantCoverage(wet, 'lancegrass', 0, 0)).toEqual([1, 2, 3, 4, 6])
+    expect(plantCoverage(wet, 'lancegrass', 0, 0, 1)).toEqual([1, 2, 3, 4, 6])
     const wetEvents = tick(wet, [place('lancegrass', 0, 0), CALL])
     expect(ofType(wetEvents, 'attack')).toEqual([
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 0, arm: 1, reach: 4, targets: [0] },
+      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 0, arm: 1, reach: 4, targets: [0] },
     ])
     // A rock on (1,0): the arm has no cells.
     const dry = createWorld(lab(['.#~...', '......'], base))
-    expect(plantCoverage(dry, 'lancegrass', 0, 0)).toEqual([6])
+    expect(plantCoverage(dry, 'lancegrass', 0, 0, 1)).toEqual([6])
     const dryLog: Logged[] = []
     tick(dry, [place('lancegrass', 0, 0), CALL], dryLog)
     runTo(dry, 60, dryLog)
@@ -1021,7 +1059,7 @@ describe('conformance: plant attacks (3e)', () => {
     const hedge = createWorld(lab(['......', '......'], base))
     const hedgeLog: Logged[] = []
     tick(hedge, [place('lancegrass', 0, 0), place('bramblet', 2, 0), CALL], hedgeLog)
-    expect(plantCoverage(hedge, 'lancegrass', 0, 0)).toEqual([1, 6])
+    expect(plantCoverage(hedge, 'lancegrass', 0, 0, 1)).toEqual([1, 6])
     runTo(hedge, 60, hedgeLog)
     expect(logged(hedgeLog, 'attack')).toEqual([])
   })
@@ -1030,26 +1068,26 @@ describe('conformance: plant attacks (3e)', () => {
     const twin = createWorld(TEST_LEVELS[1]!)
     expect(twin.level.id).toBe('twin-burrows')
     // Lancegrass (4,4) on an 11-wide bed: N (4,3)..(4,0), E over the pond (5,4) (6,4) to (8,4), S, W.
-    expect(plantCoverage(twin, 'lancegrass', 4, 4)).toEqual([
+    expect(plantCoverage(twin, 'lancegrass', 4, 4, 1)).toEqual([
       37, 26, 15, 4, 49, 50, 51, 52, 59, 70, 81, 92, 47, 46, 45, 44,
     ])
-    expect(plantCoverage(twin, 'coilvine', 4, 4)).toEqual([36, 37, 38, 47, 49, 58, 59, 60])
-    expect(plantCoverage(twin, 'coilvine', 0, 0)).toEqual([1, 11, 12])
-    expect(plantCoverage(twin, 'bramblet', 4, 4)).toEqual([])
+    expect(plantCoverage(twin, 'coilvine', 4, 4, 1)).toEqual([36, 37, 38, 47, 49, 58, 59, 60])
+    expect(plantCoverage(twin, 'coilvine', 0, 0, 1)).toEqual([1, 11, 12])
+    expect(plantCoverage(twin, 'bramblet', 4, 4, 1)).toEqual([])
 
     const furrow = createWorld(TEST_LEVELS[0]!)
     // Lancegrass (2,3): N (2,2) (2,1) (2,0); E (3,3) then the rock (4,3); S (2,4)..(2,7); W (1,3) (0,3).
-    expect(plantCoverage(furrow, 'lancegrass', 2, 3)).toEqual([20, 11, 2, 30, 38, 47, 56, 65, 28, 27])
+    expect(plantCoverage(furrow, 'lancegrass', 2, 3, 1)).toEqual([20, 11, 2, 30, 38, 47, 56, 65, 28, 27])
     tick(furrow, [place('bramblet', 2, 5)])
-    expect(plantCoverage(furrow, 'lancegrass', 2, 3)).toEqual([20, 11, 2, 30, 38, 28, 27])
+    expect(plantCoverage(furrow, 'lancegrass', 2, 3, 1)).toEqual([20, 11, 2, 30, 38, 28, 27])
 
     const rockery = createWorld(TEST_LEVELS[2]!)
     // Gumweed radius 1.5 from (5,5): the 8 neighbours (distance 1 or 1.414); distance 2 is out.
-    expect(plantCoverage(rockery, 'gumweed', 5, 5)).toEqual([56, 57, 58, 69, 71, 82, 83, 84])
+    expect(plantCoverage(rockery, 'gumweed', 5, 5, 1)).toEqual([56, 57, 58, 69, 71, 82, 83, 84])
   })
 })
 
-// --- 3f, 3g deaths, waves, jar -------------------------------------------------------------------------
+// --- 3h, 3i deaths, waves, jar -------------------------------------------------------------------------
 
 /** Corridor with a lancegrass on (0,0) whose south arm holds the entrance: an aphid dies on its spawn tick. */
 function quick(waves: number, over: Partial<LevelDef> = {}): LevelDef {
@@ -1057,7 +1095,7 @@ function quick(waves: number, over: Partial<LevelDef> = {}): LevelDef {
 }
 const KILLER = place('lancegrass', 0, 0)
 
-describe('conformance: deaths, wave clears and the jar (3f, 3g)', () => {
+describe('conformance: deaths, wave clears and the jar (3h, 3i)', () => {
   it('a whole one-aphid wave resolves in the call step, in rule order, and pays 10 + 2 * (index + 1)', () => {
     const world = createWorld(quick(6))
     const first = tick(world, [KILLER, CALL])
@@ -1065,8 +1103,8 @@ describe('conformance: deaths, wave clears and the jar (3f, 3g)', () => {
       { type: 'placed', plant: 0, kind: 'lancegrass', cell: 0, midWave: false },
       { type: 'waveStarted', wave: 0, rush: false, bonus: 0 },
       { type: 'spawned', insect: 0, kind: 'aphid', entrance: 0 },
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 0, arm: 2, reach: 1, targets: [0] },
-      { type: 'hit', insect: 0, x: 0.525, y: 1.5, damage: 10, blocked: 0 },
+      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 0, arm: 2, reach: 1, targets: [0] },
+      { type: 'hit', insect: 0, plant: 0, x: 0.525, y: 1.5, damage: 10, blocked: 0 },
       { type: 'died', insect: 0, kind: 'aphid', x: 0.525, y: 1.5, bounty: 1, source: 'plant' },
       { type: 'waveCleared', wave: 0, bonus: 12, jar: 40 },
     ])
@@ -1584,7 +1622,7 @@ describe('conformance: growing', () => {
     expect(world.stats.plantsPlaced).toBe(1)
     expect(world.stats.dewSpent).toBe(60)
     // Both payments were made in this calm: sold now, all 60 comes back.
-    expect(checkSell(world, 1, 1)).toEqual({ ok: true, reason: null, refund: 60 })
+    expect(checkSell(world, 1, 1)).toEqual({ ok: true, reason: null, refund: 60, undo: false, becomes: null })
   })
 
   it('reasons: bounds, empty, notWall, notAttacker, dew', () => {
@@ -1624,7 +1662,13 @@ describe('conformance: growing', () => {
     expect(world.gridVersion).toBe(1)
     runTo(world, 131, log)
     expect(logged(log, 'attack').map((l) => [l.tick, l.event.arm, l.event.reach])).toEqual([[129, 3, 1]])
-    expect(checkSell(world, 7, 0)).toEqual({ ok: false, reason: 'wave', refund: 45 })
+    expect(checkSell(world, 7, 0)).toEqual({
+      ok: false,
+      reason: 'wave',
+      refund: 45,
+      undo: false,
+      becomes: null,
+    })
   })
 })
 
@@ -1633,7 +1677,7 @@ describe('conformance: selling and refunds across calms', () => {
     const world = createWorld(quick(8))
     tick(world, [KILLER, place('bramblet', 5, 0), place('bramblet', 6, 0)])
     expect(world.dew).toBe(920)
-    expect(checkSell(world, 6, 0)).toEqual({ ok: true, reason: null, refund: 10 })
+    expect(checkSell(world, 6, 0)).toEqual({ ok: true, reason: null, refund: 10, undo: false, becomes: null })
     // Calm is untimed: still a full refund many ticks later.
     runTo(world, 500)
     const sold = tick(world, [{ type: 'sell', x: 6, y: 0 }])
@@ -1652,11 +1696,40 @@ describe('conformance: selling and refunds across calms', () => {
     expect(checkSell(world, 5, 0).refund).toBe(7)
     expect(checkSell(world, 0, 0).refund).toBe(45)
 
-    // Grow the old wall now: 50 this calm + floor(10 * 0.75) = 57.
+    // Grow the old wall now: the 50 of this calm can be undone, and the wall would stay.
     tick(world, [{ type: 'grow', x: 5, y: 0, into: 'lancegrass' }])
     expect(world.dew).toBe(893)
     expect(world.plants[1]).toMatchObject({ spentNow: 50, spentBefore: 10 })
-    expect(checkSell(world, 5, 0).refund).toBe(57)
+    expect(checkSell(world, 5, 0)).toEqual({
+      ok: true,
+      reason: null,
+      refund: 50,
+      undo: true,
+      becomes: { kind: 'bramblet', tier: 1 },
+    })
+    // The first sell is that undo: 50 back, the plant a wall again, nothing sold and the grid untouched.
+    const gridAtUndo = world.gridVersion
+    const undone = tick(world, [{ type: 'sell', x: 5, y: 0 }])
+    expect(undone).toEqual([
+      {
+        type: 'reverted',
+        plant: 1,
+        cell: 5,
+        from: 'lancegrass',
+        fromTier: 1,
+        kind: 'bramblet',
+        tier: 1,
+        refund: 50,
+      },
+    ])
+    expect(world.dew).toBe(943)
+    expect(world.plants[1]).toMatchObject({ kind: 'bramblet', spentNow: 0, spentBefore: 10 })
+    expect(world.gridVersion).toBe(gridAtUndo)
+    expect(world.stats.plantsSold).toBe(1)
+    // A second sell would be the sale of the wall for floor(10 * 0.75) = 7. Grow it again instead.
+    expect(checkSell(world, 5, 0)).toEqual({ ok: true, reason: null, refund: 7, undo: false, becomes: null })
+    tick(world, [{ type: 'grow', x: 5, y: 0, into: 'lancegrass' }])
+    expect(world.dew).toBe(893)
 
     // After the next call all 60 is "earlier": floor(60 * 0.75) = 45 (not 7 + 37).
     tick(world, [CALL])
@@ -1683,8 +1756,8 @@ describe('conformance: selling and refunds across calms', () => {
     expect(world.phase).toBe('calm')
     expect(world.plants[1]).toMatchObject({ kind: 'coilvine', spentNow: 0, spentBefore: 75, rooting: 0 })
     // floor(75 * 0.75) = 56, floor(50 * 0.75) = 37.
-    expect(checkSell(world, 5, 0)).toEqual({ ok: true, reason: null, refund: 56 })
-    expect(checkSell(world, 6, 0)).toEqual({ ok: true, reason: null, refund: 37 })
+    expect(checkSell(world, 5, 0)).toEqual({ ok: true, reason: null, refund: 56, undo: false, becomes: null })
+    expect(checkSell(world, 6, 0)).toEqual({ ok: true, reason: null, refund: 37, undo: false, becomes: null })
     const dew = world.dew
     const events = tick(world, [
       { type: 'sell', x: 5, y: 0 },
@@ -1705,10 +1778,28 @@ describe('conformance: selling and refunds across calms', () => {
 
   it('nothing can be sold during a wave, but the refund is still reported; reasons bounds and empty', () => {
     const world = createWorld(TEST_LEVELS[0]!)
-    expect(checkSell(world, 1, 1)).toEqual({ ok: false, reason: 'empty', refund: 0 })
-    expect(checkSell(world, -1, 1)).toEqual({ ok: false, reason: 'bounds', refund: 0 })
+    expect(checkSell(world, 1, 1)).toEqual({
+      ok: false,
+      reason: 'empty',
+      refund: 0,
+      undo: false,
+      becomes: null,
+    })
+    expect(checkSell(world, -1, 1)).toEqual({
+      ok: false,
+      reason: 'bounds',
+      refund: 0,
+      undo: false,
+      becomes: null,
+    })
     tick(world, [place('lancegrass', 1, 1), CALL])
-    expect(checkSell(world, 1, 1)).toEqual({ ok: false, reason: 'wave', refund: 45 })
+    expect(checkSell(world, 1, 1)).toEqual({
+      ok: false,
+      reason: 'wave',
+      refund: 45,
+      undo: false,
+      becomes: null,
+    })
     expect(checkSell(world, 2, 2).reason).toBe('empty')
     const events = tick(world, [{ type: 'sell', x: 1, y: 1 }])
     expect(events).toEqual([{ type: 'rejected', command: 'sell', reason: 'wave', x: 1, y: 1 }])
@@ -1741,7 +1832,7 @@ describe('conformance: calling and rushing', () => {
     // Tick 421: the rush. Wave 2 is 8 ants from entrance 2 at once and 4 roves 48 ticks apart from
     // entrance 1 after 10 s (600 ticks).
     expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: 15 })
-    expect(nextWavePreview(world)).toEqual([grp('ant', 8, 1, 0, 1), grp('rove', 4, 0.8, 10, 0)])
+    expect(nextWavePreview(world)?.groups).toEqual([grp('ant', 8, 1, 0, 1), grp('rove', 4, 0.8, 10, 0)])
     const rush = tick(world, [CALL], log)
     expect(rush.slice(0, 2)).toEqual([
       { type: 'waveStarted', wave: 1, rush: true, bonus: 15 },

@@ -9,7 +9,14 @@
  */
 import { screenToCell, type Camera } from '../render/camera.ts'
 import type { Armed, Ghost } from '../render/types.ts'
-import { checkBonus, checkGrow, checkPlace, plantAtCell, plantCoverage } from '../sim/index.ts'
+import {
+  checkBonus,
+  checkGrow,
+  checkPlace,
+  plantAtCell,
+  plantCoverage,
+  wouldBreakDare,
+} from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
 import type { SoundId } from '../audio/types.ts'
 import { BONUS_HOTKEYS, PLANT_HOTKEYS } from './screen.ts'
@@ -36,21 +43,34 @@ export function commandFor(world: World, item: Armed, x: number, y: number): Com
   return { type: 'place', plant: item.plant, x, y }
 }
 
-/** What the renderer should preview for `item` held over cell (x, y). */
-export function ghostFor(world: World, item: Armed, x: number, y: number): Ghost {
+/**
+ * What the renderer should preview for `item` held over cell (x, y). `dare`: the goals are shown (the
+ * 'stars' card has been seen), so a ghost the sim would let through wears the cracked star when it
+ * would break the Dare; until then no ghost does. A plant ghost is always of tier 1.
+ */
+export function ghostFor(world: World, item: Armed, x: number, y: number, dare = false): Ghost {
   if (item.kind === 'bonus') {
-    return { kind: 'bonus', bonus: item.bonus, x, y, check: checkBonus(world, item.bonus, x, y) }
+    const check = checkBonus(world, item.bonus, x, y)
+    const breaksDare = dare && check.ok && wouldBreakDare(world, { type: 'bonus', bonus: item.bonus, x, y })
+    return { kind: 'bonus', bonus: item.bonus, x, y, check, breaksDare }
   }
   const grow = wouldGrow(world, item, x, y)
+  const check = checkPlace(world, item.plant, x, y)
+  const growOk = grow && checkGrow(world, x, y, item.plant).ok
+  const command: Command = grow
+    ? { type: 'grow', x, y, into: item.plant }
+    : { type: 'place', plant: item.plant, x, y }
+  const lets = grow ? growOk : check.ok
   return {
     kind: 'plant',
     plant: item.plant,
     x,
     y,
-    check: checkPlace(world, item.plant, x, y),
-    coverage: plantCoverage(world, item.plant, x, y),
+    check,
+    coverage: plantCoverage(world, item.plant, x, y, 1),
     grow,
-    growOk: grow && checkGrow(world, x, y, item.plant).ok,
+    growOk,
+    breaksDare: dare && lets && wouldBreakDare(world, command),
   }
 }
 
@@ -72,6 +92,8 @@ export interface InputDeps {
   /** The camera for the current layout, or null when there is no field. */
   camera(): Camera | null
   isOverUi(x: number, y: number): boolean
+  /** True while the goals are shown: a ghost then wears the cracked star where it would break the Dare. */
+  marksDare(): boolean
   /** The HUD's root element. */
   uiRoot: Pick<Node, 'contains'>
   unlockAudio(): void
@@ -346,12 +368,13 @@ export function createInput(target: Window, deps: InputDeps): Input {
       const world = session.world
       // during a wave the answer moves with the insects; in calm only with the grid and the purse
       const id = item.kind === 'plant' ? item.plant : item.bonus
+      const dare = deps.marksDare()
       const key = `${id}|${cell.x}|${cell.y}|${world.gridVersion}|${world.dew}|${world.plants.length}|${
         world.phase === 'calm' ? -1 : world.tick
-      }|${world.phase}`
+      }|${world.phase}|${dare}`
       if (key !== ghostKey || !ghost) {
         ghostKey = key
-        ghost = ghostFor(world, item, cell.x, cell.y)
+        ghost = ghostFor(world, item, cell.x, cell.y, dare)
       }
       return { ghost, touch, pointer }
     },

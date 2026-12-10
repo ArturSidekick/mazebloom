@@ -1,4 +1,5 @@
 import type { InsectId, LevelDef, SpawnGroup, WaveDef } from '../sim/types.ts'
+import type { AreaDef } from '../sim/types.ts'
 
 const CODES: Record<string, InsectId> = { A: 'ant', R: 'rove', S: 'shield', P: 'aphid' }
 
@@ -32,7 +33,8 @@ function parseGroup(text: string): SpawnGroup {
 }
 
 /**
- * The campaign, in play order. Terrain legend: '.' soil, '#' rock, '~' water (see LevelDef.terrain).
+ * The campaign, in play order. Terrain legend: '.' soil, '#' rock, '~' water, '=' paving (walkable, not
+ * buildable; see LevelDef.terrain).
  * Every level must keep passing the balance gates in src/bot before its numbers change.
  */
 export const LEVELS: LevelDef[] = [
@@ -67,6 +69,18 @@ export const LEVELS: LevelDef[] = [
       wave('12A@0.7', '6R@0.5+5', '1S+8', '6A@0.7+10'),
       wave('8R@0.5', '16A@0.8+3', '6R@0.5+10', '10A@0.8+15'),
       wave('14A@0.8', '1S+4', '8R@0.5+8', '14A@0.8+11', '8R@0.5+20'),
+    ],
+    area: 1,
+    maxTier: 1,
+    crispBites: 17,
+    dare: { kind: 'maxPlants', count: 2, attackersOnly: true },
+    arrivals: [
+      { kind: 'plant', id: 'bramblet' },
+      { kind: 'plant', id: 'lancegrass' },
+      { kind: 'bonus', id: 'spray' },
+      { kind: 'insect', id: 'ant' },
+      { kind: 'insect', id: 'rove' },
+      { kind: 'insect', id: 'shield' },
     ],
   },
   {
@@ -143,6 +157,16 @@ export const LEVELS: LevelDef[] = [
         '10R@0.5+26/E2',
       ),
     ],
+    area: 1,
+    maxTier: 1,
+    crispBites: 17,
+    dare: { kind: 'maxPlants', count: 5, attackersOnly: true },
+    arrivals: [
+      { kind: 'plant', id: 'coilvine' },
+      { kind: 'bonus', id: 'fire' },
+      { kind: 'insect', id: 'aphid' },
+      { kind: 'feature', id: 'rush' },
+    ],
   },
   {
     id: 'rockery',
@@ -217,9 +241,39 @@ export const LEVELS: LevelDef[] = [
         '14R@0.5+19/E1',
       ),
     ],
+    area: 1,
+    maxTier: 1,
+    crispBites: 17,
+    dare: { kind: 'maxDew', amount: 450 },
+    arrivals: [{ kind: 'plant', id: 'gumweed' }],
   },
 ]
 
 export function levelById(id: string): LevelDef | undefined {
   return LEVELS.find((l) => l.id === id)
+}
+
+/**
+ * The areas and what opens them: a star total AND wins in the area before. An area is listed from the
+ * slice that gives it its first level. The shell gets these from game/app.ts, never by an import.
+ */
+export const AREAS: AreaDef[] = [
+  {
+    number: 1,
+    name: 'Kitchen Garden',
+    blurb: 'One bed, one apple. Learn to bend the trail.',
+    starsToOpen: 0,
+    winsToOpen: 0,
+  },
+]
+
+/**
+ * Level id -> the arrival keys its tutorial teaches. A level with an entry here is a level with a
+ * tutorial, and the id is the tutorial's id in the save. Three readers, one list: validateCampaign
+ * (those keys are not counted at a stop), the shell (no card for them while the tutorial runs; marked
+ * seen when it ends) and the save (a known tutorial id; what a finished v1 tutorial taught). game/app.ts
+ * hands it to the shell; the shell's files do not import it.
+ */
+export const TAUGHT: Readonly<Record<string, readonly string[]>> = {
+  'first-furrow': ['plant:bramblet', 'plant:lancegrass', 'bonus:spray', 'insect:ant'],
 }

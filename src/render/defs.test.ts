@@ -37,6 +37,7 @@ function view(world: World, over: Partial<ViewState> = {}): ViewState {
     touch: false,
     pointer: null,
     selectedPlant: -1,
+    upgradePreview: null,
     hintCells: [],
     showTrail: false,
     dewAnchor: null,
@@ -227,10 +228,10 @@ describe('a selected plant shows the reach its world gives it', () => {
   it('a hedge that is no wall there shows the line it strikes', () => {
     const defs = variant((d) => {
       d.plants.bramblet.wall = false
-      d.plants.bramblet.attack = { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 }
+      d.plants.bramblet.tiers[0]!.attack = { kind: 'line', damage: 5, range: 2, interval: 1, maxTargets: 1 }
     })
     const { world, calls } = selected(defs, 'bramblet')
-    const reach = walkable(world, plantCoverage(world, 'bramblet', 2, 3))
+    const reach = walkable(world, plantCoverage(world, 'bramblet', 2, 3, 1))
     expect(reach).toBeGreaterThan(0)
     expect(tintedCells(calls)).toBe(reach)
   })
@@ -247,14 +248,20 @@ describe('a selected plant shows the reach its world gives it', () => {
   it('a line as long as its range there', () => {
     for (const range of [1, 3]) {
       const defs = variant((d) => {
-        d.plants.lancegrass.attack = { kind: 'line', damage: 10, range, interval: 1, maxTargets: 3 }
+        d.plants.lancegrass.tiers[0]!.attack = { kind: 'line', damage: 10, range, interval: 1, maxTargets: 3 }
       })
       const { world, calls } = selected(defs, 'lancegrass')
-      expect(tintedCells(calls)).toBe(walkable(world, plantCoverage(world, 'lancegrass', 2, 3)))
+      expect(tintedCells(calls)).toBe(walkable(world, plantCoverage(world, 'lancegrass', 2, 3, 1)))
     }
     const short = selected(
       variant((d) => {
-        d.plants.lancegrass.attack = { kind: 'line', damage: 10, range: 1, interval: 1, maxTargets: 3 }
+        d.plants.lancegrass.tiers[0]!.attack = {
+          kind: 'line',
+          damage: 10,
+          range: 1,
+          interval: 1,
+          maxTargets: 3,
+        }
       }),
       'lancegrass',
     )
@@ -267,8 +274,13 @@ describe('health bars follow the blows of their world', () => {
   it('a bug that survives the weakest blow there shows its bar, even an aphid', () => {
     // Blows of one: an aphid of eight health lives through one, so its bar is worth showing.
     const defs = variant((d) => {
-      d.plants.lancegrass.attack = { kind: 'line', damage: 1, range: 4, interval: 1, maxTargets: 3 }
-      d.plants.coilvine.attack = { kind: 'ring', damage: 1, interval: 1, targets: 1 }
+      // Every tier: the weakest blow is taken over all of them (weakestHit).
+      for (const tier of d.plants.lancegrass.tiers) {
+        tier.attack = { kind: 'line', damage: 1, range: 4, interval: 1, maxTargets: 3 }
+      }
+      for (const tier of d.plants.coilvine.tiers) {
+        tier.attack = { kind: 'ring', damage: 1, interval: 1, targets: 1 }
+      }
     })
     const world = createWorld({ ...FIRST, waves: [wave('1P')] }, 1, defs)
     step(world, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])

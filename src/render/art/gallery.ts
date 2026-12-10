@@ -4,28 +4,42 @@
  *
  *   dev/gallery.html                 animated live
  *   dev/gallery.html?t=1.3           time frozen at 1.3 s, for repeatable screenshots
- *   dev/gallery.html?only=insects    one section (plants, wall, insects, shapes, apple, props, icons, scene)
+ *   dev/gallery.html?only=insects    one section (plants, tiers, lance, wall, insects, shapes, apple,
+ *                                    props, marks, star, scene, icons)
  *   dev/gallery.html?size=32         one cell size
+ *   dev/gallery.html?grey=1          the whole page in grey: is anything told by colour alone?
+ *
+ * The tiers and the marks are shown from a 24 px cell up, the smallest the layout allows.
  */
 import { BONUS_IDS, BONUSES } from '../../data/bonuses.ts'
 import { INSECT_IDS, INSECTS } from '../../data/insects.ts'
 import { PLANT_IDS, PLANTS } from '../../data/plants.ts'
-import type { InsectId, PlantId } from '../../sim/types.ts'
+import type { Dare, FeatureId, InsectId, PlantId } from '../../sim/types.ts'
 import { PALETTE } from '../palette.ts'
 import {
   APPLE_STAGES,
   appleIcon,
   bonusIcon,
+  dareIcon,
   dewIcon,
   drawApple,
   drawBonusIcon,
   drawBurrow,
   drawDew,
   drawInsect,
+  drawLeafBit,
+  drawPaving,
   drawPlant,
   drawRock,
+  drawStar,
+  drawTierPips,
+  featureIcon,
   insectIcon,
+  lockIcon,
   plantIcon,
+  starIcon,
+  traitIcon,
+  type TraitIconId,
 } from './index.ts'
 import type { InsectPose, PlantPose } from './types.ts'
 
@@ -58,6 +72,8 @@ const frozenT = Number(params.get('t') ?? 0) || 0
 const only = params.get('only')
 const onlySize = Number(params.get('size') ?? 0) || 0
 const SIZES = [32, 48, 64, 96]
+/** For what must still read on the smallest phone: a 24 px cell is the least the layout allows. */
+const SMALL_SIZES = [24, 32, 48, 96]
 
 /** Loops 0..1 with a rest between, live; holds `still` when time is frozen. */
 function cycle(t: number, period: number, still: number): number {
@@ -66,7 +82,7 @@ function cycle(t: number, period: number, still: number): number {
 }
 
 function plantPose(px: number, t: number, over: Partial<PlantPose> = {}): PlantPose {
-  return { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, ...over }
+  return { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1, ...over }
 }
 
 function insectPose(kind: InsectId, px: number, t: number, over: Partial<InsectPose> = {}): InsectPose {
@@ -141,6 +157,123 @@ function plantTiles(kind: PlantId): Tile[] {
     draw: (ctx, px, t) => drawPlant(ctx, kind, plantPose(px, t, { pop: cycle(t, 1.2, 0.4) })),
   })
   return tiles
+}
+
+// --- tiers -----------------------------------------------------------------------------------------
+
+/** A plant as the field shows it: the sprite of its tier, then the pips that count the tier. */
+function tiered(ctx: Ctx, kind: PlantId, tier: number, px: number, t: number, over: Partial<PlantPose> = {}) {
+  drawPlant(ctx, kind, plantPose(px, t, { tier, ...over }))
+  drawTierPips(ctx, tier, px, over.pop ?? 1)
+}
+
+function tierTiles(): Tile[] {
+  const tiles: Tile[] = []
+  for (const kind of PLANT_IDS) {
+    // As many tiers as the plant has: the wall has one.
+    PLANTS[kind].tiers.forEach((_, i) => {
+      const tier = i + 1
+      tiles.push({
+        label: tier === 1 ? `${PLANTS[kind].name} 1` : `tier ${tier}`,
+        w: 1.3,
+        h: 1.3,
+        draw: (ctx, px, t) => tiered(ctx, kind, tier, px, t),
+      })
+    })
+  }
+  return tiles
+}
+
+function tierPoseTiles(): Tile[] {
+  const at = (ctx: Ctx, x: number, y: number, draw: () => void): void => {
+    ctx.save()
+    ctx.translate(x, y)
+    draw()
+    ctx.restore()
+  }
+  return [
+    {
+      label: 'tier 3 thrust, reach 6',
+      w: 7.4,
+      h: 1.3,
+      ox: 0.65,
+      draw: (ctx, px, t) =>
+        tiered(ctx, 'lancegrass', 3, px, t, { attack: cycle(t, 1.4, 0.3), attackAngle: 0, reach: 6 }),
+    },
+    ...[0.03, 0.3, 0.58, 0.8].map((still): Tile => ({
+      label: `tier 3 lash ${still}: two ends`,
+      w: 2.6,
+      h: 2.6,
+      draw: (ctx, px, t) => tiered(ctx, 'coilvine', 3, px, t, { attack: cycle(t, 1.8, still) }),
+    })),
+    {
+      label: 'tier 2 rooting 0.65',
+      w: 1.3,
+      h: 1.3,
+      draw: (ctx, px, t) => tiered(ctx, 'gumweed', 2, px, t, { rooting: 0.65 }),
+    },
+    {
+      label: 'tier 3 rooting 0.2',
+      w: 1.3,
+      h: 1.3,
+      draw: (ctx, px, t) => tiered(ctx, 'lancegrass', 3, px, t, { rooting: 0.2 }),
+    },
+    {
+      label: 'new pip popping 0.3',
+      w: 1.3,
+      h: 1.3,
+      draw: (ctx, px, t) => tiered(ctx, 'coilvine', 3, px, t, { pop: cycle(t, 1.2, 0.3) }),
+    },
+    {
+      // Pips are drawn after every sprite, so a neighbour planted later never covers them.
+      label: 'tier 3 in a hedge',
+      w: 3.3,
+      h: 2.3,
+      ox: 0.65,
+      oy: 0.65,
+      draw: (ctx, px, t) => {
+        const row: [PlantId, number][] = [
+          ['lancegrass', 3],
+          ['gumweed', 3],
+          ['coilvine', 3],
+        ]
+        row.forEach(([kind, tier], i) =>
+          at(ctx, i, 0, () => drawPlant(ctx, kind, plantPose(px, t, { tier }))),
+        )
+        for (let i = 0; i < 3; i++) at(ctx, i, 1, () => drawPlant(ctx, 'bramblet', plantPose(px, t + i)))
+        row.forEach(([, tier], i) => at(ctx, i, 0, () => drawTierPips(ctx, tier, px)))
+      },
+    },
+    // A tier-3 Gumweed under a row of plants: none of its droplets may read as a pip of the plant above
+    // (one on its top edge once made a tier 1 there look like a tier 2). The field draws sprites in
+    // planting order and every pip after them; both orders are shown.
+    ...([true, false] as const).map((gumFirst): Tile => ({
+      label: gumFirst ? 'under, Gumweeds planted first' : 'under, Gumweeds planted last',
+      w: 3.3,
+      h: 2.3,
+      ox: 0.65,
+      oy: 0.65,
+      draw: (ctx, px, t) => {
+        const above: [PlantId, number][] = [
+          ['lancegrass', 1],
+          ['lancegrass', 2],
+          ['coilvine', 1],
+        ]
+        const gums = (): void => {
+          for (let i = 0; i < 3; i++) {
+            at(ctx, i, 1, () => drawPlant(ctx, 'gumweed', plantPose(px, t + i, { tier: 3 })))
+          }
+        }
+        if (gumFirst) gums()
+        above.forEach(([kind, tier], i) =>
+          at(ctx, i, 0, () => drawPlant(ctx, kind, plantPose(px, t, { tier }))),
+        )
+        if (!gumFirst) gums()
+        above.forEach(([, tier], i) => at(ctx, i, 0, () => drawTierPips(ctx, tier, px)))
+        for (let i = 0; i < 3; i++) at(ctx, i, 1, () => drawTierPips(ctx, 3, px))
+      },
+    })),
+  ]
 }
 
 function lanceStrip(): Tile[] {
@@ -348,6 +481,69 @@ function propTiles(): Tile[] {
   return tiles
 }
 
+// --- marks: pips, paving, leaf bits ----------------------------------------------------------------
+
+function markTiles(): Tile[] {
+  const at = (ctx: Ctx, x: number, y: number, draw: () => void): void => {
+    ctx.save()
+    ctx.translate(x, y)
+    draw()
+    ctx.restore()
+  }
+  const tiles: Tile[] = [1, 2, 3].map((tier) => ({
+    label: `pips of tier ${tier}`,
+    w: 1.2,
+    h: 1.2,
+    draw: (ctx: Ctx, px: number) => drawTierPips(ctx, tier, px),
+  }))
+  for (const seed of [1, 2, 3, 4]) {
+    tiles.push({
+      label: `paving ${seed}`,
+      w: 1,
+      h: 1,
+      draw: (ctx, px) => drawPaving(ctx, px, seed),
+    })
+  }
+  tiles.push({
+    // The three grounds side by side: straw, a path of flagstones an ant walks, a rock.
+    label: 'straw, paving, rock',
+    w: 5,
+    h: 2,
+    ox: 0.5,
+    oy: 0.5,
+    draw: (ctx, px, t) => {
+      for (let y = 0; y < 2; y++) {
+        for (let x = 1; x <= 3; x++) at(ctx, x, y, () => drawPaving(ctx, px, y * 5 + x + 20))
+      }
+      at(ctx, 4, 0, () => drawRock(ctx, px, 3))
+      at(ctx, 4, 1, () => drawRock(ctx, px, 5))
+      at(ctx, 0, 1, () => drawPlant(ctx, 'bramblet', plantPose(px, t)))
+      at(ctx, 1.5, 0, () => drawInsect(ctx, 'ant', INSECTS.ant.size, insectPose('ant', px, t)))
+      at(ctx, 2.6, 1, () => drawInsect(ctx, 'aphid', INSECTS.aphid.size, insectPose('aphid', px, t)))
+    },
+  })
+  for (const spin of [0, 0.9, 2.2]) {
+    tiles.push({
+      label: `leaf bit ${spin}`,
+      w: 0.8,
+      h: 0.8,
+      draw: (ctx, px) => drawLeafBit(ctx, px, spin),
+    })
+  }
+  return tiles
+}
+
+// --- the star --------------------------------------------------------------------------------------
+
+function starTiles(): Tile[] {
+  return (['filled', 'empty', 'cracked'] as const).map((state) => ({
+    label: state,
+    w: 1.2,
+    h: 1.2,
+    draw: (ctx: Ctx, px: number) => drawStar(ctx, px, state),
+  }))
+}
+
 // --- a small bed, to judge everything together -------------------------------------------------------
 
 const SCENE_COLS = 9
@@ -435,6 +631,20 @@ const SECTIONS: Section[] = [
     tiles: PLANT_IDS.flatMap(plantTiles),
   },
   {
+    id: 'tiers',
+    title: 'Tiers',
+    note: 'Every tier of every plant. The pips at the base are the count (none, one, two); the sprite’s own change is flavour. Told apart at 24 px, in grey too.',
+    tiles: tierTiles(),
+    sizes: SMALL_SIZES,
+  },
+  {
+    id: 'tiers',
+    title: 'Tiers at work',
+    note: 'A tier-3 thrust and lash, a tiered plant rooting (the pips keep their size), a new pip popping in, pips over a hedge planted later, and plants of tier 1 and 2 over tier-3 Gumweeds: count the pips above, the droplets must not join them.',
+    tiles: tierPoseTiles(),
+    sizes: [24, 48],
+  },
+  {
     id: 'lance',
     title: 'Lancegrass thrust, frame by frame',
     note: 'Out on the first frame, hold, then home past rest and back, across attack 0..1 (reach 3).',
@@ -466,6 +676,20 @@ const SECTIONS: Section[] = [
     tiles: appleTiles(),
   },
   { id: 'props', title: 'Rocks, burrow, bonuses, dew', note: '', tiles: propTiles() },
+  {
+    id: 'marks',
+    title: 'Tier pips, paving, leaf bits',
+    note: 'Marks keep a floor of 5 px on screen. Paving is flat ground told by its bond of stones: no shadow and no lump, unlike a rock.',
+    tiles: markTiles(),
+    sizes: [24, 32, 48],
+  },
+  {
+    id: 'star',
+    title: 'The star',
+    note: 'Three states told apart by shape: one solid piece, a stencil of corners, two pieces hanging open.',
+    tiles: starTiles(),
+    sizes: [24, 32, 48, 96],
+  },
   {
     id: 'scene',
     title: 'Together',
@@ -549,7 +773,9 @@ function addIcons(root: HTMLElement): void {
     tag.textContent = `${size} px`
     tag.style.cssText = 'font-size:11px;width:44px'
     row.append(tag)
-    for (const kind of PLANT_IDS) row.append(plantIcon(kind, size))
+    // Every plant at every tier it has, as the selection panel and the Upgrade button show them.
+    for (const kind of PLANT_IDS)
+      PLANTS[kind].tiers.forEach((_, i) => row.append(plantIcon(kind, size, i + 1)))
     for (const kind of INSECT_IDS) row.append(insectIcon(kind, size))
     for (const bonus of BONUS_IDS) row.append(bonusIcon(bonus, size))
     row.append(dewIcon(size), appleIcon(size))
@@ -557,10 +783,129 @@ function addIcons(root: HTMLElement): void {
   }
 }
 
+// The marks of the full game. Each list names every member of its union: one left out does not compile.
+const FEATURE_LABELS: Record<FeatureId, string> = {
+  rush: 'rush',
+  paving: 'paving',
+  tier2: 'tier 2',
+  tier3: 'tier 3',
+  stars: 'stars',
+}
+const TRAIT_LABELS: Record<TraitIconId, string> = { armoured: 'armoured' }
+const DARE_LABELS: Record<Dare['kind'], string> = {
+  maxPlants: 'max plants',
+  maxBonuses: 'max bonuses',
+  neverSell: 'never sell',
+  maxDew: 'max dew',
+  minRushes: 'min rushes',
+}
+
+/** The sizes the HUD draws them at: beside a number, on a button, on a card, as a card's picture. */
+const MARK_SIZES = [16, 20, 24, 44]
+
+function markIcons(): [string, (size: number) => HTMLCanvasElement][] {
+  const keys = <K extends string>(labels: Record<K, string>): K[] => Object.keys(labels) as K[]
+  return [
+    ['star filled', (size) => starIcon('filled', size)],
+    ['star empty', (size) => starIcon('empty', size)],
+    ['star cracked', (size) => starIcon('cracked', size)],
+    ['padlock', (size) => lockIcon(size)],
+    ...keys(FEATURE_LABELS).map((id): [string, (size: number) => HTMLCanvasElement] => [
+      `feature: ${FEATURE_LABELS[id]}`,
+      (size) => featureIcon(id, size),
+    ]),
+    ...keys(TRAIT_LABELS).map((id): [string, (size: number) => HTMLCanvasElement] => [
+      `trait: ${TRAIT_LABELS[id]}`,
+      (size) => traitIcon(id, size),
+    ]),
+    ...keys(DARE_LABELS).map((id): [string, (size: number) => HTMLCanvasElement] => [
+      `dare: ${DARE_LABELS[id]}`,
+      (size) => dareIcon(id, size),
+    ]),
+    // The neighbours they must not be taken for: the dew counter's drop beside a dew Dare.
+    ['(dew counter)', (size) => dewIcon(size)],
+  ]
+}
+
+/** Every new mark at every HUD size, on each ground the HUD or the field may set it on. */
+function addMarks(root: HTMLElement): void {
+  const heading = document.createElement('h2')
+  heading.textContent = 'Stars, padlock, features, traits, Dares'
+  heading.style.cssText = 'margin:18px 0 2px;font-size:16px'
+  const note = document.createElement('p')
+  note.textContent =
+    'At the sizes the HUD uses. Each must be told from its neighbours at 16 px, in grey as well as in colour. ' +
+    'The empty star is not shown on the Call and Sell buttons: the HUD sets it only on paper and card ' +
+    '(the goals, the pause sheet, the result sheet), and on a dark ground its stencil is lost in grey.'
+  note.style.cssText = `margin:0 0 6px;color:${PALETTE.inkSoft}`
+  root.append(heading, note)
+  const icons = markIcons()
+  // The last three are buttons a mark may be set on: a bonus slot, the Call button, the Sell button.
+  const grounds: [string, string, string][] = [
+    ['paper', PALETTE.cream, PALETTE.ink],
+    ['card', PALETTE.creamDark, PALETTE.ink],
+    ['straw', PALETTE.straw, PALETTE.ink],
+    ['bonus', PALETTE.tealLight, PALETTE.ink],
+    ['call', PALETTE.leaf, PALETTE.cream],
+    ['sell', PALETTE.wood, PALETTE.cream],
+  ]
+  // The grounds whose words are cream: the dark buttons.
+  const dark = new Set(grounds.filter(([, , text]) => text === PALETTE.cream).map(([name]) => name))
+  for (const [name, colour, text] of grounds) {
+    const table = document.createElement('div')
+    table.dataset['ground'] = name
+    table.style.cssText = `display:grid;grid-template-columns:52px repeat(${icons.length},48px);gap:6px 4px;align-items:center;justify-items:center;margin:6px 0;padding:8px;border-radius:6px;width:max-content;max-width:100%;box-sizing:border-box;overflow-x:auto;background:${colour};color:${text}`
+    const corner = document.createElement('span')
+    corner.textContent = name
+    corner.style.cssText = 'font-size:11px;font-weight:600;justify-self:start'
+    table.append(corner)
+    for (const [label] of icons) {
+      const caption = document.createElement('span')
+      caption.textContent = label
+      caption.style.cssText = 'font-size:9px;line-height:1.1;text-align:center'
+      table.append(caption)
+    }
+    for (const size of MARK_SIZES) {
+      const tag = document.createElement('span')
+      tag.textContent = `${size} px`
+      tag.style.cssText = 'font-size:11px;justify-self:start'
+      table.append(tag)
+      for (const [label, make] of icons) {
+        table.append(dark.has(name) && label === 'star empty' ? document.createElement('span') : make(size))
+      }
+    }
+    root.append(table)
+  }
+  // As the top bar sets them: a star, what the Dare counts and its counter, beside the dew counter.
+  const bar = document.createElement('div')
+  bar.dataset['bar'] = 'top'
+  bar.style.cssText = `display:flex;gap:14px;align-items:center;margin:6px 0;padding:6px 10px;border-radius:6px;width:max-content;max-width:100%;box-sizing:border-box;overflow-x:auto;white-space:nowrap;font:600 13px system-ui,sans-serif;background:${PALETTE.cream}`
+  const group = (...parts: (HTMLElement | string)[]): HTMLElement => {
+    const span = document.createElement('span')
+    span.style.cssText = 'display:inline-flex;gap:3px;align-items:center'
+    span.append(...parts)
+    return span
+  }
+  bar.append(
+    group(dewIcon(20), '140'),
+    group(starIcon('empty', 16), '17'),
+    group(starIcon('empty', 16), dareIcon('maxPlants', 16), '6/9'),
+    group(starIcon('cracked', 16), dareIcon('maxDew', 16), '320/300'),
+    group(starIcon('filled', 16), dareIcon('maxBonuses', 16), '1/2'),
+    group(starIcon('empty', 16), dareIcon('neverSell', 16)),
+    group(starIcon('empty', 16), dareIcon('minRushes', 16), '1/3'),
+    group(lockIcon(16), 'Final until the wave ends'),
+    group(traitIcon('armoured', 16), 'Armoured'),
+  )
+  root.append(bar)
+}
+
 function build(): void {
   const root = document.getElementById('gallery')
   if (!root) return
   document.body.style.cssText = `margin:0;padding:16px 20px 40px;background:${PALETTE.creamDark};color:${PALETTE.ink};font:13px/1.4 system-ui,sans-serif`
+  // The grey proof: whatever two things still differ here differ by shape.
+  if (params.get('grey') === '1') document.documentElement.style.filter = 'grayscale(1)'
   for (const section of SECTIONS) {
     if (only && only !== section.id) continue
     const heading = document.createElement('h2')
@@ -582,7 +927,10 @@ function build(): void {
       root.append(row)
     }
   }
-  if (!only || only === 'icons') addIcons(root)
+  if (!only || only === 'icons') {
+    addIcons(root)
+    addMarks(root)
+  }
 
   if (frozen) {
     for (const paint of painters) paint(frozenT)

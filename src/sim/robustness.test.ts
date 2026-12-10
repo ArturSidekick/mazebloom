@@ -15,14 +15,19 @@ import {
   checkGrow,
   checkPlace,
   checkSell,
+  checkUpgrade,
   cloneWorld,
+  coverageOf,
   createWorld as publicCreateWorld,
+  dareStatus,
+  evaluateStars,
   hashWorld,
   nextWavePreview,
   plantAtCell,
   plantById,
   plantCoverage,
   step,
+  wouldBreakDare,
 } from './index.ts'
 import { createRng, nextFloat, nextInt, type Rng } from './rng.ts'
 import {
@@ -31,6 +36,7 @@ import {
   type BonusId,
   type Cell,
   type Command,
+  type Dare,
   type LevelDef,
   type PlantId,
   type SimEvent,
@@ -77,6 +83,7 @@ function field(rows: string[], over: Partial<LevelDef> = {}): LevelDef {
     id: 'review',
     name: 'Review',
     blurb: '',
+    area: 1,
     cols: rows[0]!.length,
     rows: rows.length,
     terrain: rows.map((line) => line.replace(/[EA]/g, '.')),
@@ -91,6 +98,7 @@ function field(rows: string[], over: Partial<LevelDef> = {}): LevelDef {
     ],
     allowRush: true,
     waves: [wave('1A')],
+    crispBites: 17,
     ...over,
   })
 }
@@ -184,8 +192,17 @@ const BONUS_CHOICES: readonly unknown[] = [
   undefined,
   7,
 ]
-const KNOWN_TYPES = new Set(['place', 'grow', 'sell', 'bonus', 'call'])
-const OUTCOMES = new Set(['placed', 'grown', 'sold', 'bonusUsed', 'waveStarted', 'rejected'])
+const KNOWN_TYPES = new Set(['place', 'grow', 'upgrade', 'sell', 'bonus', 'call'])
+const OUTCOMES = new Set([
+  'placed',
+  'grown',
+  'upgraded',
+  'sold',
+  'reverted',
+  'bonusUsed',
+  'waveStarted',
+  'rejected',
+])
 
 const pick = <T>(rng: Rng, from: readonly T[]): T => from[nextInt(rng, from.length)]!
 
@@ -213,7 +230,12 @@ function oneHostile(rng: Rng, world: World): Command {
       x = plant.x
       y = plant.y
     }
-    if (kind < 12) return loose({ type: 'grow', x, y, into: pick(rng, PLANT_CHOICES) })
+    if (kind < 12) {
+      // One grow in three is an upgrade instead. The plant is drawn all the same, so the script draws
+      // as many numbers as it did before upgrades existed.
+      const into = pick(rng, PLANT_CHOICES)
+      return kind === 11 ? loose({ type: 'upgrade', x, y }) : loose({ type: 'grow', x, y, into })
+    }
     return loose({ type: 'sell', x, y })
   }
   if (kind < 17) return loose({ type: 'bonus', bonus: pick(rng, BONUS_CHOICES), x, y })
@@ -240,6 +262,13 @@ function hostileCommands(rng: Rng, world: World): Command[] {
   if (roll > 0.25) return commands
   const count = nextInt(rng, 60) === 0 ? 20 + nextInt(rng, 40) : 1 + (nextInt(rng, 6) === 0 ? 1 : 0)
   for (let i = 0; i < count; i++) commands.push(oneHostile(rng, world))
+  // Buyer's remorse: on every other tick of a calm, a grow or an upgrade is followed at once by the sale
+  // of its own cell, which is how an undo of this calm's spending comes about. Nothing is drawn for it,
+  // so the script draws what it always drew.
+  const first = commands[0]!
+  if (world.phase === 'calm' && world.tick % 2 === 0 && (first.type === 'grow' || first.type === 'upgrade')) {
+    commands.splice(1, 0, loose({ type: 'sell', x: first.x, y: first.y }))
+  }
   return commands
 }
 
@@ -255,9 +284,14 @@ function predict(world: World, c: Command): string {
     const check = checkGrow(world, c.x, c.y, c.into)
     return check.ok ? 'grown' : `rejected:${check.reason}`
   }
+  if (c.type === 'upgrade') {
+    const check = checkUpgrade(world, c.x, c.y)
+    return check.ok ? 'upgraded' : `rejected:${check.reason}`
+  }
   if (c.type === 'sell') {
     const check = checkSell(world, c.x, c.y)
-    return check.ok ? 'sold' : `rejected:${check.reason}`
+    // One command, two outcomes: the check says before the press whether the plant goes or stays.
+    return check.ok ? (check.undo ? 'reverted' : 'sold') : `rejected:${check.reason}`
   }
   if (c.type === 'bonus') {
     const check = checkBonus(world, c.bonus, c.x, c.y)
@@ -271,8 +305,9 @@ function predict(world: World, c: Command): string {
 
 const ROOT_TICKS = secondsToTicks(TEST_RULES.rootingSeconds)
 const SLOW_FACTORS = new Set<number>([1])
-for (const def of Object.values(TEST_DEFS.plants))
-  if (def.attack.kind === 'slow') SLOW_FACTORS.add(def.attack.factor)
+for (const def of Object.values(TEST_DEFS.plants)) {
+  for (const { attack } of def.tiers) if (attack.kind === 'slow') SLOW_FACTORS.add(attack.factor)
+}
 
 const whole = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n)
 const within = (n: unknown, lo: number, hi: number) => whole(n) && n >= lo && n <= hi
@@ -326,7 +361,18 @@ function audit(world: World): string | null {
     if (charges! < offered.charges) room = true
   }
   if (world.jar === TEST_RULES.jarFull && room && world.phase !== 'lost') return 'a full jar was not poured'
-  for (const value of Object.values(world.stats)) if (!whole(value) || value < 0) return 'stats'
+  // Every counter is a whole number; the damage totals and the hp that leaked are sums of real hp.
+  const { bonusUses, damageBySource, damageByPlant, hpLeaked, ...counters } = world.stats
+  for (const value of [...Object.values(counters), ...bonusUses]) {
+    if (!whole(value) || value < 0) return 'stats'
+  }
+  for (const value of [...Object.values(damageBySource), ...damageByPlant, hpLeaked]) {
+    if (!(value >= 0)) return 'stats'
+  }
+  if (bonusUses.length !== level.bonuses.length || damageByPlant.length !== level.plants.length)
+    return 'stats per tray slot'
+  const problem = auditCounters(world)
+  if (problem) return problem
 
   // The grid agrees with the terrain and the plants; flow and routes are fresh.
   let plantCells = 0
@@ -359,7 +405,9 @@ function audit(world: World): string | null {
     if (plant.cell !== plant.y * cols + plant.x || world.plantAt[plant.cell] !== plant.id)
       return 'plant off its cell'
     if (!(world.terrain[plant.cell]! & TERRAIN_BUILD)) return 'plant on unbuildable ground'
-    const attack = def.attack
+    const tier = def.tiers[plant.tier - 1]
+    if (!tier) return `a ${plant.kind} of tier ${plant.tier}`
+    const attack = tier.attack
     const interval = attack.kind === 'line' || attack.kind === 'ring' ? secondsToTicks(attack.interval) : 0
     if (!within(plant.cooldown, 0, interval)) return `cooldown ${plant.cooldown} of a ${plant.kind}`
     if (!within(plant.rooting, 0, ROOT_TICKS)) return `rooting ${plant.rooting}`
@@ -368,7 +416,18 @@ function audit(world: World): string | null {
     if (plant.rooting > plant.rootingTotal) return 'rooting above rootingTotal'
     if (world.phase === 'calm' && (plant.cooldown !== 0 || plant.rooting !== 0)) return 'plant timers in calm'
     if (plant.spentNow < 0 || plant.spentBefore < 0) return 'plant spending'
-    if (plant.spentNow + plant.spentBefore !== def.cost) return `a ${plant.kind} that cost something else`
+    // Planting or growing pays the first tier in full (a grow tops the wall's price up to it), and every
+    // upgrade pays its own tier: the two sums hold the prices of every tier the plant has.
+    let price = 0
+    for (let t = 0; t < plant.tier; t++) price += def.tiers[t]!.cost
+    if (plant.spentNow + plant.spentBefore !== price) return `a ${plant.kind} that cost something else`
+    // What an undo would return to: a kind of the tray at a tier it has, and the plant as it stands
+    // when nothing was spent on it in this calm.
+    const before = world.defs.plants[plant.kindBefore]
+    if (!before || !level.plants.includes(plant.kindBefore) || !before.tiers[plant.tierBefore - 1])
+      return `a ${plant.kind} that was a ${plant.kindBefore} of tier ${plant.tierBefore}`
+    if (plant.spentNow === 0 && (plant.kindBefore !== plant.kind || plant.tierBefore !== plant.tier))
+      return `a ${plant.kind} with nothing to undo that remembers a ${plant.kindBefore}`
     if (world.phase === 'wave' && plant.spentNow !== 0) return 'spentNow during a wave'
     if (!within(plant.lastAttackTick, -1, world.tick - 1)) return `lastAttackTick ${plant.lastAttackTick}`
     if (!within(plant.lastArm, -1, 3)) return `lastArm ${plant.lastArm}`
@@ -377,15 +436,17 @@ function audit(world: World): string | null {
 
   // Insects.
   const perWave = level.waves.map(() => 0)
-  const gone = world.stats.kills + world.stats.leaks
   for (let i = 0; i < world.insects.length; i++) {
     const insect = world.insects[i]!
     const def = world.defs.insects[insect.kind]
     if (!def) return `unknown insect "${insect.kind}"`
-    if (!whole(insect.id) || insect.id < 0 || insect.id >= gone + world.insects.length)
+    if (!whole(insect.id) || insect.id < 0 || insect.id >= world.stats.spawned)
       return `insect id ${insect.id}`
+    if (insect.deathBy !== null) return `a walking insect with deathBy "${insect.deathBy}"`
     if (i > 0 && insect.id <= world.insects[i - 1]!.id) return 'insects out of id order'
-    if (insect.maxHp !== def.hp || insect.hp > insect.maxHp) return `hp ${insect.hp} of ${insect.maxHp}`
+    const scale = level.waves[insect.wave]?.hpScale
+    if (insect.maxHp !== (scale === undefined ? def.hp : def.hp * scale) || insect.hp > insect.maxHp)
+      return `hp ${insect.hp} of ${insect.maxHp}`
     if (insect.hp <= 0) return 'a dead insect was left on the field'
     if (insect.progress < 0 || insect.progress >= 1) return `progress ${insect.progress}`
     if (!within(insect.from, 0, size - 1) || !within(insect.to, 0, size - 1)) return 'insect off the field'
@@ -465,6 +526,100 @@ function audit(world: World): string | null {
   return null
 }
 
+/** Two sums of real numbers taken in different orders: equal but for the rounding. */
+const about = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * (1 + Math.abs(a) + Math.abs(b))
+
+/**
+ * The counters of world.stats that follow from the world itself, on any tick: what the stars read
+ * (peaks, dew committed, uprootings, rushes, drops per bonus) and what tuning reads (damage, crowd).
+ */
+function auditCounters(world: World): string | null {
+  const { level, stats } = world
+  const over = world.phase === 'won' || world.phase === 'lost'
+  const alive = world.insects.length
+
+  // Insect ids are handed out by stats.spawned, and every insect either walks, was killed or bit.
+  if (stats.spawned !== stats.kills + stats.leaks + alive) return `spawned ${stats.spawned}`
+  if (stats.peakInsects > stats.spawned || (stats.spawned > 0 && stats.peakInsects < 1)) return 'peakInsects'
+  if (!over && stats.peakInsects < alive) return `peakInsects ${stats.peakInsects} with ${alive} walking`
+  if (stats.leaks === 0 ? stats.hpLeaked !== 0 : !(stats.hpLeaked > 0)) return `hpLeaked ${stats.hpLeaked}`
+
+  // Drops: one per zone id, each booked under its own bonus.
+  let drops = 0
+  for (const uses of stats.bonusUses) drops += uses
+  if (drops !== stats.bonusesUsed) return `bonusUses add up to ${drops}, bonusesUsed is ${stats.bonusesUsed}`
+  for (let i = 0; i < level.bonuses.length; i++) {
+    const offered = level.bonuses[i]!
+    // A charge is spent per drop and the jar only ever tops up to what the level gives.
+    if (stats.bonusUses[i]! < offered.charges - world.charges[offered.id]!) return `bonusUses[${i}]`
+  }
+
+  // Damage: what the plants dealt is what the tray's plants dealt between them.
+  let byPlants = 0
+  for (const dealt of stats.damageByPlant) byPlants += dealt
+  if (!about(byPlants, stats.damageBySource.plant)) return `damageByPlant adds up to ${byPlants}`
+  for (let i = 0; i < level.plants.length; i++) {
+    const attack = world.defs.plants[level.plants[i]!].tiers[0]!.attack
+    const strikes = attack.kind === 'line' || attack.kind === 'ring'
+    if (!strikes && stats.damageByPlant[i] !== 0) return `damage by ${level.plants[i]}, which cannot strike`
+  }
+  if (Object.keys(stats.damageBySource).length !== 3) return 'damageBySource has another source'
+
+  // Waves.
+  if (stats.wavesCleared > world.wave || stats.wavesCleared > level.waves.length) return 'wavesCleared'
+  if ((world.phase === 'calm' || world.phase === 'won') && stats.wavesCleared !== world.wave)
+    return `wavesCleared ${stats.wavesCleared} with wave ${world.wave} next`
+  // The first wave is never a rush, and a wave is rushed at most once.
+  if (stats.rushes > Math.max(0, Math.min(world.wave, level.waves.length - 1)))
+    return `rushes ${stats.rushes}`
+  if (!level.allowRush && stats.rushes !== 0) return 'a rush where the level forbids it'
+
+  // Plants: the peaks, the uprootings, the dew committed, the upgrades.
+  let attackers = 0
+  let committed = 0
+  let tiersBought = 0
+  for (const plant of world.plants) {
+    if (!world.defs.plants[plant.kind].wall) attackers += 1
+    committed += plant.spentBefore
+    tiersBought += plant.tier - 1
+  }
+  if (stats.peakAttackers > stats.peakPlants || stats.peakPlants > stats.plantsPlaced) return 'peaks'
+  // What stands in a fight was counted: at the call, or when it was put in.
+  if (world.phase !== 'calm' && (stats.peakPlants < world.plants.length || stats.peakAttackers < attackers))
+    return `peaks ${stats.peakPlants}/${stats.peakAttackers} under what stands`
+  if (stats.plantsUprooted > stats.plantsSold) return 'plantsUprooted'
+  // Every dew a plant holds from before this calm was committed, by a call or by a purchase in a fight.
+  if (stats.dewCommitted < committed) return `dewCommitted ${stats.dewCommitted} under ${committed}`
+  if (stats.upgrades < tiersBought) return `upgrades ${stats.upgrades} under the tiers that stand`
+
+  // The stars read the same world, and say the same thing however often they are asked.
+  const stars = evaluateStars(world)
+  const dare = dareStatus(world)
+  if (stars.win !== (world.phase === 'won')) return 'the Win star'
+  if (stars.crisp !== (world.phase === 'won' && world.bites >= level.crispBites)) return 'the Crisp star'
+  if ((dare === null) !== (level.dare === undefined)) return 'a Dare status without a Dare'
+  if (stars.dare !== (dare !== null && dare.state === 'earned')) return 'the Dare star'
+  if (dare) {
+    if (!whole(dare.value) || dare.value < 0 || !whole(dare.limit) || dare.limit < 0) return 'Dare numbers'
+    if ((dare.state === 'earned') !== (world.phase === 'won' && dare.state !== 'broken')) return 'Dare earned'
+    if (world.phase === 'lost' && dare.state !== 'broken') return 'an unbroken Dare on a lost level'
+    if (dare.state === 'open' && over) return 'an open Dare on a finished level'
+  }
+  return null
+}
+
+/** The hp of every insect that has left its burrow: the waves that were started, less what is still due. */
+function hpSpawned(world: World, started: ReadonlySet<number>): number {
+  const { level, defs } = world
+  const hpOf = (insect: keyof typeof defs.insects, wave: number) =>
+    defs.insects[insect].hp * (level.waves[wave]!.hpScale ?? 1)
+  let hp = 0
+  for (const w of started)
+    for (const group of level.waves[w]!.groups) hp += group.count * hpOf(group.insect, w)
+  for (const spawn of world.pending) hp -= hpOf(spawn.insect, spawn.wave)
+  return hp
+}
+
 /** Remembers every id ever handed out and every insect's way to the apple, across a whole game. */
 interface Ledger {
   plants: Set<number>
@@ -475,6 +630,12 @@ interface Ledger {
   bit: number
   /** Per live insect: walking distance left to the apple after the previous step. */
   left: Map<number, number>
+  /** Waves that have been called. */
+  started: Set<number>
+  /** The Dare was seen broken: it must stay so. */
+  dareBroken: boolean
+  /** world.stats after the previous step: no counter ever goes down. */
+  stats: World['stats'] | null
 }
 
 const newLedger = (): Ledger => ({
@@ -485,14 +646,45 @@ const newLedger = (): Ledger => ({
   died: 0,
   bit: 0,
   left: new Map(),
+  started: new Set(),
+  dareBroken: false,
+  stats: null,
 })
+
+/**
+ * The first counter of `now` that is below what it was in `then`; null when none is. dewSpent is the
+ * one tally a refund lowers, so that dew = startDew + dewEarned - dewSpent holds.
+ */
+function wentDown(now: World['stats'], then: World['stats']): string | null {
+  const { bonusUses, damageBySource, damageByPlant, dewSpent: _net, ...counters } = now
+  const before = then as unknown as Record<string, number>
+  for (const [key, value] of Object.entries(counters)) if (value < before[key]!) return key
+  for (let i = 0; i < bonusUses.length; i++) if (bonusUses[i]! < then.bonusUses[i]!) return `bonusUses[${i}]`
+  for (let i = 0; i < damageByPlant.length; i++)
+    if (damageByPlant[i]! < then.damageByPlant[i]!) return `damageByPlant[${i}]`
+  for (const source of ['plant', 'spray', 'fire'] as const)
+    if (damageBySource[source] < then.damageBySource[source]) return `damageBySource.${source}`
+  return null
+}
 
 /** Books one step's events and checks them against the world. Returns the first thing that is off. */
 function book(ledger: Ledger, world: World, events: readonly SimEvent[]): string | null {
+  const struck = new Set<number>()
+  const then = ledger.stats
   for (const event of events) {
     if (event.type !== 'rejected') {
       const bad = notFinite(event, event.type)
       if (bad) return bad
+    }
+    if (event.type === 'waveStarted') {
+      if (ledger.started.has(event.wave)) return `wave ${event.wave} was started twice`
+      ledger.started.add(event.wave)
+    } else if (event.type === 'upgraded' || event.type === 'reverted') {
+      if (!ledger.plants.has(event.plant)) return `an unknown plant ${event.plant} was ${event.type}`
+      const cap = world.level.maxTier ?? 3
+      if (!within(event.tier, 1, cap)) return `${event.type} to tier ${event.tier} under a cap of ${cap}`
+      if (event.type === 'upgraded' && event.cost < 1) return `an upgrade for ${event.cost} dew`
+      if (event.type === 'reverted' && event.refund < 1) return `an undo that returned ${event.refund} dew`
     }
     if (event.type === 'placed') {
       if (ledger.plants.has(event.plant)) return `plant id ${event.plant} was used twice`
@@ -511,10 +703,17 @@ function book(ledger: Ledger, world: World, events: readonly SimEvent[]): string
       ledger.gone.add(event.insect)
       if (event.type === 'died') ledger.died += 1
       else ledger.bit += 1
+      // The dead are named by their last blow. Zones burn before plants strike and a plant never
+      // strikes the dead, so an insect a plant hit on its last tick was killed by a plant, and one
+      // that no plant hit was not.
+      if (event.type === 'died' && (event.source === 'plant') !== struck.has(event.insect))
+        return `insect ${event.insect} died by "${event.source}"${struck.has(event.insect) ? ' after a hit' : ' without a hit'}`
     } else if (event.type === 'hit') {
       if (!ledger.insects.has(event.insect) || ledger.gone.has(event.insect))
         return `a hit on insect ${event.insect}, which is not on the field`
       if (event.damage < 1 || event.blocked < 0) return `a hit of ${event.damage}`
+      if (!ledger.plants.has(event.plant)) return `a hit by unknown plant ${event.plant}`
+      struck.add(event.insect)
     } else if (event.type === 'attack') {
       if (!ledger.plants.has(event.plant)) return `an attack by unknown plant ${event.plant}`
       if (event.targets.length === 0) return 'an attack on nobody'
@@ -534,6 +733,28 @@ function book(ledger: Ledger, world: World, events: readonly SimEvent[]): string
   if (world.plants.length !== world.stats.plantsPlaced - world.stats.plantsSold) return 'plantsSold'
   for (const plant of world.plants) if (!ledger.plants.has(plant.id)) return `plant ${plant.id} from nowhere`
   for (const zone of world.zones) if (!ledger.zones.has(zone.id)) return `zone ${zone.id} from nowhere`
+
+  // The counters against the events of the whole game.
+  const stats = world.stats
+  if (stats.spawned !== ledger.insects.size) return `stats.spawned ${stats.spawned}`
+  if (stats.rushes > ledger.started.size) return 'more rushes than waves started'
+  // The Damage rule: every hp that left a burrow was taken by a source, carried into the apple, or is
+  // still walking. Overkill is in none of them.
+  let walking = 0
+  for (const insect of world.insects) walking += insect.hp
+  const { plant, spray, fire } = stats.damageBySource
+  const out = hpSpawned(world, ledger.started)
+  if (!about(out, plant + spray + fire + stats.hpLeaked + walking))
+    return `hp: ${out} came out, ${plant + spray + fire} was dealt, ${stats.hpLeaked} leaked, ${walking} walks`
+  // No counter is ever lowered (a sale, an undo and a refusal leave them be), and a broken Dare stays broken.
+  if (then) {
+    const lowered = wentDown(stats, then)
+    if (lowered) return `stats.${lowered} went down`
+  }
+  ledger.stats = structuredClone(stats)
+  const dare = dareStatus(world)
+  if (ledger.dareBroken && dare?.state !== 'broken') return 'a broken Dare mended'
+  if (dare?.state === 'broken') ledger.dareBroken = true
 
   // Roots hold: nothing that happens mid-wave may lengthen the way of an insect already walking.
   const left = new Map<number, number>()
@@ -612,6 +833,11 @@ function fuzz(level: LevelDef, scriptSeed: number, ticks: number, into: FuzzResu
     const commands = deepFreeze(hostileCommands(script, a))
     const known = commands.filter(isKnown)
     const promised = known.length > 0 ? predict(a, known[0]!) : null
+    // The mark the HUD would put on each of them: a yes or a no for anything at all, and asking changes
+    // nothing (world B is never asked, and must stay hash-identical).
+    for (const command of commands) {
+      if (typeof wouldBreakDare(a, command) !== 'boolean') fail('wouldBreakDare gave no yes or no', commands)
+    }
     const before = a.tick
 
     step(a, commands)
@@ -675,6 +901,22 @@ function fuzz(level: LevelDef, scriptSeed: number, ticks: number, into: FuzzResu
   }
 }
 
+/**
+ * A small rich bed with many short waves and a cap at the second tier: little room, so the hostile
+ * player soon stands on attackers with dew to spare, and a calm after every wave to take purchases
+ * back in.
+ */
+const CAPPED = 'a small rich bed capped at the second tier'
+const CAPPED_BED = field(['E....A', '......', '......'], {
+  maxTier: 2,
+  // A hostile player rushes nearly every wave, and a rushed wave ends in no calm. Without the rush each
+  // of the ten waves is followed by one: that is where sales and undos happen.
+  allowRush: false,
+  appleBites: 1_000_000,
+  waves: Array.from({ length: 10 }, () => wave('2A@0.5')),
+  dare: { kind: 'neverSell' },
+})
+
 describe('fuzz: hostile command streams', () => {
   const totals = new Map<string, FuzzResult>()
   const run = (level: LevelDef, key: string, ticks: number) => {
@@ -706,12 +948,23 @@ describe('fuzz: hostile command streams', () => {
     120_000,
   )
 
-  /** Levels built to sit on the edges: nowhere to build, no bonuses, crowds on one tick, tight mazes. */
+  /**
+   * Levels built to sit on the edges: nowhere to build, no bonuses, crowds on one tick, tight mazes, a
+   * tier cap. The fixture levels carry no Dare, so each of these carries one, of every kind between them.
+   */
   const ODD: [string, LevelDef][] = [
-    ['an entrance right beside the apple', field(['EA'], { waves: [wave('5A@0.1'), wave('3R@0')] })],
+    [
+      'an entrance right beside the apple',
+      field(['EA'], { waves: [wave('5A@0.1'), wave('3R@0')], dare: { kind: 'minRushes', count: 1 } }),
+    ],
     [
       'a corridor with nothing to build on and no bonuses',
-      field(['E...A'], { bonuses: [], plants: ['bramblet'], waves: [wave('4A'), wave('2S@2', '6P@0.1+1')] }),
+      field(['E...A'], {
+        bonuses: [],
+        plants: ['bramblet'],
+        waves: [wave('4A'), wave('2S@2', '6P@0.1+1')],
+        dare: { kind: 'maxBonuses', count: 0 },
+      }),
     ],
     [
       'four burrows around the apple, a hundred insects a wave, a bonus with no charges',
@@ -726,6 +979,7 @@ describe('fuzz: hostile command streams', () => {
           wave('40R@0.05/E1', '40A@0.05/E3', '10S@0.5+1/E2', '10S@0.5+1/E4'),
           wave('120P@0.02/E2', '1S+3/E4'),
         ],
+        dare: { kind: 'maxBonuses', count: 1, bonus: 'spray' },
       }),
     ],
     [
@@ -734,6 +988,7 @@ describe('fuzz: hostile command streams', () => {
         appleBites: 1_000_000,
         startDew: 400,
         waves: [wave('6A@0.5'), wave('10P@0.1', '4R@0.3+2'), wave('3S@1', '20A@0.2+1')],
+        dare: { kind: 'maxDew', amount: 250 },
       }),
     ],
     [
@@ -742,16 +997,32 @@ describe('fuzz: hostile command streams', () => {
         appleBites: 3,
         allowRush: false,
         waves: [wave('4R@0/E1', '4R@0/E2'), wave('1A')],
+        dare: { kind: 'maxPlants', count: 3, attackersOnly: true },
+      }),
+    ],
+    [CAPPED, CAPPED_BED],
+    [
+      'the same bed without a cap, its waves scaled, a limit on plants',
+      frozen(CAPPED_BED, {
+        maxTier: 3,
+        allowRush: true,
+        waves: CAPPED_BED.waves.map((w, i) => ({ ...w, hpScale: 1 + i / 4 })),
+        dare: { kind: 'maxPlants', count: 6 },
       }),
     ],
   ]
 
   it.each(ODD)(
     '%s: the same invariants hold',
-    (_name, level) => {
-      const result: FuzzResult = { seen: new Set(), games: 0, wins: 0, losses: 0, crowd: 0 }
-      for (const seed of FUZZ_SEEDS) fuzz(level, seed, 5000, result)
+    (name, level) => {
+      const result = run(level, `odd ${name}`, 5000)
       expect(result.games).toBeGreaterThan(0)
+      if (name !== CAPPED) return
+      // The fixture levels have no tier cap. Here the second tier is the last: the run bought it, took
+      // purchases back in the calm they were made in, and was refused the third.
+      for (const what of ['upgraded', 'reverted', 'rejected:top', 'rejected:cap']) {
+        expect(result.seen, what).toContain(what)
+      }
     },
     60_000,
   )
@@ -760,12 +1031,13 @@ describe('fuzz: hostile command streams', () => {
     const seen = new Set<string>()
     for (const result of totals.values()) for (const what of result.seen) seen.add(what)
     // Only meaningful after the runs above (it reads what they saw).
-    if (totals.size < REAL.length + ENDLESS.length) return
+    if (totals.size < REAL.length + ENDLESS.length + ODD.length) return
     const expected = [
-      'placed grown sold attack hit spawned died bite waveStarted waveCleared bonusUsed chargeGained lost won',
+      'placed grown upgraded sold reverted attack hit spawned died bite waveStarted waveCleared',
+      'bonusUsed chargeGained lost won',
       'rejected:tray rejected:bounds rejected:terrain rejected:occupied rejected:insect rejected:blocks',
       'rejected:reroutes rejected:dew rejected:empty rejected:notWall rejected:notAttacker rejected:wave',
-      'rejected:calm rejected:charges rejected:cooldown rejected:fighting',
+      'rejected:calm rejected:charges rejected:cooldown rejected:fighting rejected:top rejected:cap',
     ]
       .join(' ')
       .split(' ')
@@ -778,6 +1050,12 @@ describe('fuzz: hostile command streams', () => {
 // ---------------------------------------------------------------------------------------------------
 
 const LOCK_TICKS = 5000
+/** One Dare per fixture level, for the tests that ask about Dares on a level that has none. */
+const DARES: Dare[] = [
+  { kind: 'maxPlants', count: 6 },
+  { kind: 'maxDew', amount: 400 },
+  { kind: 'maxBonuses', count: 1, bonus: 'spray' },
+]
 
 /** Plays hostile commands and records the hash and the events of every tick. */
 function record(
@@ -814,14 +1092,30 @@ function barrage(world: World, rng: Rng): void {
       place.routes.length = 0
     }
     checkGrow(world, x, y, plant)
+    checkUpgrade(world, x, y)
     checkSell(world, x, y)
-    const bonus = checkBonus(world, pick(rng, BONUS_CHOICES) as BonusId, x, y)
+    const bonusId = pick(rng, BONUS_CHOICES) as BonusId
+    const bonus = checkBonus(world, bonusId, x, y)
     bonus.cells.reverse()
     bonus.cells.push(-1)
     plantAtCell(world, x, y)
-    if (Object.hasOwn(TEST_DEFS.plants, plant ?? '')) plantCoverage(world, plant, x, y).push(-1)
+    if (Object.hasOwn(TEST_DEFS.plants, plant ?? '')) plantCoverage(world, plant, x, y, 1 + (i % 3)).push(-1)
+    for (const command of [
+      loose({ type: 'place', plant, x, y }),
+      loose({ type: 'grow', x, y, into: plant }),
+      loose({ type: 'upgrade', x, y }),
+      loose({ type: 'sell', x, y }),
+      loose({ type: 'bonus', bonus: bonusId, x, y }),
+    ]) {
+      wouldBreakDare(world, command)
+    }
   }
+  for (const plant of world.plants) coverageOf(world, plant).push(-1)
   checkCall(world)
+  wouldBreakDare(world, { type: 'call' })
+  const status = dareStatus(world)
+  if (status) status.value = status.limit = -1
+  evaluateStars(world).win = true
   nextWavePreview(world)
   plantById(world, nextInt(rng, 50))
   hashWorld(world)
@@ -852,12 +1146,14 @@ describe('determinism', () => {
   it.each(ENDLESS)(
     '$name: previews, clones, other worlds and scribbling on results between steps change nothing',
     (level) => {
+      // A Dare changes no game; with one, the questions about it have something to read.
+      const dared = frozen(level, { dare: DARES[ENDLESS.indexOf(level)]! })
       const alone = record(level, 3, 17, LOCK_TICKS)
       const other = ENDLESS[(ENDLESS.indexOf(level) + 1) % ENDLESS.length]!
       const noise = [createWorld(other, 5), createWorld(level, 6), createWorld(field(['E.A']), 7)]
       const noiseScript = createRng(99)
       const poke = createRng(100)
-      const disturbed = record(level, 3, 17, LOCK_TICKS, (world) => {
+      const disturbed = record(dared, 3, 17, LOCK_TICKS, (world) => {
         barrage(world, poke)
         for (const n of noise) {
           barrage(n, poke)
@@ -874,7 +1170,8 @@ describe('determinism', () => {
         if (disturbed.hashes[t] !== alone.hashes[t]) throw new Error(`hashes part at tick ${t}`)
         if (disturbed.events[t] !== alone.events[t]) throw new Error(`events part at tick ${t}`)
       }
-      expect(stateOf(disturbed.world)).toBe(stateOf(alone.world))
+      expect(stateOf({ ...disturbed.world, level })).toBe(stateOf(alone.world))
+      expect(dareStatus(disturbed.world)).not.toBeNull()
       expect(alone.world.stats.bonusesUsed).toBeGreaterThan(0)
     },
     120_000,
@@ -945,6 +1242,9 @@ describe('determinism', () => {
     world.charges.spray = 50
     world.rng.state = 1
     world.stats.kills = 1000
+    world.stats.bonusUses.fill(9)
+    world.stats.damageByPlant.fill(9)
+    world.stats.damageBySource.fire = -9
     for (const event of world.events) (event as { type: string }).type = 'wrecked'
     world.plants.length = 0
     world.insects.length = 0
@@ -1019,6 +1319,25 @@ describe('determinism', () => {
       ['stats.kills', (w) => (w.stats.kills += 1)],
       ['stats.leaks', (w) => (w.stats.leaks += 1)],
       ['stats.bonusesUsed', (w) => (w.stats.bonusesUsed += 1)],
+      ['stats.spawned', (w) => (w.stats.spawned += 1)],
+      ['stats.upgrades', (w) => (w.stats.upgrades += 1)],
+      ['stats.rushes', (w) => (w.stats.rushes += 1)],
+      ['stats.wavesCleared', (w) => (w.stats.wavesCleared += 1)],
+      ['stats.plantsUprooted', (w) => (w.stats.plantsUprooted += 1)],
+      ['stats.peakPlants', (w) => (w.stats.peakPlants += 1)],
+      ['stats.peakAttackers', (w) => (w.stats.peakAttackers += 1)],
+      ['stats.dewCommitted', (w) => (w.stats.dewCommitted += 1)],
+      ['stats.bonusUses of the first bonus', (w) => (w.stats.bonusUses[0]! += 1)],
+      ['stats.bonusUses of the second', (w) => (w.stats.bonusUses[1]! += 1)],
+      ['stats.bonusUses moved from one bonus to the other', (w) => w.stats.bonusUses.reverse()],
+      ['stats.damageBySource.plant by a hair', (w) => (w.stats.damageBySource.plant += 1e-9)],
+      ['stats.damageBySource.spray by a hair', (w) => (w.stats.damageBySource.spray += 1e-9)],
+      ['stats.damageBySource.fire by a hair', (w) => (w.stats.damageBySource.fire += 1e-9)],
+      ['stats.damageByPlant of the first plant', (w) => (w.stats.damageByPlant[0]! += 1e-9)],
+      ['stats.damageByPlant of the last', (w) => (w.stats.damageByPlant[3]! += 1e-9)],
+      ['stats.damageByPlant moved between plants', (w) => w.stats.damageByPlant.reverse()],
+      ['stats.hpLeaked by a hair', (w) => (w.stats.hpLeaked += 1e-9)],
+      ['stats.peakInsects', (w) => (w.stats.peakInsects += 1)],
       ['charges.spray', (w) => (w.charges.spray = (w.charges.spray ?? 0) + 1)],
       ['charges.fire', (w) => (w.charges.fire = (w.charges.fire ?? 0) + 1)],
       ['waveRemaining', (w) => (w.waveRemaining[w.wave]! += 1)],
@@ -1026,6 +1345,12 @@ describe('determinism', () => {
       ['two plants swapped', (w) => w.plants.reverse()],
       ['plant.id', (w) => (w.plants[1]!.id += 1000)],
       ['plant.kind', (w) => (w.plants[1]!.kind = w.plants[1]!.kind === 'coilvine' ? 'gumweed' : 'coilvine')],
+      ['plant.tier', (w) => (w.plants[1]!.tier += 1)],
+      [
+        'plant.kindBefore',
+        (w) => (w.plants[1]!.kindBefore = w.plants[1]!.kindBefore === 'bramblet' ? 'gumweed' : 'bramblet'),
+      ],
+      ['plant.tierBefore', (w) => (w.plants[1]!.tierBefore += 1)],
       ['plant.cell', (w) => (w.plants[1]!.cell += 1)],
       ['plant.cooldown', (w) => (w.plants[1]!.cooldown += 1)],
       ['plant.rooting', (w) => (w.plants[1]!.rooting += 1)],
@@ -1040,6 +1365,7 @@ describe('determinism', () => {
       ['insect.id', (w) => (w.insects[2]!.id += 1000)],
       ['insect.kind', (w) => (w.insects[2]!.kind = w.insects[2]!.kind === 'ant' ? 'rove' : 'ant')],
       ['insect.hp by a hair', (w) => (w.insects[2]!.hp -= 1e-9)],
+      ['insect.maxHp by a hair', (w) => (w.insects[2]!.maxHp += 1e-9)],
       ['insect.x by a hair', (w) => (w.insects[2]!.x += 1e-12)],
       ['insect.y by a hair', (w) => (w.insects[2]!.y += 1e-12)],
       ['insect.from', (w) => (w.insects[2]!.from += 1)],
@@ -1073,6 +1399,24 @@ describe('determinism', () => {
       expect(hashWorld(copy)).toBe(baseHash)
       edit(copy)
       expect(hashWorld(copy)).not.toBe(baseHash)
+    })
+
+    it('but not what the rules leave out: events, bookkeeping, and what is recomputed or cleared each tick', () => {
+      const left: [string, (w: World) => void][] = [
+        ['events', (w) => w.events.push({ type: 'won', bitesLeft: 3 })],
+        ['stats.dewEarned', (w) => (w.stats.dewEarned += 1)],
+        ['stats.dewSpent', (w) => (w.stats.dewSpent += 1)],
+        ['stats.plantsSold', (w) => (w.stats.plantsSold += 1)],
+        ['insect.inSpray', (w) => (w.insects[2]!.inSpray = !w.insects[2]!.inSpray)],
+        ['insect.inFire', (w) => (w.insects[2]!.inFire = !w.insects[2]!.inFire)],
+        ['insect.deathBy', (w) => (w.insects[2]!.deathBy = 'spray')],
+      ]
+      const seen = left.filter(([, edit]) => {
+        const copy = cloneWorld(base)
+        edit(copy)
+        return hashWorld(copy) !== baseHash
+      })
+      expect(seen.map(([name]) => name)).toEqual([])
     })
 
     // Was a finding: these fields are read by the battle code and were not mixed in. In a world only
@@ -1117,6 +1461,7 @@ describe('purity: check* and plantCoverage never change the world', () => {
     const said = new Set<string>()
     const plants = ['bramblet', 'lancegrass', 'coilvine', 'gumweed', 'nope', '__proto__'] as PlantId[]
     const bonuses = ['spray', 'fire', 'nope', '__proto__'] as BonusId[]
+    const TIERS = [1, 2, 3, 4, 0, -1, 1.5, NaN]
     const xs: unknown[] = [...WEIRD, world.cols, world.cols + 3]
     for (let x = 0; x < world.cols; x++) xs.push(x)
     const ys: unknown[] = [...WEIRD, world.rows, world.rows + 3]
@@ -1128,22 +1473,62 @@ describe('purity: check* and plantCoverage never change the world', () => {
         for (const plant of plants) {
           said.add(`place:${checkPlace(world, plant, x, y).reason}`)
           said.add(`grow:${checkGrow(world, x, y, plant).reason}`)
-          if (Object.hasOwn(TEST_DEFS.plants, plant)) plantCoverage(world, plant, x, y)
+          if (Object.hasOwn(TEST_DEFS.plants, plant))
+            for (const tier of TIERS) plantCoverage(world, plant, x, y, tier)
+          if (wouldBreakDare(world, loose({ type: 'place', plant, x, y }))) said.add('dare:place')
+          if (wouldBreakDare(world, loose({ type: 'grow', x, y, into: plant }))) said.add('dare:grow')
         }
+        said.add(`upgrade:${checkUpgrade(world, x, y).reason}`)
         said.add(`sell:${checkSell(world, x, y).reason}`)
-        for (const bonus of bonuses) said.add(`bonus:${checkBonus(world, bonus, x, y).reason}`)
+        if (wouldBreakDare(world, loose({ type: 'upgrade', x, y }))) said.add('dare:upgrade')
+        if (wouldBreakDare(world, loose({ type: 'sell', x, y }))) said.add('dare:sell')
+        for (const bonus of bonuses) {
+          said.add(`bonus:${checkBonus(world, bonus, x, y).reason}`)
+          if (wouldBreakDare(world, loose({ type: 'bonus', bonus, x, y }))) said.add('dare:bonus')
+        }
         plantAtCell(world, x, y)
       }
     }
+    for (const plant of world.plants) coverageOf(world, plant)
     said.add(`call:${checkCall(world).reason}`)
+    if (wouldBreakDare(world, { type: 'call' })) said.add('dare:call')
+    wouldBreakDare(world, loose({ type: 'dance' }))
+    said.add(`dare is ${dareStatus(world)?.state ?? 'absent'}`)
+    evaluateStars(world)
     nextWavePreview(world)
     hashWorld(world)
     cloneWorld(world)
     return said
   }
 
+  const LANCE: Command = { type: 'place', plant: 'lancegrass', x: 3, y: 0 }
+  const WALL: Command = { type: 'place', plant: 'bramblet', x: 4, y: 0 }
+  const CALL: Command = { type: 'call' }
+  /** A small open bed with a Dare, two slow waves and a lasting apple, after one step of `commands`. */
+  function dared(dare: Dare, commands: Command[]): World {
+    const level = field(['.......', 'E.....A', '.......'], {
+      dare,
+      startDew: 200,
+      appleBites: 100,
+      waves: [wave('2S@3'), wave('1A')],
+    })
+    const world = createWorld(level, 1)
+    step(world, commands)
+    world.events.length = 0
+    return world
+  }
+  const until2 = (world: World, done: (world: World) => boolean): World => {
+    until(world, done)
+    world.events.length = 0
+    return world
+  }
+
   const cases: [string, () => World, string[]][] = [
-    ['a fresh calm world', () => createWorld(REAL[2]!, 1), ['place:null', 'bonus:calm', 'call:null']],
+    [
+      'a fresh calm world',
+      () => createWorld(REAL[2]!, 1),
+      ['place:null', 'bonus:calm', 'call:null', 'upgrade:empty', 'upgrade:bounds', 'dare is absent'],
+    ],
     [
       'a calm garden',
       () => {
@@ -1160,13 +1545,22 @@ describe('purity: check* and plantCoverage never change the world', () => {
         expect(world.plants).toHaveLength(4)
         return world
       },
-      ['place:occupied', 'sell:null', 'grow:null', 'grow:notWall', 'place:null'],
+      [
+        'place:occupied',
+        'sell:null',
+        'grow:null',
+        'grow:notWall',
+        'place:null',
+        'upgrade:null',
+        'upgrade:top',
+      ],
     ],
     [
       'the thick of a fight',
-      // Script 11 is busy with 40 dew in hand, so a legal placement ('place:null') is among the answers.
-      // Script 8 gets there with 9 dew since Rockery's first wave shrank: one short of a Bramblet.
-      () => playUntil(ENDLESS[2]!, 11, busy),
+      // Script 23 is busy with 40 dew in hand, so a legal placement ('place:null') is among the answers.
+      // Scripts 8 and 11 get there with 9 and 7 dew since the hostile player learned to upgrade: short
+      // of a Bramblet, so every free cell answers 'dew'.
+      () => playUntil(ENDLESS[2]!, 23, busy),
       ['place:insect', 'place:reroutes', 'sell:wave', 'place:null'],
     ],
     [
@@ -1187,12 +1581,55 @@ describe('purity: check* and plantCoverage never change the world', () => {
     [
       'a lost world',
       () => playUntil(REAL[0]!, 2, (w) => w.phase === 'lost'),
-      ['place:over', 'grow:over', 'sell:over', 'bonus:over', 'call:over'],
+      ['place:over', 'grow:over', 'upgrade:over', 'sell:over', 'bonus:over', 'call:over'],
     ],
     [
       'a won world',
       () => playUntil(ENDLESS[0]!, 2, (w) => w.phase === 'won'),
-      ['place:over', 'grow:over', 'sell:over', 'bonus:over', 'call:over'],
+      ['place:over', 'grow:over', 'upgrade:over', 'sell:over', 'bonus:over', 'call:over'],
+    ],
+    // The fixture levels carry no Dare. A Dare changes no game, so the same worlds with one put on
+    // them, and a few small beds, give the questions about Dares every answer they have.
+    [
+      'a fight at the limit of dew',
+      () => dared({ kind: 'maxDew', amount: 70 }, [LANCE, WALL, CALL]),
+      ['dare is open', 'dare:place', 'dare:grow', 'dare:upgrade', 'upgrade:null', 'upgrade:top'],
+    ],
+    [
+      'a fight at the limit of attackers',
+      () => dared({ kind: 'maxPlants', count: 1, attackersOnly: true }, [LANCE, WALL, CALL]),
+      ['dare is open', 'dare:place', 'dare:grow'],
+    ],
+    ['a fight that allows no bonus', () => dared({ kind: 'maxBonuses', count: 0 }, [CALL]), ['dare:bonus']],
+    [
+      'a calm with a plant that stood through a call, which may not be sold',
+      () => until2(dared({ kind: 'neverSell' }, [WALL, CALL]), (w) => w.phase === 'calm'),
+      ['dare is open', 'dare:sell', 'sell:null'],
+    ],
+    [
+      'a calm with more plants than the Dare allows',
+      () => dared({ kind: 'maxPlants', count: 1 }, [LANCE, WALL]),
+      ['dare is open', 'dare:call'],
+    ],
+    [
+      'a fight with its Dare broken',
+      () => dared({ kind: 'maxPlants', count: 1 }, [LANCE, WALL, CALL]),
+      ['dare is broken', 'place:null'],
+    ],
+    [
+      'a lost world with a Dare',
+      () => playUntil(frozen(REAL[0]!, { dare: DARES[0]! }), 2, (w) => w.phase === 'lost'),
+      ['dare is broken', 'place:over'],
+    ],
+    [
+      'a won world with its Dare earned',
+      () =>
+        playUntil(
+          frozen(ENDLESS[0]!, { dare: { kind: 'maxBonuses', count: 99 } }),
+          2,
+          (w) => w.phase === 'won',
+        ),
+      ['dare is earned', 'place:over'],
     ],
   ]
 
@@ -1313,6 +1750,8 @@ describe('hostile arguments', () => {
           loose({ type: 'place', plant: 'bramblet', x: 3, y: value }),
           loose({ type: 'grow', into: 'lancegrass', x: value, y: 0 }),
           loose({ type: 'grow', into: 'lancegrass', x: 3, y: value }),
+          loose({ type: 'upgrade', x: value, y: 0 }),
+          loose({ type: 'upgrade', x: 3, y: value }),
           loose({ type: 'sell', x: value, y: 0 }),
           loose({ type: 'sell', x: 3, y: value }),
           loose({ type: 'bonus', bonus: 'spray', x: value, y: 2 }),
@@ -1323,11 +1762,13 @@ describe('hostile arguments', () => {
         expect(checkPlace(world, 'bramblet', x, 2).reason).toBe('bounds')
         expect(checkPlace(world, 'bramblet', 3, x).reason).toBe('bounds')
         expect(checkGrow(world, x, 0, 'lancegrass').reason).toBe('bounds')
+        expect(checkUpgrade(world, x, 0).reason).toBe('bounds')
+        expect(checkUpgrade(world, 3, x).reason).toBe('bounds')
         expect(checkSell(world, 3, x).reason).toBe('bounds')
         expect(checkBonus(world, 'spray', x, 2).reason).toBe('bounds')
         expect(checkBonus(world, 'fire', 3, x).reason).toBe('bounds')
-        expect(plantCoverage(world, 'lancegrass', x, 1)).toEqual([])
-        expect(plantCoverage(world, 'gumweed', 1, x)).toEqual([])
+        expect(plantCoverage(world, 'lancegrass', x, 1, 1)).toEqual([])
+        expect(plantCoverage(world, 'gumweed', 1, x, 1)).toEqual([])
         expect(plantAtCell(world, x, 0)).toBeNull()
         expect(plantAtCell(world, 3, x)).toBeNull()
 
@@ -1338,6 +1779,8 @@ describe('hostile arguments', () => {
           'place:bounds',
           'grow:bounds',
           'grow:bounds',
+          'upgrade:bounds',
+          'upgrade:bounds',
           'sell:bounds',
           'sell:bounds',
           'bonus:bounds',
@@ -1371,12 +1814,14 @@ describe('hostile arguments', () => {
     for (const [x, y] of off) {
       expect(checkPlace(world, 'bramblet', x, y).reason).toBe('bounds')
       expect(checkGrow(world, x, y, 'lancegrass').reason).toBe('bounds')
+      expect(checkUpgrade(world, x, y).reason).toBe('bounds')
       expect(checkSell(world, x, y).reason).toBe('bounds')
       expect(checkBonus(world, 'spray', x, y).reason).toBe('bounds')
-      expect(plantCoverage(world, 'coilvine', x, y)).toEqual([])
+      expect(plantCoverage(world, 'coilvine', x, y, 1)).toEqual([])
       commands.push(
         { type: 'place', plant: 'bramblet', x, y },
         { type: 'grow', into: 'lancegrass', x, y },
+        { type: 'upgrade', x, y },
         { type: 'sell', x, y },
         { type: 'bonus', bonus: 'spray', x, y },
       )
@@ -1445,8 +1890,8 @@ describe('hostile arguments', () => {
     'plantCoverage with the unknown plant %s covers nothing instead of throwing',
     (id) => {
       const world = createWorld(field(OPEN), 1)
-      expect(() => plantCoverage(world, id as PlantId, 3, 1)).not.toThrow()
-      expect(plantCoverage(world, id as PlantId, 3, 1)).toEqual([])
+      expect(() => plantCoverage(world, id as PlantId, 3, 1, 1)).not.toThrow()
+      expect(plantCoverage(world, id as PlantId, 3, 1, 1)).toEqual([])
     },
   )
 
@@ -1498,11 +1943,13 @@ describe('hostile arguments', () => {
       loose({}),
       { type: 'call' },
       { type: 'sell', x: 2, y: 0 },
+      { type: 'upgrade', x: 0, y: 7 },
     ])
     expect(events).toEqual([
       { type: 'rejected', command: 'place', reason: 'over', x: 1, y: 0 },
       { type: 'rejected', command: 'call', reason: 'over', x: -1, y: -1 },
       { type: 'rejected', command: 'sell', reason: 'over', x: 2, y: 0 },
+      { type: 'rejected', command: 'upgrade', reason: 'over', x: 0, y: 7 },
     ])
     expect(world.tick).toBe(before)
   })
@@ -1674,7 +2121,13 @@ describe('placing on the same tick as calling', () => {
     expect(types(events).slice(0, 2)).toEqual(['placed', 'waveStarted'])
     expect(events[0]).toMatchObject({ type: 'placed', midWave: false })
     expect(world.plants[0]).toMatchObject({ rooting: 0, rootingTotal: 0, spentNow: 0, spentBefore: 60 })
-    expect(checkSell(world, 1, 0)).toEqual({ ok: false, reason: 'wave', refund: 45 })
+    expect(checkSell(world, 1, 0)).toEqual({
+      ok: false,
+      reason: 'wave',
+      refund: 45,
+      undo: false,
+      becomes: null,
+    })
     // It is ready at once: the first ant walks under its arm and is struck without any rooting delay.
     const attacked = until(world, (w) => w.plants[0]!.lastAttackTick >= 0, 400)
     expect(types(attacked)).toContain('attack')
@@ -1693,7 +2146,13 @@ describe('placing on the same tick as calling', () => {
       spentNow: 0,
       spentBefore: 60,
     })
-    expect(checkSell(world, 3, 0)).toEqual({ ok: false, reason: 'wave', refund: 45 })
+    expect(checkSell(world, 3, 0)).toEqual({
+      ok: false,
+      reason: 'wave',
+      refund: 45,
+      undo: false,
+      becomes: null,
+    })
   })
 
   it('call then place in the entrance’s way: refused, the insect that is due keeps its straight walk', () => {
@@ -1732,8 +2191,8 @@ describe('selling a grown plant', () => {
     waves: [wave('1A'), wave('1A'), wave('1A')],
     startDew: 200,
   })
-  const wallCost = TEST_DEFS.plants.bramblet.cost
-  const lanceCost = TEST_DEFS.plants.lancegrass.cost
+  const wallCost = TEST_DEFS.plants.bramblet.tiers[0]!.cost
+  const lanceCost = TEST_DEFS.plants.lancegrass.tiers[0]!.cost
   const calm = (world: World) => world.phase === 'calm'
 
   it('in the calm it was planted and grown: everything comes back', () => {
@@ -1743,7 +2202,13 @@ describe('selling a grown plant', () => {
       { type: 'grow', x: 3, y: 2, into: 'lancegrass' },
     ])
     expect(world.dew).toBe(200 - lanceCost)
-    expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund: lanceCost })
+    expect(checkSell(world, 3, 2)).toEqual({
+      ok: true,
+      reason: null,
+      refund: lanceCost,
+      undo: false,
+      becomes: null,
+    })
     const events = tick(world, [{ type: 'sell', x: 3, y: 2 }])
     expect(events).toEqual([{ type: 'sold', kind: 'lancegrass', cell: 2 * 7 + 3, refund: lanceCost }])
     expect(world.dew).toBe(200)
@@ -1760,20 +2225,41 @@ describe('selling a grown plant', () => {
     expect(checkSell(world, 3, 2)).toMatchObject({ ok: false, reason: 'wave' })
     until(world, calm)
     const refund = Math.floor(lanceCost * TEST_RULES.sellRefund)
-    expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund })
+    expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund, undo: false, becomes: null })
     const dew = world.dew
     step(world, [{ type: 'sell', x: 3, y: 2 }])
     expect(world.dew).toBe(dew + refund)
     expect(world.plants).toHaveLength(0)
   })
 
-  it('a wall from an earlier calm grown in this one: the growth in full, the wall at 75%', () => {
+  it('a wall from an earlier calm grown in this one: the first sell is an undo, the second the sale', () => {
     const world = createWorld(level, 1)
     step(world, [{ type: 'place', plant: 'bramblet', x: 3, y: 2 }, { type: 'call' }])
     until(world, calm)
     step(world, [{ type: 'grow', x: 3, y: 2, into: 'lancegrass' }])
-    const refund = lanceCost - wallCost + Math.floor(wallCost * TEST_RULES.sellRefund)
-    expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund })
+    // The growth comes back in full and the wall stays: nothing is sold yet.
+    expect(checkSell(world, 3, 2)).toEqual({
+      ok: true,
+      reason: null,
+      refund: lanceCost - wallCost,
+      undo: true,
+      becomes: { kind: 'bramblet', tier: 1 },
+    })
+    const dew = world.dew
+    const undone = tick(world, [{ type: 'sell', x: 3, y: 2 }])
+    expect(types(undone)).toEqual(['reverted'])
+    expect(world.dew).toBe(dew + lanceCost - wallCost)
+    expect(world.plants[0]).toMatchObject({ kind: 'bramblet', spentNow: 0, spentBefore: wallCost })
+    // The same command again is the sale of the old wall, at its share.
+    const wallRefund = Math.floor(wallCost * TEST_RULES.sellRefund)
+    expect(checkSell(world, 3, 2)).toEqual({
+      ok: true,
+      reason: null,
+      refund: wallRefund,
+      undo: false,
+      becomes: null,
+    })
+    step(world, [{ type: 'grow', x: 3, y: 2, into: 'lancegrass' }])
     // One more wave and the growth is old money too.
     step(world, [{ type: 'call' }])
     until(world, calm)
@@ -1789,9 +2275,9 @@ describe('selling a grown plant', () => {
     ])
     expect(types(events).slice(0, 2)).toEqual(['grown', 'rejected'])
     const refund = Math.floor(lanceCost * TEST_RULES.sellRefund)
-    expect(checkSell(world, 3, 2)).toEqual({ ok: false, reason: 'wave', refund })
+    expect(checkSell(world, 3, 2)).toEqual({ ok: false, reason: 'wave', refund, undo: false, becomes: null })
     until(world, calm)
-    expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund })
+    expect(checkSell(world, 3, 2)).toEqual({ ok: true, reason: null, refund, undo: false, becomes: null })
     expect(world.plants[0]).toMatchObject({ rooting: 0, cooldown: 0 })
   })
 
@@ -1923,6 +2409,7 @@ describe('the end of a level', () => {
         { type: 'place', plant: 'bramblet', x: 3, y: 2 },
         { type: 'place', plant: 'nope' as PlantId, x: NaN, y: -4 },
         { type: 'grow', x: 3, y: 0, into: 'lancegrass' },
+        { type: 'upgrade', x: 3, y: 0 },
         { type: 'sell', x: 3, y: 0 },
         { type: 'bonus', bonus: 'spray', x: 3, y: 1 },
         { type: 'call' },
@@ -1933,6 +2420,7 @@ describe('the end of a level', () => {
           'place:over',
           'place:over',
           'grow:over',
+          'upgrade:over',
           'sell:over',
           'bonus:over',
           'call:over',
@@ -1943,11 +2431,18 @@ describe('the end of a level', () => {
       expect(hashWorld(world)).toBe(hash)
       expect(checkPlace(world, 'bramblet', 3, 2)).toEqual({ ok: false, reason: 'over', routes: null })
       expect(checkGrow(world, 3, 0, 'lancegrass')).toEqual({ ok: false, reason: 'over', cost: 0 })
-      expect(checkSell(world, 3, 0)).toEqual({ ok: false, reason: 'over', refund: 0 })
+      expect(checkUpgrade(world, 3, 0)).toMatchObject({ ok: false, reason: 'over', cost: 0 })
+      expect(checkSell(world, 3, 0)).toEqual({
+        ok: false,
+        reason: 'over',
+        refund: 0,
+        undo: false,
+        becomes: null,
+      })
       expect(checkBonus(world, 'spray', 3, 1).reason).toBe('over')
       expect(checkCall(world)).toEqual({ ok: false, reason: 'over', rush: false, bonus: 0 })
       expect(nextWavePreview(world)).toBeNull()
-      expect(plantCoverage(world, 'coilvine', 3, 1).length).toBe(8)
+      expect(plantCoverage(world, 'coilvine', 3, 1, 1).length).toBe(8)
     },
   )
 })
@@ -1961,7 +2456,7 @@ describe('rushing', () => {
     step(world, [{ type: 'call' }])
     expect(world.spawningDone).toBe(true)
     expect(checkCall(world)).toEqual({ ok: true, reason: null, rush: true, bonus: TEST_RULES.rushBonus })
-    expect(nextWavePreview(world)).toBe(level.waves[1]!.groups)
+    expect(nextWavePreview(world)?.groups).toBe(level.waves[1]!.groups)
 
     // Rush onto the last wave: allowed, paid at once.
     const rushed = tick(world, [{ type: 'call' }])

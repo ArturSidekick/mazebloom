@@ -8,75 +8,323 @@
  * defs) defaults to the shipping DEFS of src/data/defs.ts. Plant, insect and bonus numbers below come
  * from defs.plants, defs.insects and defs.bonuses; the shared rule numbers are written rules.name and
  * come from defs.rules (RulesDef). The sim's own tests run on a frozen copy (fixtures.ts), so retuning
- * src/data never touches them.
+ * src/data never touches them. The sim never branches on an id: every behaviour comes from world.defs.
+ *
+ * WORDS
+ *  - Tick: 1/60 s (TICK_DT). secondsToTicks(s) = max(1, floor(s * 60 + 0.5)); every duration in data is
+ *    turned into whole ticks once, when it is used.
+ *  - Live insect: listed in world.insects with hp > 0. An insect at hp <= 0 is dead: it stays listed
+ *    until the deaths step of the same tick, but it does not move, bite, get targeted, get hurt again or
+ *    count in any tally. Whatever damage first takes an insect to 0 writes its source into deathBy.
+ *  - An insect's cell (insect.cell): the cell holding its centre, `from` while progress < 0.5, else `to`.
+ *    Distance left: flow[to] + 1 - progress.
+ *  - The attack of a plant: defs.plants[kind].tiers[tier - 1].attack. Attacker: a plant whose attack
+ *    kind is not 'none'. Wall: a plant whose attack kind is 'none'. Only a rooted plant (rooting === 0)
+ *    attacks or slows. Every plant blocks, always.
+ *  - Maximum hp (insect.maxHp): fixed when the insect appears, def.hp * hpScale of its wave
+ *    (level.waves[insect.wave].hpScale; exactly def.hp when the wave has none). Every rule that speaks
+ *    of an insect's maximum reads this number, never def.hp.
+ *  - Damage, one rule for every loss of hp: to hurt a live insect by `amount` from a source,
+ *    taken = min(amount, hp), then hp -= amount; stats.damageBySource[source] += taken; for the source
+ *    'plant' also stats.damageByPlant[i] += taken, i being the tray index (level.plants) of the attacking
+ *    plant's kind; and if hp <= 0 now, deathBy = source. Only hp that was there is counted, so the
+ *    totals add up to the hp insects actually lost. No rule reads these totals. createWorld starts
+ *    stats.bonusUses with one 0 per offered bonus and stats.damageByPlant with one 0 per offered plant,
+ *    both in tray order, and stats.damageBySource with every key of DamageSource (plant, spray, fire) at 0.
+ *  - Geometry, two families, never mixed. Cell shapes select by the insect's cell: line arms, the ring,
+ *    burning cells; the lit cells of a preview are exactly the cells where an insect is affected.
+ *    Circles measure centre to centre and include the rim (dx*dx + dy*dy <= r*r): the slow aura (plant
+ *    centre to insect centre) and the spray cloud (drop-cell centre to insect centre). Ring = the 8
+ *    cells around a cell that are on the field, never the cell itself.
+ *  - Terrain: soil is walkable and buildable, rock and water are neither, paving ('=') is walkable and
+ *    not buildable. Fire burns and spreads on paving as on soil; nothing can be placed on it
+ *    ('terrain'). Lines pass over paving and water, not over a rock or a plant. The apple and every
+ *    entrance stand on soil or paving.
+ *
+ * Coverage: plantCoverage(world, plant, x, y, tier) returns the cells a plant of that kind and tier
+ * standing on (x, y) could strike or slow on the grid as it is now, whether or not they are walkable.
+ * `tier` is required (a ghost passes 1). coverageOf(world, plant) is the same for a standing plant and
+ * reads kind, cell and tier from it. none: no cells. line: each arm outwards up to `range`, stopping
+ * before the first cell that is off the field, a rock or a plant; arms N, E, S, W, each from the plant
+ * outwards. ring: the ring, row by row from the top left. slow: every other cell whose centre is within
+ * `radius` of the plant's centre, row by row (a preview: the aura itself is a circle on insect centres).
+ * An unknown plant id, a tier the plant does not have, or a cell off the field gives [].
  *
  * step(world, commands) does exactly this, in this order:
  *  1. If the phase is 'won' or 'lost': every command of a known type is rejected with reason 'over' and
  *     nothing else happens (the tick does not advance).
  *  2. Commands are applied in array order. Each is validated by the matching check* function; a refused
- *     command changes nothing and emits a 'rejected' event carrying the reason.
- *  3. If the phase is 'wave', one tick of battle is simulated:
- *     a. Spawn every pending insect whose tick has come (pending order). It appears at the centre of
- *        its entrance cell with the entrance heading, from = to-be-left entrance cell, and takes its
- *        first step by the step rule. Emits 'spawned'.
- *     b. Slows: each insect's `slow` = the smallest factor among rooted slow plants whose aura holds its
- *        centre (1 if none).
- *     c. Move: progress += speed * slow * TICK_DT. On reaching the centre of `to` the remainder carries
- *        over into the next step. Arriving at the apple cell: the apple loses the insect's bites (not
- *        below 0), 'bite' is emitted, the insect is removed (no bounty, counts as a leak). If bites
- *        reach 0 the phase becomes 'lost' at once, 'lost' is emitted and the tick ends.
- *        Otherwise the next step is chosen by the step rule (grid.nextHeading).
- *     d. Zones: every insect inside an active cloud takes dps * TICK_DT; every insect whose cell is
- *        burning takes dps * TICK_DT and its `ablaze` timer is refilled; an insect not in a burning cell
- *        with ablaze > 0 takes ablazeDps * TICK_DT and the timer runs down. Several clouds (or fires)
- *        over one insect do not stack: the strongest applies. Then every zone's ttl drops by one and
- *        expired zones are removed.
- *     e. Plants, in id order: rooting and cooldown run down by one. A rooted, ready attacker with at
- *        least one target attacks at once (so a fast insect is never skipped) and its cooldown is set to
- *        its interval. Each hit deals max(1, damage - armour). Emits one 'attack' and one 'hit' per
- *        target. Hits land immediately; a later plant in the same tick sees the reduced hp.
- *     f. Deaths, in insect id order: every insect at hp <= 0 is removed, its bounty is paid and 'died' is
- *        emitted with the source of the killing blow.
- *     g. Waves: each started wave whose waveRemaining just reached 0 is cleared: pay
- *        rules.waveClearBase + rules.waveClearPerWave * (index + 1), add rules.jarPerWave to the jar
- *        (capped at rules.jarFull), emit 'waveCleared'. While the jar is full and some offered bonus is
- *        below its cap, the jar empties into one charge of the bonus with the lowest charges / cap (ties:
- *        tray order) and 'chargeGained' is emitted.
- *        When no insect is alive and none is pending: if that was the last wave the phase becomes 'won'
- *        ('won' is emitted, wave = waves.length); otherwise the phase becomes 'calm', wave advances to
- *        the next index, zones are removed and every plant's cooldown, rooting and the bonus cooldown
- *        are reset to 0.
+ *     command changes nothing (no stat moves) and emits a 'rejected' event carrying the reason. A
+ *     command of an unknown type is ignored without an event.
+ *  3. If the phase is 'wave', one tick of battle is simulated. The steps carry the letters of the full
+ *     game's rules, where d and f hold more than this game has yet. "In id order" is list order; dead
+ *     insects are skipped everywhere except step h.
+ *     a. Spawn: every pending insect whose tick has come appears, in pending order. id = stats.spawned,
+ *        then stats.spawned += 1. hp = maxHp = def.hp * hpScale of its wave; slow = 1; ablaze = 0;
+ *        inSpray = inFire = false; deathBy = null; wave and entrance are those of the pending spawn;
+ *        lane = nextRange(rng, -1, 1); walked = 0. It appears at the centre of its entrance cell with
+ *        the entrance heading, from = the entrance cell, progress = 0, and takes its first step by the
+ *        step rule. Emits 'spawned'. When the last pending spawn of the latest wave has appeared,
+ *        spawningDone = true.
+ *     b. Speed: each live insect's `slow` = the smallest factor among rooted slow plants whose aura
+ *        holds its centre (1 if none).
+ *     c. Move, each live insect in id order: distance = def.speed * slow * TICK_DT, walked += distance,
+ *        progress += distance. On reaching the centre of `to` the remainder carries over into the next
+ *        step, chosen by the step rule (grid.nextHeading: keep the heading if the cell ahead is one step
+ *        closer to the apple, else the first of N, E, S, W that is). Arriving at the apple cell: the
+ *        apple loses the insect's bites (not below 0), stats.leaks += 1, stats.hpLeaked += hp (what it
+ *        still had), its wave's waveRemaining drops by one, 'bite' is emitted and the insect is removed
+ *        (no bounty). If bites reach 0 the phase becomes 'lost' at once, 'lost' is emitted and the tick
+ *        ends here: later insects do not move and steps d to i are skipped.
+ *     d. The crowd: stats.peakInsects = max(peakInsects, the number of live insects). (The abilities of
+ *        later insects act in this step; this is its last line.)
+ *     e. Zones: for each live insect inSpray = inFire = false, then: inside one or more clouds it takes
+ *        the largest of their dps * TICK_DT (source 'spray'), inSpray = true; if its cell burns it takes
+ *        the largest dps * TICK_DT of the fires on that cell and `ablaze` is refilled to that fire's
+ *        ablazeDuration, else if ablaze > 0 it takes ablazeDps * TICK_DT and the timer runs down by
+ *        one; either way inFire = true (source 'fire'). The cloud is applied before the fire. Several
+ *        clouds (or fires) over one insect do not stack: the strongest applies. Then every zone's ttl
+ *        drops by one, expired zones are removed, and bonusCooldown drops by one if above 0.
+ *     f. (Shots land here once a plant fires them. Nothing in this game does yet.)
+ *     g. Plants, in id order: rooting and cooldown run down by one if above 0. If either is still above
+ *        0, nothing more. Otherwise the plant attacks if its kind finds a target, and then cooldown =
+ *        secondsToTicks(interval) and lastAttackTick = tick. With no target it stays ready and attacks
+ *        on the first tick a target is in its shape, so a fast insect is never skipped.
+ *        line: the arm holding the most live insects (ties N, E, S, W); in it the maxTargets insects
+ *        nearest the plant. ring: the live insects in the ring, toughest first (highest maxHp, then
+ *        smallest distance left, then the lower id); the first `targets` of them.
+ *        Each hit: dealt = max(1, damage - def.armour) and the insect takes `dealt` damage (source
+ *        'plant', credited to the plant's kind). Emits one 'attack' (with the tier the plant attacked
+ *        at), then one 'hit' per target (plant = the attacker's id, damage = dealt, blocked = damage -
+ *        dealt). Hits land at once; a later plant in the same tick sees the reduced hp. Hp is a real
+ *        number; nothing is rounded.
+ *     h. Deaths, in insect id order: every insect at hp <= 0 is removed, its bounty is paid (dew,
+ *        stats.dewEarned), stats.kills += 1, its wave's waveRemaining drops by one and 'died' is emitted
+ *        with source = deathBy.
+ *     i. Waves: each started wave whose waveRemaining reached 0 during this tick is cleared, in index
+ *        order: pay rules.waveClearBase + rules.waveClearPerWave * (index + 1), add rules.jarPerWave to
+ *        the jar (capped at rules.jarFull), emit 'waveCleared', stats.wavesCleared += 1. After each
+ *        clear, and once more at the end of every battle tick: while the jar is full and some offered
+ *        bonus is below its cap, the jar empties into one charge of the bonus with the lowest charges /
+ *        cap (ties: tray order) and 'chargeGained' is emitted.
+ *        When no insect is listed and none is pending: if that was the last wave the phase becomes 'won'
+ *        ('won' is emitted, wave = waves.length) and nothing is cleared: zones and plant timers stay as
+ *        they were on the last tick. Otherwise the phase becomes 'calm', wave advances to the next
+ *        index, spawningDone is false again, zones are removed and every plant's cooldown, rooting and
+ *        the bonus cooldown are reset to 0 (rootingTotal is left as it was).
  *  4. tick += 1.
  *
- * In 'calm' only steps 2 and 4 happen: nothing moves, nothing spawns.
+ * In 'calm' only steps 2 and 4 happen: nothing moves, nothing spawns, no timer runs.
  *
- * Placement (checkPlace), reasons tested in this order: over, tray, bounds, terrain (not buildable, an
- * entrance, or the apple), occupied, insect (some insect has from === cell or to === cell), blocks (in
- * the flow field with the cell blocked, some entrance or some insect's `to` cell cannot reach the apple),
- * reroutes (for some live insect, newFlow[to] - flow[to] > rules.midWaveDetourCap, or the same for the
- * entrance cell of some spawn still pending), dew.
- * A placed plant blocks at once. Placed in calm it is ready at once and its cost is recorded in
- * spentNow; placed during a wave it roots for rules.rootingSeconds and its cost goes to spentBefore.
+ * COMMANDS. Reasons are tested in the order listed; the first that applies is reported. Coordinates
+ * that are not whole numbers name no cell ('bounds'); -0 is 0. A command is read once: what was checked
+ * is what is acted on. Costs are whole numbers, so dew always is.
  *
- * Growing a wall into an attacker costs the price difference, never changes the route, and is always
- * allowed when affordable; during a wave the grown plant roots for rules.rootingSeconds. The plant keeps
- * its id and cell.
+ * place, checkPlace(world, plant, x, y): over, tray, bounds, terrain (not buildable: rock, water,
+ * paving; or an entrance or the apple), occupied, insect (some live insect has from === cell or to ===
+ * cell), blocks (in the flow field with the cell blocked, some entrance or some live insect's `to` cell
+ * cannot reach the apple), reroutes (for some live insect, newFlow[to] - flow[to] >
+ * rules.midWaveDetourCap, or the same for the entrance cell of some spawn still pending), dew
+ * (dew < tiers[0].cost).
+ * The plant appears at tier 1 and blocks at once. id = stats.plantsPlaced, then += 1. kindBefore = kind,
+ * tierBefore = 1. Placed in calm it is ready at once and its cost is recorded in spentNow. Placed
+ * during a wave it roots for rules.rootingSeconds, its cost goes to spentBefore and to
+ * stats.dewCommitted, stats.peakPlants = max(peakPlants, plants.length) and stats.peakAttackers =
+ * max(peakAttackers, attackers standing). Bumps gridVersion. Emits 'placed'.
  *
- * Selling is possible only in calm and returns spentNow + floor(spentBefore * rules.sellRefund).
+ * grow, checkGrow(world, x, y, into): over, bounds, empty, notWall, notAttacker (`into` is a wall or
+ * not in the tray), dew. Cost = into.tiers[0].cost - wall.tiers[0].cost. The plant keeps its id and
+ * cell and becomes `into` at tier 1; cooldown = 0, bornTick = tick. Money as for a placement: spentNow
+ * in calm; during a wave spentBefore, stats.dewCommitted, the peaks, and it roots for
+ * rules.rootingSeconds. kindBefore and tierBefore say what spentBefore paid for: a grow in calm leaves
+ * them alone (the wall is what an undo returns to); a grow during a wave sets kindBefore = into,
+ * tierBefore = 1. Never changes the route, never bumps gridVersion. Emits 'grown'.
  *
- * Calling: in calm it starts wave `world.wave`: every plant's spentNow is folded into spentBefore, all
+ * upgrade, checkUpgrade(world, x, y): over, bounds, empty, top (the plant has no higher tier; always
+ * for a wall), cap (level.maxTier is given and plant.tier >= level.maxTier), dew. Cost =
+ * tiers[plant.tier].cost, the entry of the next tier. UpgradeCheck.tier is the tier it would reach.
+ * Applied: tier += 1, cooldown = 0, bornTick = tick, stats.upgrades += 1. Money as for a grow, and the
+ * same for the remembered state: in calm tierBefore stays; during a wave tierBefore = the new tier. In
+ * calm it is ready at once; during a wave it roots for rules.rootingSeconds (rooting = rootingTotal =
+ * the full time, even if it was still rooting) and neither attacks nor slows until rooted, exactly like
+ * a grow. lastAttackTick is left alone. Never bumps gridVersion, though its coverage may have changed.
+ * Emits 'upgraded'. Every standing plant's kind and kindBefore are in level.plants, so the tray index
+ * stats.damageByPlant uses always exists.
+ *
+ * sell, checkSell(world, x, y): over, bounds, empty, wave (nothing is sold or undone while the phase is
+ * 'wave': roots hold). One command, two outcomes; SellCheck.undo says which before the press.
+ *  - An undo of this calm's spending, when spentNow > 0 && spentBefore > 0 (the plant stood before this
+ *    calm and has been grown or upgraded in it): refund = spentNow, in full. The plant stays: kind =
+ *    kindBefore, tier = tierBefore (what it was at the last call, however much was done since),
+ *    spentNow = 0, cooldown = 0, bornTick = tick. stats.dewSpent -= refund. Nothing else moves: not
+ *    plantsSold, not plantsUprooted, not upgrades, not gridVersion, not the route. Emits 'reverted'.
+ *    SellCheck.becomes = { kind: kindBefore, tier: tierBefore }. The same command sent again finds
+ *    spentNow === 0 and is a sale.
+ *  - A sale, otherwise: refund = spentNow + floor(spentBefore * rules.sellRefund). One of the two is
+ *    always 0 here: a plant placed in this calm returns everything, upgrades of this calm included (the
+ *    free undo); an older plant returns its share, rounded down once on the sum. The plant is removed.
+ *    stats.dewSpent -= refund, stats.plantsSold += 1, and stats.plantsUprooted += 1 when
+ *    spentBefore > 0. Bumps gridVersion. Emits 'sold'.
+ * The two sums hold everything ever paid for the plant: planting, growing and every upgrade. Spending
+ * during a wave goes straight to spentBefore (and moves kindBefore / tierBefore with it), so there is
+ * never anything to undo from a fight.
+ *
+ * bonus, checkBonus(world, bonus, x, y): over, tray, bounds, then the shape is worked out (so the UI
+ * can preview a drop it cannot make yet), then calm, charges, cooldown, target. A cloud's shape is its
+ * radius. A burn's is its cells: up to `cells` walkable cells, breadth first from the drop cell (N, E,
+ * S, W; the drop cell first); a burn dropped on a non-walkable cell starts from the nearest walkable
+ * cell instead (smallest squared distance between cell centres, ties by lowest cell index). A drop
+ * takes one charge, starts a zone for the effect's duration (id = stats.bonusesUsed at the drop), sets
+ * bonusCooldown = secondsToTicks(rules.bonusCooldownSeconds) and raises stats.bonusesUsed and
+ * stats.bonusUses[i], i being the bonus's index in level.bonuses. A refused drop raises nothing. Emits
+ * 'bonusUsed'.
+ *
+ * call, checkCall(world): over, fighting. In calm it starts wave `world.wave`: stats.dewCommitted += the
+ * sum of every plant's spentNow, then each spentNow is folded into spentBefore and every plant's
+ * kindBefore = kind, tierBefore = tier (from here on there is nothing to undo); stats.peakPlants =
+ * max(peakPlants, plants.length) and stats.peakAttackers = max(peakAttackers, attackers standing); all
  * the wave's spawns are scheduled (group delay + i * spacing after the current tick, the first insect
  * of an undelayed group on the very next battle tick, a group with spacing 0 all on one tick) and the
- * phase becomes 'wave'. During a wave it is
- * a rush, allowed only when level.allowRush, spawningDone and another wave remains: the next wave is
- * scheduled on top of the current one and rules.rushBonus dew is paid at once. Emits 'waveStarted'.
+ * phase becomes 'wave'. During a wave it is a rush, allowed only when level.allowRush, spawningDone and
+ * another wave remains: the next wave is scheduled on top of the current one, rules.rushBonus dew is
+ * paid at once and stats.rushes += 1. A rush gives no calm: nothing is cleared, zones and the bonus
+ * cooldown keep running into the next wave. Emits 'waveStarted'.
  *
- * Bonuses can be dropped only during a wave, when a charge is left and the shared cooldown is over.
- * The drop cell is the cell (x, y); a burn dropped on a non-walkable cell starts from the nearest
- * walkable cell instead (smallest squared distance between cell centres, ties by lowest cell index).
+ * WHERE RULES MEET (the numbers are stable names for tests)
+ *  - 14: when the field empties and another wave remains, step i clears zones, the bonus cooldown and
+ *    every plant's cooldown and rooting (rootingTotal stays). A rush gives no calm, so nothing resets. A
+ *    win clears nothing.
+ *  - 18: a grow or an upgrade during a wave sets cooldown = 0 and rooting = the full rooting time, even
+ *    if the plant was already rooting. In calm: cooldown = 0, no rooting.
+ *  - 53: a refund counts everything paid for the plant, upgrades included: spending of the current calm
+ *    in full, the rest at rules.sellRefund. A plant with both kinds of spending is not sold by the first
+ *    command: that one is an undo (131).
+ *  - 54: a grown plant is tier 1. A wall has one tier. The price of a grow is at least 1 dew, and so is
+ *    every tier (validateDefs), so any grow or upgrade made in calm leaves spentNow > 0 and can be undone.
+ *  - 55: level.maxTier only limits the upgrade command; absent means no cap.
+ *  - 62: paving is walkable ground: fire burns on it.
+ *  - 63: lines pass over paving and water. Rocks and plants stop them.
+ *  - 65: burning cells are fixed at the drop. A plant may be placed on one (the usual checks apply); it
+ *    is not harmed and the cell no longer holds insects.
+ *  - 67: a rush gives no calm: zones and the bonus cooldown keep running into the next wave.
+ *  - 68: fire spreads over paving like soil (it is walkable); nothing can be placed on paving
+ *    ('terrain').
+ *  - 94: every coverage question takes the tier: plantCoverage requires it, coverageOf reads it.
+ *  - 98: a grow adds no plant (peakPlants is unchanged) but adds an attacker (peakAttackers, at the next
+ *    call or at once during a wave).
+ *  - 99: stats.dewCommitted is never lowered. Dew taken back in the same calm (either undo) was never
+ *    committed: the counter is only raised at a call, by what spentNow then holds, and during a wave.
+ *  - 100: a rejected command changes no stat: a refused drop is not a bonus used.
+ *  - 101: what is done in a calm and undone in the same calm never counts. Selling a plant with
+ *    spentBefore === 0 is not an uprooting. Taking back this calm's grow or upgrade from an older plant
+ *    is not one either, commits no dew and leaves the peaks alone (they are read at the call). Only a
+ *    sale of a plant with spentBefore > 0 and nothing left to undo is an uprooting.
+ *  - 102: a rush is counted when the call is carried out.
+ *  - 115: an insect appears with hp = maxHp = def.hp * hpScale of its wave and keeps that maximum for
+ *    life. A wave without the field is unchanged to the last bit.
+ *  - 116: nothing else on the insect is scaled: bounty, bites, armour, speed, and what hurts it.
+ *  - 118: with two waves on the field each insect keeps the scale of its own wave. `toughest` compares
+ *    maxHp, so a small species of a heavily scaled wave can rank above a big one of a plain wave.
+ *  - 119: dew per kill and per wave does not grow with hpScale.
+ *  - 120: the entries of stats.damageBySource add up to the hp insects actually lost; overkill is in none.
+ *  - 121: stats.damageByPlant counts what got through armour (dealt), not what armour stopped.
+ *  - 123: stats.hpLeaked is the hp an insect had when it bit.
+ *  - 131 to 135: the undo, as written under sell. One step back to the last call, however much was done
+ *    (131); the second press is a sale and an uprooting (132); a plant placed in this calm is simply
+ *    sold in full (133); spending made during a wave is never undone (134); the plant never leaves its
+ *    cell, so the route and gridVersion do not change (135).
+ *
+ * STARS. evaluateStars(world) is pure and reads only the world: win = phase === 'won'; crisp = win &&
+ * bites >= level.crispBites; dare = win && the level has a Dare && the Dare holds on world.stats.
+ * dareStatus(world) is pure, for the HUD, and null when the level has no Dare:
+ *
+ *    Dare                       value                                         limit   broken when
+ *    maxPlants                  max(stats.peakPlants, plants.length)          count   peakPlants > count
+ *    maxPlants, attackersOnly   max(stats.peakAttackers, attackers standing)  count   peakAttackers > count
+ *    maxBonuses                 stats.bonusUses[i] for its bonus (i = index   count   value > count
+ *                               in level.bonuses), stats.bonusesUsed without
+ *    neverSell                  stats.plantsUprooted                          0       value > 0
+ *    maxDew                     stats.dewCommitted + every plant's spentNow   amount  dewCommitted > amount
+ *    minRushes                  stats.rushes                                  count   rushes + max(0,
+ *                                                                                     waves.length - 1 -
+ *                                                                                     wave) < count
+ *
+ * For minRushes, waves.length - 1 - wave is the number of rushes still possible: every wave not yet
+ * started except, in calm, the one the next call starts. Each calm uses one up, so the Dare breaks at
+ * the moment a calm begins with too few waves left, never because one rush window was missed while
+ * enough remain. State: 'broken' when the row says so or the phase is 'lost'; else 'earned' when the
+ * phase is 'won'; else 'open'. In calm a value may exceed its limit while the state is still 'open':
+ * the Dare breaks only at the call.
+ *
+ * wouldBreakDare(world, command) is pure, for the HUD's warning marks: true when the Dare is 'open' now
+ * and would be 'broken' once a command like this one has been carried out. For place and bonus the cell
+ * is not looked at and the command need not be acceptable (a tray slot has no cell): x and y may be
+ * anything, and dew, charges, the cooldown and the phase of a drop play no part.
+ *
+ *    command   besides an open Dare             it breaks when
+ *    place     the plant is in the tray         during a wave only. maxPlants: plants.length + 1 > count;
+ *                                               with attackersOnly: the plant is an attacker and
+ *                                               attackers standing + 1 > count. maxDew: dewCommitted +
+ *                                               tiers[0].cost > amount
+ *    bonus     the bonus is in the tray         maxBonuses naming this bonus: bonusUses[i] + 1 > count;
+ *                                               naming none: bonusesUsed + 1 > count
+ *    grow      checkGrow(...).ok                during a wave only. maxPlants with attackersOnly:
+ *                                               attackers standing + 1 > count. maxDew: dewCommitted +
+ *                                               cost > amount
+ *    upgrade   checkUpgrade(...).ok             during a wave only. maxDew: dewCommitted + cost > amount
+ *    sell      checkSell(...).ok, not an undo   neverSell: the plant has spentBefore > 0
+ *    call      checkCall(...).ok, from calm     maxPlants: plants.length > count (attackers standing,
+ *                                               with attackersOnly). maxDew: dewCommitted + every
+ *                                               plant's spentNow > amount
+ *
+ * Every other pairing is false. In calm a place, grow or upgrade never breaks a Dare (nothing is
+ * committed until the call; the call's own mark warns). An undo never breaks a Dare. No command breaks
+ * minRushes: a calm does. A rush breaks nothing. The mark never blocks the command.
+ *
+ * ARRIVALS (never read by step or createWorld). arrivalStops(level, defs) lists what a level contains,
+ * each with its stop (0 = before the first calm, n >= 1 = before the wave with index n);
+ * levelContents is the same without the stops; arrivalKey(a) is the key a save remembers
+ * ("plant:lancegrass", "feature:rush"); levelLabel(levels, id) is "1-3", the level's area and then its
+ * place among the levels of that area in the order given, '' for an unknown id.
+ *  - A level contains every plant and every bonus of its tray, every species its waves send, and the
+ *    features it uses: paving (a '=' cell), tier2 (maxTier >= 2), tier3 (maxTier === 3), rush
+ *    (allowRush). An absent maxTier contains neither tier feature.
+ *  - Stops: a plant, a bonus, paving, tier2 and tier3 have stop 0; a species has the index of the first
+ *    wave that sends it; rush has stop 1.
+ *  - Order: the level's own `arrivals` first, as listed (those it does not contain are skipped); then
+ *    the rest by tray order (plants, then bonuses), wave order (within a wave by group), then the
+ *    features in the order paving, tier2, tier3, rush. Each key appears once.
+ *
+ * VALIDATION. Both functions return a list of problems, empty when sound.
+ * validateDefs(defs) is run by the data tests and the balance harness; createWorld does not call it. It
+ * refuses: a table key that is not its def's id; a plant with no tier or more than three; tiers of
+ * different attack kinds on one plant; a tier cost that is not a whole number >= 1; a wall with more
+ * than one tier or an attack other than 'none'; a plant that is no wall and has the attack 'none'; an
+ * attacker whose first tier does not cost more than a wall's; a line whose range or maxTargets is not a
+ * whole number >= 1; a ring whose targets is not a whole number >= 1; maxTargets or targets above 99;
+ * an interval <= 0; a line or ring damage < 1 (so `blocked` is never negative); a slow radius <= 0 or a
+ * factor outside [0.1, 1]; a range or slow radius above 12; an insect with hp <= 0 or speed <= 0, bites
+ * or bounty not a whole number >= 0, or armour < 0; a cloud with radius <= 0, a duration <= 0 or
+ * dps < 0; a burn whose cells is not a whole number >= 1, with a duration <= 0, dps < 0,
+ * ablazeDuration < 0 or ablazeDps < 0; any duration or interval above 600 seconds; rules with
+ * sellRefund outside [0, 1], waveClearBase, waveClearPerWave, rushBonus or jarPerWave not a whole
+ * number >= 0, jarFull not a whole number >= 1, midWaveDetourCap < 0, or rootingSeconds or
+ * bonusCooldownSeconds outside [0, 600].
+ * validateLevel(level, defs) holds only what createWorld and step cannot run without, and createWorld
+ * throws on any problem it lists: the grid's form (with '='); known plant, bonus and insect ids, none
+ * offered twice; whole counts; entrance indices in range; the apple and every entrance on soil or
+ * paving, and every entrance reaching the apple; maxTier, when given, 1, 2 or 3; a wave's hpScale, when
+ * given, a finite number above 0; crispBites a whole number >= 1 (it is not held to appleBites: above
+ * it the star simply cannot be earned); a Dare, when given, well formed: a kind the sim knows, count /
+ * amount whole numbers >= 0, and maxBonuses.bonus, when given, in the tray. Whether a Dare can be
+ * earned is not a matter of form.
  *
  * Determinism: only + - * / Math.sqrt, Math.floor, Math.min/max and the Rng. No Math.random, no
- * Math.sin/cos/pow, no Date, no iteration over object key order that could vary.
+ * Math.sin/cos/pow, no Date, no iteration over object key order that could vary (world.charges and
+ * stats.damageBySource are only ever read by key; stats.bonusUses and stats.damageByPlant are arrays in
+ * tray order). Formulas are evaluated exactly as written, left to right: def.speed * slow * TICK_DT
+ * multiplies in that order, and spawn hp is def.hp * hpScale, one multiplication, and not even that when
+ * the wave has no scale.
  *
  * DECISIONS (where the rules above were silent, the simplest reading was chosen and pinned by tests)
  *  - Scheduling: a spawn's tick is callTick + delayTicks + i * spacingTicks and it appears in the battle
@@ -87,65 +335,82 @@
  *    same tick get ids in pending order and start on the same spot.
  *  - Coordinates that are not whole numbers name no cell: reason 'bounds'. -0 is the whole number 0: it
  *    names cell 0 and is written as 0 into plants, zones and events ('rejected' included).
- *  - Reasons are tested in a fixed order for every check, not only for checkPlace. checkGrow: over,
- *    bounds, empty, notWall, notAttacker, dew. checkSell: over, bounds, empty, wave. checkBonus: over,
- *    tray, bounds, calm, charges, cooldown, target. checkCall: over, fighting.
  *  - 'insect': an insect holds both its `from` and its `to` cell for the whole step, also once its
  *    centre has crossed into `to`.
  *  - 'reroutes' covers the insects on the field and the ones still due: while a burrow has a spawn
  *    pending, the way from it may not grow. Once a wave has finished spawning, a plant behind the last
  *    walker may lengthen the way from the burrow again (nobody is left to be delayed by it).
- *  - Ids: World carries no counters, so ids are derived from counts that only grow. A plant's id is
- *    stats.plantsPlaced at planting, an insect's is kills + leaks + insects alive at its spawn, a zone's
- *    is stats.bonusesUsed at the drop. Anything that edits world.stats by hand breaks this.
- *  - Insects at hp <= 0 stay listed until step f but are dead: they are not counted, targeted or hurt
- *    again, and the source of their death is the first blow that brought them to 0 (within step d the
- *    cloud is applied before the fire).
+ *  - Ids: World carries no counters of its own, so ids come from stats that only grow. A plant's id is
+ *    stats.plantsPlaced at planting, an insect's is stats.spawned at its spawn, a zone's is
+ *    stats.bonusesUsed at the drop. Anything that edits world.stats by hand breaks this.
+ *  - The dead: an insect at hp <= 0 stays listed until step h of the same tick. deathBy is the first
+ *    blow that brought it to 0 (within step e the cloud is applied before the fire) and is null on every
+ *    listed insect between ticks: the dead leave the list in step h, and nothing in this game hurts an
+ *    insect before the move of step c, the one place a losing bite can end a tick early.
  *  - Line attacks: an insect is in an arm when the cell holding its centre (insect.cell) is. "Nearest the
  *    plant" is the squared distance between centres, ties to the lower insect id. `reach` is the largest
  *    number of cells along the arm between the plant and the cell of an insect it hit.
- *  - Ring attacks: "nearest the apple" is the walking distance left, flow[to] + 1 - progress, ties to the
- *    lower insect id. The 'attack' event of a ring has arm -1 and reach 0.
+ *  - Ring attacks: `toughest` is the highest maxHp, then the smallest distance left, then the lower
+ *    insect id; on a level without a scaled wave that is the order of the species' hp. The 'attack'
+ *    event of a ring has arm -1 and reach 0.
  *  - Slows are computed from where insects stand before they move in that tick.
- *  - Rooting and cooldown run down before the attack check, so a plant placed mid-wave on tick T first
- *    attacks in the battle of tick T + ROOTING - 1 and first slows on tick T + ROOTING, where ROOTING =
- *    secondsToTicks(rules.rootingSeconds).
- *  - A grow follows the same money rule as a placement: its cost goes to spentNow in calm and to
- *    spentBefore during a wave. It resets the plant's cooldown and bornTick and never bumps gridVersion.
- *  - Checks that fail before a number is known report 0: GrowCheck.cost for every reason but 'dew',
- *    SellCheck.refund for every reason but 'wave'.
- *  - stats.dewEarned counts bounties, wave bonuses and rush bonuses; stats.dewSpent counts placements and
- *    grows minus refunds, so dew === startDew + dewEarned - dewSpent at all times.
+ *  - Rooting and cooldown run down before the attack check, so a plant placed, grown or upgraded
+ *    mid-wave on tick T first attacks in the battle of tick T + ROOTING - 1 and first slows on tick
+ *    T + ROOTING, where ROOTING = secondsToTicks(rules.rootingSeconds).
+ *  - A grow and an upgrade follow the money rule of a placement: the cost goes to spentNow in calm and
+ *    to spentBefore during a wave. Each resets the plant's cooldown and bornTick and never bumps
+ *    gridVersion. An undo does the same to cooldown and bornTick.
+ *  - Checks that fail before a number is known report 0. GrowCheck.cost: 0 for every reason but 'dew'.
+ *    SellCheck: refund is 0 for every reason but 'wave'; undo is false and becomes is null for every
+ *    refusal. UpgradeCheck: 'over', 'bounds' and 'empty' report cost 0 and tier 0; 'top' reports cost 0
+ *    and the current tier; 'cap' and 'dew' report the real cost and tier + 1.
+ *  - stats.dewEarned counts bounties, wave bonuses and rush bonuses; stats.dewSpent counts placements,
+ *    grows and upgrades minus refunds, so dew === startDew + dewEarned - dewSpent at all times.
  *  - A bite that empties the apple ends the battle tick there (insects later in the list do not move,
- *    steps d to g are skipped) but the tick counter still advances by one.
+ *    steps d to i are skipped) but the tick counter still advances by one. stats.peakInsects is not
+ *    raised on that tick.
  *  - A wave emptied by a leak is cleared and paid like one emptied by a kill. Waves cleared on the same
  *    tick are handled in index order and the jar may pour between them. 'waveCleared'.jar is the amount
  *    actually added (less than rules.jarPerWave when the jar hit its cap).
- *  - The jar is checked in step g of every battle tick, not only on a clear, so a full jar pours on the
+ *  - The jar is checked in step i of every battle tick, not only on a clear, so a full jar pours on the
  *    tick a bonus is used and frees a slot. A bonus offered with 0 charges has no room, ever.
- *  - The bonus cooldown and each zone's ttl run down once per battle tick, at the end of step d. A zone
+ *  - The bonus cooldown and each zone's ttl run down once per battle tick, at the end of step e. A zone
  *    dropped on tick T therefore already hurts on tick T and lasts exactly its duration.
  *  - BonusCheck / Zone / 'bonusUsed' x, y are always the centre of the drop cell, the command's (x, y),
  *    also for a burn that snapped to another cell: cells[0] says where the fire starts. The shape
  *    (radius, cells) is filled in for the reasons 'calm', 'charges' and 'cooldown' too, so the UI can
- *    preview a drop it cannot make yet.
+ *    preview a drop it cannot make yet; 'over', 'tray' and 'bounds' come before the shape is known and
+ *    report radius 0 and no cells.
  *  - 'target' cannot occur on a sound level (the apple cell is always walkable); it is kept for safety.
  *  - Ablaze damage uses the largest ablazeDps among the burn bonuses the level offers, and counts as
  *    fire: inFire is true on a tick with burning-cell or ablaze damage.
- *  - Back in calm, spawningDone is false again. rootingTotal is left as it was.
  *  - A 'rejected' event carries the command's own x and y; for a call x = y = -1.
- *  - plantCoverage order: line = arms N, E, S, W, each from the plant outwards; ring and slow = row by
- *    row from the top left.
- *  - hashWorld covers all gameplay state including ids, gridVersion, the grid (walkable, plantAt, flow)
- *    and the four stats counters ids are derived from (plantsPlaced, kills, leaks, bonusesUsed). Left
- *    out: the level itself (terrain, apple, entrances, seed) and the defs, so hashes compare worlds of one
- *    level played by one set of definitions;
- *    routes, which follow from flow; events; the rest of stats; and the insect fields nothing in the sim
- *    reads back (maxHp, inSpray, inFire).
+ *  - The aura of a slow plant is a circle on insect centres, while its coverage preview lists cells by
+ *    their centres: an insect walking through a corner cell of the preview is inside the circle for
+ *    only part of that cell. It is the one shape where preview and effect differ.
+ *  - An undo is the sell command, not a command of its own. The plant remembers what spentBefore paid
+ *    for (kindBefore, tierBefore), not a history: one undo returns to the last call.
+ *  - wouldBreakDare never looks at a cell for place and bonus: the answer never depended on one, and a
+ *    tray slot has none to give.
+ *  - hashWorld covers all gameplay state: ids, gridVersion, the grid (walkable, plantAt, flow); of a
+ *    plant also tier, kindBefore, tierBefore and rootingTotal; of an insect also maxHp (with hpScale it
+ *    no longer follows from the kind, and `toughest` reads it across ticks); the counters ids are
+ *    derived from (plantsPlaced, spawned, bonusesUsed) and kills and leaks; the counters the stars read
+ *    (rushes, plantsUprooted, peakPlants, peakAttackers, dewCommitted, bonusUses in array order,
+ *    wavesCleared) and upgrades, so two runs with the same hash earn the same stars; and the tuning
+ *    counters (damageBySource as its three numbers in the order plant, spray, fire, each read by name;
+ *    damageByPlant in array order; hpLeaked; peakInsects). The damage totals are sums of real numbers
+ *    made in the fixed order of the tick, so they are as reproducible as hp itself. Left out: the level
+ *    itself (terrain, apple, entrances, seed) and the defs, so hashes compare worlds of one level played
+ *    by one set of definitions; routes, which follow from flow; events; the three money and sale tallies
+ *    (dewEarned, dewSpent, plantsSold); and the insect fields nothing reads across a tick (inSpray,
+ *    inFire, and deathBy, which is null between ticks on every listed insect).
+ *  - cloneWorld copies stats with its bonusUses and damageByPlant arrays and its damageBySource object,
+ *    and every array inside an event (targets, cells): a clone shares nothing mutable with its original
+ *    but the level and the defs.
  *  - A command whose type the sim does not know is ignored without an event, in every phase: it is not
  *    rejected with 'over' either.
  *  - plantCoverage of an id that is no plant is empty, like a cell outside the field.
- *  - A command is read once: the plant, cell and bonus that were checked are the ones acted on.
  *  - Input outside the types is not supported: a commands list that is not an array of objects, or a
  *    coordinate that is not a number (a BigInt, say), may throw, and a throw from inside step() leaves
  *    the commands before it applied and the tick not advanced. Numbers of any value (NaN, infinities,
@@ -153,11 +418,29 @@
  *  - Plant, insect, bonus and rule numbers are read from world.defs whenever they are needed, never
  *    copied or cached. DEFS holds the very objects src/data exports, so a balance harness may change
  *    them in place between (not during) games and the next world sees it.
- *  - nextWavePreview returns the level's own array of groups; callers must not change it.
+ *  - nextWavePreview returns the level's own wave (its groups, and its hpScale when it has one): in calm
+ *    level.waves[world.wave], during a wave level.waves[world.wave + 1], null when the level is over or
+ *    no wave is left. It is a preview, not a permission, and the object is the level's own: read it, do
+ *    not change it.
+ *  - attackOf(defs, plant, tier) is the attack a plant of that kind and tier fights with, null for an
+ *    unknown kind or tier. topTier(world, plant) is min(tiers.length, level.maxTier ?? 3): the highest
+ *    tier that plant can reach on this level.
  */
+export { arrivalKey, arrivalStops, levelContents, levelLabel } from './arrivals.ts'
 export { checkBonus } from './bonuses.ts'
-export { checkGrow, checkPlace, checkSell, plantCoverage } from './placement.ts'
+export {
+  attackOf,
+  checkGrow,
+  checkPlace,
+  checkSell,
+  checkUpgrade,
+  coverageOf,
+  plantCoverage,
+  topTier,
+} from './placement.ts'
+export { dareStatus, evaluateStars, wouldBreakDare } from './stars.ts'
 export { step } from './step.ts'
+export { validateDefs } from './validate.ts'
 export { checkCall, nextWavePreview } from './waves.ts'
 export {
   cloneWorld,

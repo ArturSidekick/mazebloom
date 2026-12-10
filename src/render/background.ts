@@ -1,12 +1,12 @@
 /**
  * Everything that does not move: the lawn, the raised bed with its wooden frame, the straw with its
- * faint checker, rocks and ponds. It is painted once into an offscreen canvas and repainted only when
+ * faint checker, rocks, ponds and paving. It is painted once into an offscreen canvas and repainted only when
  * the camera, the level or the canvas size changes. The pond's ripple is the one moving part and is
  * drawn live on top.
  */
 import { TERRAIN_OPEN, TERRAIN_WALK } from '../sim/types.ts'
 import type { World } from '../sim/types.ts'
-import { drawRock } from './art/index.ts'
+import { drawPaving, drawRock } from './art/index.ts'
 import { hash01 } from './art/shared.ts'
 import type { Camera } from './camera.ts'
 import { cellCentreToScreen, fieldSize, gridToScreen } from './camera.ts'
@@ -28,17 +28,31 @@ export interface Background {
   paints(): number
 }
 
-/** Cells that are neither walkable nor open (rocks), and cells that are open but not walkable (water). */
-export function terrainCells(world: World): { rocks: number[]; water: number[] } {
+/** The level's character for paving (LevelDef.terrain). */
+const PAVING = '='
+
+/**
+ * Cells that are neither walkable nor open (rocks), cells that are open but not walkable (water), and
+ * paving. Paving is read from the level's own map and not from the flags: a burrow and the apple are
+ * walkable, open and not buildable too, and soil under them must stay straw.
+ */
+export function terrainCells(world: World): { rocks: number[]; water: number[]; paving: number[] } {
   const rocks: number[] = []
   const water: number[] = []
+  const paving: number[] = []
+  const map = world.level.terrain
   for (let c = 0; c < world.terrain.length; c++) {
+    const x = c % world.cols
+    if (map[(c - x) / world.cols]?.[x] === PAVING) {
+      paving.push(c)
+      continue
+    }
     const t = world.terrain[c]!
     if (t & TERRAIN_WALK) continue
     if (t & TERRAIN_OPEN) water.push(c)
     else rocks.push(c)
   }
-  return { rocks, water }
+  return { rocks, water, paving }
 }
 
 /** Traces a closed loop of grid corners with rounded corners, through the camera. */
@@ -201,6 +215,40 @@ function paintPonds(ctx: Ctx, world: World, cam: Camera, water: readonly number[
   }
 }
 
+/**
+ * Paving: flagstones laid flush in the bed. Walkable ground that nothing is planted in, so it is flat
+ * (no shadow, where a rock has one) and its edge is a thin line, not the full ink of an obstacle.
+ * Told from straw by its bond of stones, not by its grey.
+ */
+function paintPaving(ctx: Ctx, world: World, cam: Camera, paving: readonly number[]): void {
+  if (paving.length === 0) return
+  const cell = cam.cell
+  const px = 1 / cell
+  // The joints first, as one shape under every stone, so no straw shows between two cells.
+  ctx.beginPath()
+  for (const c of paving) {
+    const x = c % world.cols
+    const p = gridToScreen(cam, x, (c - x) / world.cols)
+    ctx.rect(p.x, p.y, cell, cell)
+  }
+  ctx.fillStyle = PALETTE.pavingDark
+  ctx.fill()
+  for (const c of paving) {
+    const x = c % world.cols
+    enterCell(ctx, cam, x + 0.5, (c - x) / world.cols + 0.5)
+    // The seed is the cell, so a flagstone never changes its joints.
+    drawPaving(ctx, px, c * 17 + 3)
+    ctx.restore()
+  }
+  // One line round each stretch of paving, where the stones meet the straw.
+  ctx.beginPath()
+  for (const loop of regionLoops(paving, world.cols, world.rows)) loopPath(ctx, cam, loop, 0.04)
+  ctx.strokeStyle = PALETTE.ink
+  ctx.lineWidth = Math.max(1, inkWidth(cam) * 0.5)
+  ctx.lineJoin = 'round'
+  ctx.stroke()
+}
+
 function paintApplePatch(ctx: Ctx, world: World, cam: Camera): void {
   // A trodden ring where the apple sits, so its cell is marked even while the apple shivers.
   const p = cellCentreToScreen(cam, world.appleCell)
@@ -218,11 +266,13 @@ function paintApplePatch(ctx: Ctx, world: World, cam: Camera): void {
 
 /** Paints the whole still picture. Exported for tests; the renderer goes through createBackground. */
 export function paintBackground(ctx: Ctx, world: World, cam: Camera, width: number, height: number): void {
-  const { rocks, water } = terrainCells(world)
+  const { rocks, water, paving } = terrainCells(world)
   ctx.save()
   paintLawn(ctx, width, height)
   paintBed(ctx, world, cam)
+  // The apple's trodden ring is straw; under paving it would show through no joint, so paving goes over it.
   paintApplePatch(ctx, world, cam)
+  paintPaving(ctx, world, cam, paving)
   paintPonds(ctx, world, cam, water)
   const px = 1 / cam.cell
   for (const c of rocks) {

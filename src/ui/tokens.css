@@ -30,6 +30,9 @@
   --rock: #8e8a93;
   --rock-light: #b4b0b8;
   --rock-dark: #625e69;
+  --paving: #b9ad9a;
+  --paving-light: #d0c6b5;
+  --paving-dark: #8c8272;
   --water: #6fb7c9;
   --water-light: #a6d9e2;
   --water-deep: #4a93ab;
@@ -43,4 +46,6 @@
   --spray: #bfe8df;
   --dew: #7fd3e6;
   --dew-light: #d6f3fa;
+  --star: #f0b323;
+  --star-empty: #eadfc4;
 }

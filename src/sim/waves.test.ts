@@ -254,6 +254,8 @@ describe('rushing', () => {
         'waveCleared',
       ).map((e) => e.wave),
     ).toEqual([0, 1])
+    // One rush, and both waves are counted though they went on one tick.
+    expect(world.stats).toMatchObject({ rushes: 1, wavesCleared: 2 })
   })
 })
 
@@ -292,7 +294,7 @@ describe('the end of a wave', () => {
     expect(world.spawningDone).toBe(false)
     expect(world.insects).toEqual([])
     expect(world.pending).toEqual([])
-    expect(nextWavePreview(world)).toBe(world.level.waves[1]!.groups)
+    expect(nextWavePreview(world)?.groups).toBe(world.level.waves[1]!.groups)
   })
 
   it('does not return to calm while an insect is alive or still to spawn', () => {
@@ -348,15 +350,66 @@ describe('nextWavePreview', () => {
   it('shows the wave the next call would start', () => {
     const level = strip([wave('1A'), wave('1R'), wave('1P')])
     const world = createWorld(level)
-    expect(nextWavePreview(world)).toBe(level.waves[0]!.groups)
+    expect(nextWavePreview(world)?.groups).toBe(level.waves[0]!.groups)
     step(world, [CALL])
-    expect(nextWavePreview(world)).toBe(level.waves[1]!.groups)
+    expect(nextWavePreview(world)?.groups).toBe(level.waves[1]!.groups)
     step(world, [CALL])
-    expect(nextWavePreview(world)).toBe(level.waves[2]!.groups)
+    expect(nextWavePreview(world)?.groups).toBe(level.waves[2]!.groups)
     step(world, [CALL])
     expect(nextWavePreview(world)).toBeNull()
     world.phase = 'lost'
     expect(nextWavePreview(world)).toBeNull()
+  })
+
+  it('returns the level’s own wave in calm: the very object, its hpScale with it', () => {
+    const level = strip([{ ...wave('1A'), hpScale: 2 }, wave('1R')])
+    const world = createWorld(level)
+    expect(nextWavePreview(world)).toBe(level.waves[0])
+    expect(nextWavePreview(world)).toEqual({ groups: wave('1A').groups, hpScale: 2 })
+    // A wave without a scale comes without the field, not with a 1 written in.
+    step(world, [CALL])
+    runUntil(world, calm)
+    expect(world.phase).toBe('calm')
+    expect(nextWavePreview(world)).toBe(level.waves[1])
+    expect(nextWavePreview(world)).not.toHaveProperty('hpScale')
+  })
+
+  it('returns the level’s own wave during a wave: the one a rush would start', () => {
+    const level = strip([wave('2A@1'), { ...wave('3P@0.2'), hpScale: 1.5 }, wave('1S')])
+    const world = createWorld(level)
+    step(world, [CALL])
+    // Whether or not the rush is possible yet: it is a preview, not a permission.
+    expect(checkCall(world).ok).toBe(false)
+    expect(nextWavePreview(world)).toBe(level.waves[1])
+    runUntil(world, (w) => w.spawningDone)
+    expect(checkCall(world).ok).toBe(true)
+    expect(nextWavePreview(world)).toBe(level.waves[1])
+    step(world, [CALL])
+    expect(nextWavePreview(world)).toBe(level.waves[2])
+    runUntil(world, (w) => w.spawningDone)
+    step(world, [CALL])
+    // The last wave is on: nothing is left to call.
+    expect(world.wave).toBe(2)
+    expect(nextWavePreview(world)).toBeNull()
+  })
+
+  it('is null once the level is won', () => {
+    const world = createWorld(strip([wave('1A')]))
+    step(world, [CALL])
+    runUntil(world, calm)
+    expect(world.phase).toBe('won')
+    expect(nextWavePreview(world)).toBeNull()
+  })
+
+  it('reads the world and hands out nothing of its own to change', () => {
+    const level = strip([wave('1A'), wave('1R')])
+    const world = createWorld(level)
+    const before = JSON.stringify(world)
+    nextWavePreview(world)
+    nextWavePreview(world)
+    expect(JSON.stringify(world)).toBe(before)
+    // The level is frozen by the fixture's wave(): a sim that wrote to the wave would have thrown.
+    expect(nextWavePreview(world)).toBe(world.level.waves[0])
   })
 })
 

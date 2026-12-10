@@ -13,11 +13,19 @@ must keep. Change a decision only deliberately, and update this file in the same
 npm run dev          # dev server (http://localhost:5173)
 npm run check        # typecheck + lint + unit tests + production build  (run before every commit)
 npm run e2e          # Playwright: desktop + mobile, against the dev server (CI uses the production build)
-npm run balance      # headless balance gates for every level (must pass before data changes land)
+npm run balance      # headless balance gates for every level (before every commit; CI runs it)
+npm run balance:search   # the search round: tries to beat the registered builds (about an hour a level)
 npm run format       # prettier --write
-node scripts/shot.ts --url http://127.0.0.1:5173/ --out <file.png> [--mobile] [--eval "<js>"]   # screenshot
+node scripts/shot.ts --url http://localhost:5173/ --out <file.png> [--mobile] [--eval "<js>"]   # screenshot
 scripts/e2e-linux.sh [playwright args]   # the browser suite in a Linux container, by CI's recipe
 ```
+
+`npm run balance` takes seconds and runs before every commit and in CI. `npm run balance:search` runs
+before a release tag and after any data change that moves play; it is not in CI. It takes about an
+hour per level on one core, so run one process per level side by side
+(`npm run balance:search -- --level <id>`, output to a file) and read that each ends with "The registry
+holds". Anything a search finds that beats the registry is registered in `src/bot/builds.ts` and judged
+from then on.
 
 CI runs on Linux, where the system fonts are wider than on a Mac: run `scripts/e2e-linux.sh` before
 pushing a HUD change (it needs only Docker). No HUD height may depend on where text wraps.
@@ -45,8 +53,10 @@ run sets; a release build (`npm run build`) never ships them.
 ```
 src/sim/     deterministic, headless simulation. types.ts is the contract; index.ts is the public API
              and its header comment is the rules specification.
-src/data/    plants, insects, bonuses, rules, levels as plain data in human units (seconds, cells).
-             defs.ts bundles them as DEFS, the definitions the shipping game plays by.
+src/data/    plants (with their tiers), insects, bonuses, rules, levels as plain data in human units
+             (seconds, cells). defs.ts bundles them as DEFS, the definitions the shipping game plays by.
+             levels.ts also holds AREAS and TAUGHT; tiers.ts derives tiers 2 and 3 from tier 1 and
+             lints them (gate L); campaign.ts holds validateCampaign and validateRelease.
 src/bot/     headless bots and balance gates. Runs in Node.
 src/render/  canvas renderer. camera.ts (grid <-> screen), palette.ts (every colour), art/ (sprites).
 src/audio/   synthesized sound.
@@ -69,25 +79,41 @@ Hard rules:
 4. **All drawing goes through the camera.** The board is transposed on portrait screens; never multiply
    by the cell size yourself.
 5. **All colours come from `render/palette.ts`** (CSS variables in `src/ui` mirror it).
-6. **Data changes must pass the balance gates** (`npm run balance`). On every level: the strongest build
-   that never bends the trail loses or barely survives (the maze must matter), a sensible maze wins with
-   bites to spare but not untouched, a late or slightly weaker player still wins, no-plant, wall-only and
-   lazy builds lose, and a maze of one attacker kind keeps fewer bites than the mixed build (judged
-   without bonuses). Adversary builds found by search or by an exploit hunt are registered in
-   `src/bot/builds.ts` and judged from then on. A no-maze adversary is judged twice: played by policy
-   (shopping in calm or mid-wave, with a tail rush, under every bonus policy) it is held to the level's
-   tight limit; played as found, with bonus drops on the exact tick a search chose, it must stay below
-   what a sensible maze keeps. Both must end well behind the sensible maze. What the gates only measure
-   (the cheapest known flawless game) is printed as a note, not judged.
+6. **Data changes must pass the balance gates** (`npm run balance`, and `npm run balance:search` when
+   the change moves play). On every level: the strongest build that never bends the trail loses or
+   barely survives (the maze must matter), a sensible maze wins with bites to spare but not untouched, a
+   late or slightly weaker player still wins, no-plant, wall-only and lazy builds lose, and a maze of one
+   attacker kind keeps fewer bites than the mixed build (judged without bonuses). "No maze" means no
+   plant on a cell of the default trail, not "no walls": attackers standing in the lane shift the trail
+   without lengthening it, which is a maze of zero extra length (moved one cell off the trail the same
+   attackers lose), and the registered frugal mazes do more for less dew. Adversary builds found by
+   search or by an exploit hunt are registered in `src/bot/builds.ts` and judged from then on. A no-maze
+   adversary is judged twice: played by policy (shopping in calm or mid-wave, with a tail rush, under
+   every bonus policy) it is held to the level's tight limit; played as found, with bonus drops on the
+   exact tick a search chose, it must stay below what a sensible maze keeps. Both must end well behind
+   the sensible maze. The stars are gated too: the sensible maze's window ends at `crispBites - 1`
+   and Crisp can be earned (by a bonus policy or a registered `crisp` build); the Dare can be earned (the
+   level's `dare` build wins holding it, also at 1.05 x insect hp: D3) and is not free (neither the
+   sensible build nor a late player with greedy bonuses holds it: D4a). Every sample with hand-timed
+   drops carries the game it played as found (a `found` record, won or lost), and a unit test (the
+   stale-sample alarm in `gates.test.ts`) holds it to that game, so a data change that moves play
+   re-times or re-records its samples in the same edit. No tier step pays more per dew than tier 1 (L),
+   and a run stays inside its work budget (T). What the gates only measure (the cheapest known flawless
+   game) is printed as a note, not judged.
 7. **Worlds play by injected definitions.** A `World` carries `defs` (plants, insects, bonuses, rules) and
    the sim, the shell, the renderer and the audio read numbers from `world.defs`, never from `src/data`
    or a constant (`AudioEngine.onEvents(events, defs)` is handed the world's; the HUD model carries what
    the HUD draws). `createWorld` defaults to the shipping `DEFS`. Only places with no world may import
    `src/data`: `game/app.ts` (it wires the campaign), the dev review pages and the menu's insect
-   portrait. Sprites and attack animations are per species; an attack's sound follows its shape.
+   portrait. What the shell and `validateCampaign` both need of a level (`arrivalStops`,
+   `levelContents`, `arrivalKey`, `levelLabel`) is in the sim, and `AREAS` and `TAUGHT` are in
+   `src/data/levels.ts` beside `LEVELS`, so `app.ts` hands them to the shell as arguments. Sprites and
+   attack animations are per species; an attack's sound follows its shape.
 8. **Tests do not pin shipping numbers.** Rule tests and mechanic tests (unit and browser) run on the
    frozen `src/sim/fixtures.ts` (`TEST_DEFS`, `TEST_LEVELS`); in the browser a fixture level is started
-   through `window.__game.startLevel(levelDef, { defs })`. Tests about the campaign itself derive every
+   through `window.__game.startLevel(levelDef, { defs })`; a practice level shows arrival cards only
+   with `{ cards: true }`, and a mechanic spec stands in a save with `window.__game.putSave(...)`
+   without naming a campaign level. Tests about the campaign itself derive every
    expectation from `LEVELS` and `DEFS`. Only the balance gates and the soak test may depend on the
    data. A retune must never cost a round of test repair. The `isolation.test.ts` guards in `src/sim`,
    `src/game` and `src/render` enforce rules 7 and 8: each lists its campaign tests and its places with
@@ -103,8 +129,10 @@ Hard rules:
   apple. Insects follow a flow field (4-connected), keeping their heading when they can, else N, E, S, W,
   so the previewed trail is exactly the route they take.
 - **Roots hold (anti-juggling):** nothing can be sold while insects are on the field, and a mid-wave plant
-  may not lengthen the way of an insect already walking or still due from its burrow. The maze is shaped in calm and reinforced during
-  the fight. Selling a plant in the calm it was placed returns 100% (free undo), otherwise 75%.
+  may not lengthen the way of an insect already walking or still due from its burrow. The maze is shaped
+  in calm and reinforced during the fight. Selling a plant in the calm it was placed returns 100% (free
+  undo), otherwise 75%. A grow or an upgrade made in this calm on an older plant is taken back in full
+  by one press (Undo), and the plant stays; a second press is a sale.
 - **Calm is untimed.** The player calls each wave. Rushing (calling early) pays a small bonus.
 - **Bonuses are scarce and never bought:** fixed starting charges, plus a jar that refills per cleared
   wave (not per kill, which would reward whoever is already winning).
@@ -128,25 +156,36 @@ Three levels (First Furrow, Twin Burrows, Rockery), four plants (Bramblet, Lance
 four insects (Garden Ant, Rove Beetle, Shield Bug, Aphid), two bonuses (Bug Spray, Fire), a tutorial on
 level 1, saves, desktop and phone layouts, balance gates and an end-to-end suite.
 
-Balance debts the MVP carries (two exploit hunts found them; the first balance pass of Phase 2 owns
-them, and each is measured, not guessed):
+Balance debts the MVP carries (two exploit hunts found them). The balance pass of slice 0 (`v0.2.0`)
+measured each and paid none: every lever moves play, so each owes a full exploit hunt, new `found`
+records and a search round. The three levels pass every gate without them. They stay listed for the
+next balance pass of area 1, and each is measured, not guessed:
 
 - **No-maze with hand-timed bonuses.** A searched attackers-only list with mid-wave buying, a tail rush
   and four hand-timed drops keeps 7 bites on Twin Burrows and 9 to 10 on Rockery (the sensible maze
-  keeps 18 and 16 for far less dew). Played by any bonus policy the same lists lose. It is not a
+  keeps 16 on both for far less dew). Played by any bonus policy the same lists lose. It is not a
   tick-exact trick: with every drop moved at random by up to 15 ticks (a quarter second), two Rockery
   scripts still win 9 times in 9 (median 9 bites), one even at 30 ticks; the Twin Burrows script falls
-  to a median of 6. First lever to try: a longer `rootingSeconds` (at 4 s all five known scripts lose,
-  also with jitter; calm shopping is not touched by it). That was screened against these five scripts
-  only, not against the gates.
-- **Late dew piles up.** On Twin Burrows the sensible build banks about 120 dew before the last wave; one
-  more attacker keeps every bite. Cheap mazes win, and hoarded bonuses dropped by forecast in the last
-  wave are worth about 300 dew of plants.
+  to a median of 6. First lever: a longer `rootingSeconds`, which stays 2 for now. Measured in slice 0:
+  at 4 s the best known no-maze game falls from 10 to 4 bites on Rockery and loses on Twin Burrows; but
+  the hunt under 4 s was stopped at 38 of 122 searches, so 4 is not yet proven, and it also changes
+  how reinforcing in a fight feels (a plant bought mid-wave works 4 s later).
+- **Late dew piles up, now load-bearing.** On Twin Burrows the sensible build banks 122 dew before the
+  last wave, and the Crisp star costs only that: one more Lancegrass in the last calm keeps 20 bites on
+  42 of 74 cells (the registered `crisp` build is exactly that). The sensible build's window (16 bites)
+  rests on its last Coilvine standing on the median cell of the 75 it could take. Accepted for `v0.2.0`.
+  Cheap mazes win: on Twin Burrows and Rockery the dare builds earn all three stars with greedy bonuses
+  (Rockery 20 bites for 425 dew, Twin Burrows 18 for 410), and hoarded bonuses dropped by forecast in
+  the last wave are worth about 300 dew of plants. Paid in the next balance pass of area 1, together
+  with the rooting study, since both owe the same hunt.
+  G7's purse slack is at its floor (Twin Burrows 30, Rockery 30), so a cut there comes with the next
+  area's numbers.
 - **Crowds on long mazes.** Rockery's last waves send 70 and 78 insects; a long winning maze holds 58 to
-  68 at once (the gate reads 44 on the registered build). Capping a wave at 45 insects holds by
-  construction.
+  68 at once (the gate reads 44 of 45 on the registered build, 40 on Twin Burrows). Capping a wave at
+  45 insects holds by construction.
 - **An hp cliff.** Builds pass at 1.10 x insect hp and collapse at 1.12 x (a Garden Ant goes from three
-  Lancegrass thrusts to four).
+  Lancegrass thrusts to four). The dare builds are the thinnest: at 1.12 x the Twin Burrows one loses in
+  wave 3, so a 12% hp retune breaks that Dare before any other build.
 
 ### Phase 2: the full game (`v1.0.0`)
 
@@ -158,12 +197,24 @@ Scope (decided):
   line), Nurse Ant (heals), Stink Bug (wilts on death), Field Slug (slime speeds followers), and two
   bosses, Rhinoceros Beetle and Stem Mother. Abilities are data, not code per species.
 - **5 bonuses:** Bug Spray, Fire, Watering Can (mud), Compost Tea (haste), Bird Whistle (one heavy strike).
-- **20 levels in 4 areas of 5,** each with its own tray, tier cap and one new arrival at most. One new
-  terrain: paving (walkable, not buildable).
+- **20 levels in 4 areas of 5,** each with its own tray, tier cap and arrivals, at most two new cards at
+  one stop (First Furrow lists six arrivals; its tutorial teaches four of them). One new terrain: paving
+  (walkable, not buildable).
 - **Three stars per level:** Win, Crisp (bites left), Dare (one data-defined challenge per level, proven
-  earnable by a bot). Stars are counted, never spent; areas open at star totals.
+  earnable by a bot). Stars are counted, never spent. An area opens at a star total and three wins in
+  the area before; inside an area two levels are open at once (a level is open when at most one level
+  before it in its area is unwon). The goals and the cracked-star warnings show only once the save has
+  seen the stars card (after a first win), and never on an attempt that starts with a tutorial, also
+  after Skip (a player can win Twin Burrows first), so a tutorial never shows a Dare breaking.
 - **Endless mode** on cleared maps: a generated level with seeded waves of growing strength.
 - Settings, music, save migration, offline play (PWA), error overlay.
+
+Progress. Phase 2 is built in seven slices (0 to 6), each one commit and one tag. **Slice 0, the core,
+is `v0.2.0`:** tiers and the `upgrade` command, the undo, paving, the stat counters, a wave's hp scale,
+the full level format, stars and Dares on the three MVP levels, save v2 with the migration of v1,
+settings, the Field guide and arrival cards. Upgrading and paving are proven on fixture levels; no
+campaign level offers them until slice 3 (the three MVP levels cap tiers at 1). Next: slice 1, the
+`shot` and `burr` attacks and the four new plants.
 
 Release finish line. `v1.0.0` is tagged only when every line is true and checked by a command:
 

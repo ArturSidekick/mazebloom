@@ -1,12 +1,16 @@
 /**
  * Short-lived feedback driven by sim events: dust rings, sparks, floating numbers, confetti, flying dew,
- * the screen shake and the hit-stop. Particles live in one fixed pool that is filled once, so nothing is
- * allocated while the game runs and an idle field costs nothing.
+ * the leaf bits of a grow or an upgrade, the pips an Undo drops, the screen shake and the hit-stop.
+ * Particles live in one fixed pool that is filled once, so nothing is allocated while the game runs and
+ * an idle field costs nothing.
+ *
+ * Reduced motion keeps what carries information and drops the decoration: dew still flies to the
+ * counter (from a death, a sale, an Undo), while leaf bits, falling pips, the shake and the hit-stop go.
  *
  * Positions are grid coordinates (they survive a camera change); the camera maps them when drawing.
  */
 import type { SimEvent, World } from '../sim/types.ts'
-import { drawDew } from './art/index.ts'
+import { drawDew, drawLeafBit, pipRadius, pipX, pipY, tierPips } from './art/index.ts'
 import { easeOut, hash01 } from './art/shared.ts'
 import { gridToScreen } from './camera.ts'
 import { TAU, crossPath, inkWidth, setFont, strokeInked, type Ctx } from './draw.ts'
@@ -32,6 +36,15 @@ const DEW = 5
 const CHUNK = 6
 const BURST = 7
 const CROSS = 8
+/** A leaf bit thrown by a grow or an upgrade. */
+const BIT = 9
+/** A bud pip that an Undo took back, dropping off the plant's base. */
+const PIP = 10
+
+/** Leaf bits a grow or an upgrade throws; none with reduced motion, where the ring alone says it. */
+export const UPGRADE_BITS = 6
+/** They leave from the plant's rim, in cells from its centre: a leaf over the leaves is not seen. */
+const UPGRADE_BITS_FROM = 0.34
 
 interface Particle {
   kind: number
@@ -114,7 +127,16 @@ export function createEffects(): Effects {
     return p
   }
 
-  function scatter(kind: number, x: number, y: number, pieces: number, speed: number, life: number): void {
+  /** `from` starts each piece that many cells out along its own way: at a plant's rim, not under it. */
+  function scatter(
+    kind: number,
+    x: number,
+    y: number,
+    pieces: number,
+    speed: number,
+    life: number,
+    from = 0,
+  ): void {
     const turn = hash01(serial, 1) * TAU
     for (let i = 0; i < pieces; i++) {
       const p = spawn(kind, x, y, life * (0.8 + 0.4 * hash01(serial, 2)))
@@ -123,6 +145,8 @@ export function createEffects(): Effects {
       const v = speed * (0.6 + 0.7 * hash01(p.seed, 4))
       p.vx = Math.cos(a) * v
       p.vy = Math.sin(a) * v
+      p.x += Math.cos(a) * from
+      p.y += Math.sin(a) * from
       p.rot = hash01(p.seed, 5) * TAU
       p.spin = (hash01(p.seed, 6) - 0.5) * 16
       p.value = i
@@ -149,12 +173,49 @@ export function createEffects(): Effects {
         const e = events[i]!
         switch (e.type) {
           case 'placed':
-          case 'grown':
             centre(world, e.cell, spawn(RING, 0, 0, 0.34))
             break
-          case 'sold':
-            centre(world, e.cell, spawn(PUFF, 0, 0, 0.42))
+          case 'grown':
+          case 'upgraded': {
+            // The pop itself is the plant's (its bornTick moved) and, for an upgrade, the new pip's
+            // (entities.ts). Here: the ring of a placement, and leaf bits flung from the crown.
+            centre(world, e.cell, spawn(RING, 0, 0, 0.34))
+            if (reduced) break
+            const x = (e.cell % world.cols) + 0.5
+            const y = Math.floor(e.cell / world.cols) + 0.5
+            scatter(BIT, x, y, UPGRADE_BITS, 2.2, 0.55, UPGRADE_BITS_FROM)
             break
+          }
+          case 'sold': {
+            centre(world, e.cell, spawn(PUFF, 0, 0, 0.42))
+            // The dew flies home with reduced motion too, as it does from a death: it says where the
+            // money went, and it is gone in under half a second.
+            if (e.refund > 0) centre(world, e.cell, spawn(DEW, 0, 0, DEW_SECONDS))
+            break
+          }
+          case 'reverted': {
+            // The plant pops back into what it was at the last call (its bornTick moved); the dew
+            // that was spent flies home, and the pips it lost drop off its base.
+            centre(world, e.cell, spawn(RING, 0, 0, 0.34))
+            const x = (e.cell % world.cols) + 0.5
+            const y = Math.floor(e.cell / world.cols) + 0.5
+            // With reduced motion too, as from a sale or a death.
+            if (e.refund > 0) spawn(DEW, x, y, DEW_SECONDS)
+            if (reduced) break
+            // A grow taken back loses every pip the attacker had; an upgrade taken back, the ones above
+            // the tier it returns to.
+            const kept = e.from === e.kind ? tierPips(e.tier) : 0
+            const had = tierPips(e.fromTier)
+            for (let k = had; k > kept; k--) {
+              const pip = spawn(PIP, x, y, 0.45)
+              if (!pip) break
+              // Which pip it was and of how many: it falls from the spot it sat in. It stays on its
+              // cell and falls on the screen when drawn, so it falls downward on a turned board too.
+              pip.value = k - 1
+              pip.size = had
+            }
+            break
+          }
           case 'hit': {
             const spark = spawn(SPARK, e.x, e.y, 0.16)
             if (spark) spark.rot = hash01(spark.seed, 1) * TAU
@@ -370,6 +431,37 @@ export function createEffects(): Effects {
               Math.max(2, (1 - k) * 0.12 * cell),
               Math.max(1, ink * 0.5),
             )
+            break
+          }
+          case BIT: {
+            ctx.globalAlpha = k < 0.55 ? 1 : 1 - (k - 0.55) / 0.45
+            ctx.save()
+            ctx.translate(s.x, s.y)
+            ctx.scale(cell, cell)
+            drawLeafBit(ctx, 1 / cell, p.rot)
+            ctx.restore()
+            break
+          }
+          case PIP: {
+            // It starts where the pip sat, at the base of the cell, and falls away shrinking.
+            const px = 1 / cell
+            const r = pipRadius(px) * cell * (1 - 0.4 * k)
+            const drift = (hash01(p.seed, 1) - 0.5) * 0.4 * k
+            const fall = (0.15 + 0.5 * k) * k
+            ctx.globalAlpha = k < 0.5 ? 1 : 1 - (k - 0.5) / 0.5
+            ctx.beginPath()
+            ctx.arc(
+              s.x + (pipX(p.size, p.value, px) + drift) * cell,
+              s.y + (pipY(px) + fall) * cell,
+              r,
+              0,
+              TAU,
+            )
+            ctx.fillStyle = PALETTE.sprout
+            ctx.fill()
+            ctx.strokeStyle = PALETTE.ink
+            ctx.lineWidth = Math.max(1, ink * 0.6)
+            ctx.stroke()
             break
           }
           case CROSS: {

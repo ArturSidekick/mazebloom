@@ -1,24 +1,59 @@
-/** Placing, growing and selling plants, and the cells a plant covers. */
+/** Placing, growing, upgrading, selling and undoing plants, and the cells a plant covers. */
 import { secondsToTicks } from './constants.ts'
 import { DIR_X, DIR_Y, UNREACHABLE, flowIfBlocked, tracePath, type Heading } from './grid.ts'
 import {
   TERRAIN_BUILD,
   TERRAIN_OPEN,
   type Command,
+  type GameDefs,
   type GrowCheck,
   type GrowReason,
   type PlaceCheck,
   type PlaceReason,
   type Plant,
+  type PlantAttack,
   type PlantId,
   type SellCheck,
   type SellReason,
+  type UpgradeCheck,
+  type UpgradeReason,
   type World,
 } from './types.ts'
 import { cellIndex, emit, gridChanged, isCellOf, isOver, plantById, plantIndex, reject } from './world.ts'
 
 /** Reused for the "what if this cell were blocked" flow field, so previews do not allocate one each. */
 let previewFlow = new Uint16Array(0)
+
+/** The attack a plant of that kind and tier fights with; null for an unknown kind or tier. Pure. */
+export function attackOf(defs: GameDefs, plant: PlantId, tier: number): PlantAttack | null {
+  // hasOwn, so that names every object carries do not pass for a plant.
+  if (!Object.hasOwn(defs.plants, plant)) return null
+  // Tiers are 1-based. A fraction, NaN or a tier the plant does not have indexes nothing.
+  return defs.plants[plant].tiers[tier - 1]?.attack ?? null
+}
+
+/**
+ * The highest tier that plant can reach on this level: its own top tier, held to level.maxTier when the
+ * level has one. 0 for an id that is no plant. Pure.
+ */
+export function topTier(world: World, plant: PlantId): number {
+  const defs = world.defs.plants
+  if (!Object.hasOwn(defs, plant)) return 0
+  return Math.min(defs[plant].tiers.length, world.level.maxTier ?? 3)
+}
+
+/** An attacker is a plant whose attack kind is not 'none'; a wall is one whose kind is. */
+export function isAttacker(world: World, kind: PlantId, tier: number): boolean {
+  const attack = attackOf(world.defs, kind, tier)
+  return attack !== null && attack.kind !== 'none'
+}
+
+/** How many of the plants standing are attackers. */
+export function attackersStanding(world: World): number {
+  let n = 0
+  for (const plant of world.plants) if (isAttacker(world, plant.kind, plant.tier)) n += 1
+  return n
+}
 
 function refusePlace(reason: PlaceReason): PlaceCheck {
   return { ok: false, reason, routes: null }
@@ -68,8 +103,45 @@ export function checkPlace(world: World, plant: PlantId, x: number, y: number): 
   let reason: PlaceReason | null = null
   if (cut) reason = 'blocks'
   else if (lengthens) reason = 'reroutes'
-  else if (world.dew < world.defs.plants[plant].cost) reason = 'dew'
+  else if (world.dew < world.defs.plants[plant].tiers[0]!.cost) reason = 'dew'
   return { ok: reason === null, reason, routes }
+}
+
+/**
+ * Books `cost` dew paid for `plant`, whose kind and tier are already what was paid for. In calm it is
+ * this calm's spending, which comes back in full. During a wave it is committed at once: it joins the
+ * earlier spending, and what that spending paid for (kindBefore, tierBefore) moves with it, so a fight
+ * never leaves anything to undo.
+ */
+function pay(world: World, plant: Plant, cost: number, midWave: boolean): void {
+  if (midWave) {
+    plant.spentBefore += cost
+    plant.kindBefore = plant.kind
+    plant.tierBefore = plant.tier
+    // Nothing spent in a fight comes back in full, so it counts at once. This calm's spending is
+    // counted at the call, by what is then still spent.
+    world.stats.dewCommitted += cost
+  } else {
+    plant.spentNow += cost
+  }
+  world.dew -= cost
+  world.stats.dewSpent += cost
+}
+
+/** A plant put in, grown or upgraded during a wave roots for the full time, even if it was rooting already. */
+function root(world: World, plant: Plant): void {
+  plant.rooting = secondsToTicks(world.defs.rules.rootingSeconds)
+  plant.rootingTotal = plant.rooting
+}
+
+/**
+ * The most plants, and the most attackers, that stood while a wave was being fought: raised at every call
+ * and after every placement or grow made during a wave. What stands in calm is not counted until the call.
+ */
+export function raisePeaks(world: World): void {
+  const stats = world.stats
+  stats.peakPlants = Math.max(stats.peakPlants, world.plants.length)
+  stats.peakAttackers = Math.max(stats.peakAttackers, attackersStanding(world))
 }
 
 export function applyPlace(world: World, command: Extract<Command, { type: 'place' }>): void {
@@ -80,34 +152,37 @@ export function applyPlace(world: World, command: Extract<Command, { type: 'plac
     reject(world, 'place', check.reason!, givenX, givenY)
     return
   }
-  const cost = world.defs.plants[kind].cost
   const midWave = world.phase === 'wave'
-  const rooting = midWave ? secondsToTicks(world.defs.rules.rootingSeconds) : 0
   const cell = cellIndex(world, givenX, givenY)
   const x = cell % world.cols
   const y = (cell - x) / world.cols
   // Plants are never un-placed (a sale is counted apart), so this count never repeats an id.
   const id = world.stats.plantsPlaced
-  world.plants.push({
+  const plant: Plant = {
     id,
     kind,
+    tier: 1,
     cell,
     x,
     y,
     cooldown: 0,
-    rooting,
-    rootingTotal: rooting,
-    spentNow: midWave ? 0 : cost,
-    spentBefore: midWave ? cost : 0,
+    rooting: 0,
+    rootingTotal: 0,
+    spentNow: 0,
+    spentBefore: 0,
+    kindBefore: kind,
+    tierBefore: 1,
     lastAttackTick: -1,
     lastArm: -1,
     bornTick: world.tick,
-  })
+  }
+  if (midWave) root(world, plant)
+  pay(world, plant, world.defs.plants[kind].tiers[0]!.cost, midWave)
+  world.plants.push(plant)
   world.plantAt[cell] = id
   world.walkable[cell] = 0
-  world.dew -= cost
-  world.stats.dewSpent += cost
   world.stats.plantsPlaced += 1
+  if (midWave) raisePeaks(world)
   gridChanged(world)
   emit(world, { type: 'placed', plant: id, kind, cell, midWave })
 }
@@ -130,7 +205,7 @@ export function checkGrow(world: World, x: number, y: number, into: PlantId): Gr
   const defs = world.defs.plants
   if (!defs[plant.kind].wall) return refuseGrow('notWall')
   if (!world.level.plants.includes(into) || defs[into].wall) return refuseGrow('notAttacker')
-  const cost = defs[into].cost - defs[plant.kind].cost
+  const cost = defs[into].tiers[0]!.cost - defs[plant.kind].tiers[0]!.cost
   if (world.dew < cost) return refuseGrow('dew', cost)
   return { ok: true, reason: null, cost }
 }
@@ -146,33 +221,95 @@ export function applyGrow(world: World, command: Extract<Command, { type: 'grow'
   const from = plant.kind
   const midWave = world.phase === 'wave'
   plant.kind = into
+  // A grown plant starts at the first tier of what it became.
+  plant.tier = 1
   plant.cooldown = 0
   plant.bornTick = world.tick
-  if (midWave) {
-    plant.rooting = secondsToTicks(world.defs.rules.rootingSeconds)
-    plant.rootingTotal = plant.rooting
-    plant.spentBefore += check.cost
-  } else {
-    plant.spentNow += check.cost
-  }
-  world.dew -= check.cost
-  world.stats.dewSpent += check.cost
+  if (midWave) root(world, plant)
+  // In calm kindBefore stays the wall: that is what an undo returns to.
+  pay(world, plant, check.cost, midWave)
+  // A grow adds no plant, but it adds an attacker: at once during a wave, at the next call in calm.
+  if (midWave) raisePeaks(world)
   emit(world, { type: 'grown', plant: plant.id, from, into, cell: plant.cell, midWave })
 }
 
-function refuseSell(reason: SellReason, refund = 0): SellCheck {
-  return { ok: false, reason, refund }
+function refuseUpgrade(reason: UpgradeReason, cost = 0, tier = 0): UpgradeCheck {
+  return { ok: false, reason, cost, tier }
 }
 
-/** Would `{ type: 'sell', x, y }` succeed right now, and what would it return? Pure. */
+/**
+ * Would `{ type: 'upgrade', x, y }` succeed right now, what would it cost and which tier would the plant
+ * reach? Pure. A refusal before a plant is looked at reports cost 0 and tier 0; 'top' reports the tier
+ * the plant has; 'cap' and 'dew' report the real cost and the tier above.
+ */
+export function checkUpgrade(world: World, x: number, y: number): UpgradeCheck {
+  if (isOver(world)) return refuseUpgrade('over')
+  if (!isCellOf(world, x, y)) return refuseUpgrade('bounds')
+  const plant = plantOn(world, x, y)
+  if (!plant) return refuseUpgrade('empty')
+  // The entry of the next tier: tiers are 1-based, so the plant's tier is that entry's index.
+  const next = world.defs.plants[plant.kind].tiers[plant.tier]
+  if (!next) return refuseUpgrade('top', 0, plant.tier)
+  const tier = plant.tier + 1
+  const cap = world.level.maxTier
+  if (cap !== undefined && plant.tier >= cap) return refuseUpgrade('cap', next.cost, tier)
+  if (world.dew < next.cost) return refuseUpgrade('dew', next.cost, tier)
+  return { ok: true, reason: null, cost: next.cost, tier }
+}
+
+export function applyUpgrade(world: World, command: Extract<Command, { type: 'upgrade' }>): void {
+  const { x, y } = command
+  const check = checkUpgrade(world, x, y)
+  if (!check.ok) {
+    reject(world, 'upgrade', check.reason!, x, y)
+    return
+  }
+  const plant = plantOn(world, x, y)!
+  const midWave = world.phase === 'wave'
+  plant.tier = check.tier
+  plant.cooldown = 0
+  plant.bornTick = world.tick
+  // Like a grow: ready at once in calm, rooting during a wave. Nothing else about the plant is touched.
+  if (midWave) root(world, plant)
+  // In calm tierBefore stays what the plant was at the last call: that is what an undo returns to.
+  pay(world, plant, check.cost, midWave)
+  world.stats.upgrades += 1
+  emit(world, {
+    type: 'upgraded',
+    plant: plant.id,
+    kind: plant.kind,
+    cell: plant.cell,
+    tier: plant.tier,
+    cost: check.cost,
+    midWave,
+  })
+}
+
+function refuseSell(reason: SellReason, refund = 0): SellCheck {
+  return { ok: false, reason, refund, undo: false, becomes: null }
+}
+
+/**
+ * Would `{ type: 'sell', x, y }` succeed right now, what would it return, and would it be an undo? Pure.
+ *
+ * One command, two outcomes. On a plant that stood before this calm and was grown or upgraded in it
+ * (spentNow > 0 and spentBefore > 0) it is an undo: this calm's spending comes back in full and the plant
+ * stays, as `becomes` says. Otherwise it is a sale: the plant goes, for this calm's spending in full plus
+ * the sell share of the rest (one of the two is always 0).
+ */
 export function checkSell(world: World, x: number, y: number): SellCheck {
   if (isOver(world)) return refuseSell('over')
   if (!isCellOf(world, x, y)) return refuseSell('bounds')
   const plant = plantOn(world, x, y)
   if (!plant) return refuseSell('empty')
-  const refund = plant.spentNow + Math.floor(plant.spentBefore * world.defs.rules.sellRefund)
-  if (world.phase === 'wave') return refuseSell('wave', refund)
-  return { ok: true, reason: null, refund }
+  const sale = plant.spentNow + Math.floor(plant.spentBefore * world.defs.rules.sellRefund)
+  // Nothing is sold or undone during a wave; what a sale would return is shown all the same.
+  if (world.phase === 'wave') return refuseSell('wave', sale)
+  if (plant.spentNow > 0 && plant.spentBefore > 0) {
+    const becomes = { kind: plant.kindBefore, tier: plant.tierBefore }
+    return { ok: true, reason: null, refund: plant.spentNow, undo: true, becomes }
+  }
+  return { ok: true, reason: null, refund: sale, undo: false, becomes: null }
 }
 
 export function applySell(world: World, command: Extract<Command, { type: 'sell' }>): void {
@@ -185,14 +322,30 @@ export function applySell(world: World, command: Extract<Command, { type: 'sell'
   const cell = cellIndex(world, x, y)
   const index = plantIndex(world, world.plantAt[cell]!)
   const plant = world.plants[index]!
+  world.dew += check.refund
+  // A refund undoes spending rather than earning, so dew = startDew + dewEarned - dewSpent always holds.
+  world.stats.dewSpent -= check.refund
+  if (check.becomes) {
+    // An undo: the plant is again what it was at the last call. It never leaves its cell, so the route
+    // and gridVersion stay; no sale and no uprooting is counted.
+    const from = plant.kind
+    const fromTier = plant.tier
+    plant.kind = check.becomes.kind
+    plant.tier = check.becomes.tier
+    plant.spentNow = 0
+    plant.cooldown = 0
+    plant.bornTick = world.tick
+    const { kind, tier } = plant
+    emit(world, { type: 'reverted', plant: plant.id, cell, from, fromTier, kind, tier, refund: check.refund })
+    return
+  }
   // splice keeps the array in id order, which the attack order and the id lookup rely on.
   world.plants.splice(index, 1)
   world.plantAt[cell] = -1
   world.walkable[cell] = 1
-  world.dew += check.refund
-  // A refund undoes spending rather than earning, so dew = startDew + dewEarned - dewSpent always holds.
-  world.stats.dewSpent -= check.refund
   world.stats.plantsSold += 1
+  // Only a plant that stood through a call is uprooted; one placed in this calm was a free undo.
+  if (plant.spentBefore > 0) world.stats.plantsUprooted += 1
   gridChanged(world)
   emit(world, { type: 'sold', kind: plant.kind, cell, refund: check.refund })
 }
@@ -218,18 +371,20 @@ export function armLength(world: World, x: number, y: number, heading: Heading, 
 }
 
 /**
- * The cells a `plant` standing on (x, y) could strike or slow, given the grid as it is now:
+ * The cells a `plant` of that tier standing on (x, y) could strike or slow, given the grid as it is now:
  * line: every cell of its four arms; ring: its in-bounds neighbours (8 at most); slow: every other cell
  * whose centre is within the radius; wall: none. Cells are returned whether or not they are walkable.
  * Works for an existing plant's cell and for an empty cell (a preview). Pure.
+ *
+ * `tier` is required, so that no caller draws the cells of tier 1 for a plant of tier 3 by leaving it
+ * out: a ghost passes 1, a standing plant goes through coverageOf.
  */
-export function plantCoverage(world: World, plant: PlantId, x: number, y: number): number[] {
+export function plantCoverage(world: World, plant: PlantId, x: number, y: number, tier: number): number[] {
   const cells: number[] = []
-  // An id that is no plant covers nothing. hasOwn, so that names every object carries do not pass.
-  const defs = world.defs.plants
-  if (!isCellOf(world, x, y) || !Object.hasOwn(defs, plant)) return cells
+  // An id that is no plant, or a tier the plant does not have, covers nothing.
+  const attack = attackOf(world.defs, plant, tier)
+  if (!isCellOf(world, x, y) || attack === null) return cells
   const { cols, rows } = world
-  const attack = defs[plant].attack
   if (attack.kind === 'line') {
     for (let h = 0; h < 4; h++) {
       const length = armLength(world, x, y, h as Heading, attack.range)
@@ -252,4 +407,9 @@ export function plantCoverage(world: World, plant: PlantId, x: number, y: number
     }
   }
   return cells
+}
+
+/** plantCoverage for a standing plant: reads kind, cell and tier from it. Pure. */
+export function coverageOf(world: World, plant: Plant): number[] {
+  return plantCoverage(world, plant.kind, plant.x, plant.y, plant.tier)
 }

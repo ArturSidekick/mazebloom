@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { step } from '../sim/index.ts'
 import type { World } from '../sim/types.ts'
 import { commandFor, ghostFor, itemForKey, sameItem, wouldGrow } from './input.ts'
-import { createWorld, TEST_LEVELS } from './testkit.ts'
+import { createWorld, DARE_PLANTS, TEST_LEVELS } from './testkit.ts'
 
 /** A fixture level (0 First Furrow, 1 Twin Burrows, 2 Rockery) on the fixture definitions. */
 function world(level = 0): World {
@@ -113,5 +113,69 @@ describe('the ghost', () => {
     if (ghost.kind !== 'bonus') throw new Error('not a bonus ghost')
     expect(ghost.check).toMatchObject({ ok: false, reason: 'calm', x: 2.5, y: 4.5 })
     expect(ghost.check.radius).toBeGreaterThan(0)
+  })
+
+  it('previews a plant at tier 1, whatever tier the same kind stands at elsewhere', () => {
+    const w = world()
+    const ghost = ghostFor(w, { kind: 'plant', plant: 'lancegrass' }, 3, 5)
+    if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+    step(w, [{ type: 'place', plant: 'lancegrass', x: 3, y: 5 }])
+    step(w, [{ type: 'upgrade', x: 3, y: 5 }])
+    expect(w.plants[0]?.tier).toBe(2)
+    const again = ghostFor(w, { kind: 'plant', plant: 'lancegrass' }, 3, 5)
+    if (again.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(again.coverage).toEqual(ghost.coverage)
+  })
+})
+
+describe('the ghost and the Dare', () => {
+  /** Lone Ants with a Dare of at most two plants, two of them in, and the first wave called. */
+  function atTheLimit(): World {
+    const w = createWorld(DARE_PLANTS, 1)
+    step(w, [{ type: 'place', plant: 'bramblet', x: 7, y: 7 }])
+    step(w, [{ type: 'place', plant: 'bramblet', x: 7, y: 1 }])
+    step(w, [{ type: 'call' }])
+    expect(w.phase).toBe('wave')
+    return w
+  }
+
+  it('a plant that would break the Dare wears the mark while the goals are shown', () => {
+    const w = atTheLimit()
+    const ghost = ghostFor(w, { kind: 'plant', plant: 'bramblet' }, 6, 7, true)
+    expect(ghost.check.ok).toBe(true)
+    expect(ghost.breaksDare).toBe(true)
+  })
+
+  it('no ghost wears it before the goals are shown', () => {
+    const w = atTheLimit()
+    expect(ghostFor(w, { kind: 'plant', plant: 'bramblet' }, 6, 7).breaksDare).toBe(false)
+    expect(ghostFor(w, { kind: 'plant', plant: 'bramblet' }, 6, 7, false).breaksDare).toBe(false)
+  })
+
+  it('a refused ghost never wears it: the refusal says enough', () => {
+    const w = atTheLimit()
+    const refused = ghostFor(w, { kind: 'plant', plant: 'bramblet' }, 7, 7, true)
+    expect(refused.check.ok).toBe(false)
+    expect(refused.breaksDare).toBe(false)
+  })
+
+  it('in calm nothing is marked: nothing counts until the call, whose own mark warns', () => {
+    const w = createWorld(DARE_PLANTS, 1)
+    step(w, [{ type: 'place', plant: 'bramblet', x: 7, y: 7 }])
+    step(w, [{ type: 'place', plant: 'bramblet', x: 7, y: 1 }])
+    expect(ghostFor(w, { kind: 'plant', plant: 'bramblet' }, 6, 7, true).breaksDare).toBe(false)
+  })
+
+  it('within the limit, nothing is marked', () => {
+    const w = createWorld(DARE_PLANTS, 1)
+    step(w, [{ type: 'place', plant: 'bramblet', x: 7, y: 7 }])
+    step(w, [{ type: 'call' }])
+    expect(ghostFor(w, { kind: 'plant', plant: 'bramblet' }, 6, 7, true).breaksDare).toBe(false)
+  })
+
+  it('a grow keeps the count, so a grow ghost on a wall is not marked', () => {
+    const w = atTheLimit()
+    const grow = ghostFor(w, { kind: 'plant', plant: 'lancegrass' }, 7, 7, true)
+    expect(grow).toMatchObject({ kind: 'plant', grow: true, growOk: true, breaksDare: false })
   })
 })

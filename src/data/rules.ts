@@ -1,4 +1,5 @@
 import type { RulesDef } from '../sim/types.ts'
+import type { CampaignRules } from '../sim/types.ts'
 
 /**
  * The rule numbers every level shares (see RulesDef). Balance, like the plants and insects: change them
@@ -14,4 +15,18 @@ export const RULES: RulesDef = {
   jarFull: 100,
   jarPerWave: 40,
   bonusCooldownSeconds: 2,
+}
+
+/**
+ * What validateCampaign (campaign.ts) holds every campaign level to: authoring policy, not sim rules,
+ * so no world carries it. Only src/data and src/bot read it.
+ */
+export const CAMPAIGN: CampaignRules = {
+  trayPlants: 6,
+  trayBonuses: 3,
+  entrances: 4,
+  longSide: 14,
+  shortSide: 10,
+  areaLevels: 5,
+  abstentionsPerArea: 1,
 }

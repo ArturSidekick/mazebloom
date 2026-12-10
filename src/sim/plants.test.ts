@@ -41,8 +41,8 @@ describe('Lancegrass', () => {
     step(world, [place('lancegrass', 4, 0), CALL])
     // One ant in the west arm, one in the east arm: east comes before west.
     expect(world.events.slice(-2)).toEqual([
-      { type: 'attack', plant: 0, kind: 'lancegrass', cell: 4, arm: 1, reach: 4, targets: [1] },
-      { type: 'hit', insect: 1, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0 },
+      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 1, reach: 4, targets: [1] },
+      { type: 'hit', insect: 1, plant: 0, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0 },
     ])
     expect(world.insects.map((i) => i.hp)).toEqual([27, 17])
     expect(world.plants[0]).toMatchObject({ cooldown: 60, lastAttackTick: 0, lastArm: 1 })
@@ -116,7 +116,9 @@ describe('Lancegrass', () => {
   it('a hit always deals at least 1', () => {
     const lancegrass: PlantDef = {
       ...TEST_DEFS.plants.lancegrass,
-      attack: { kind: 'line', damage: 2, range: 4, interval: 1, maxTargets: 3 },
+      tiers: [
+        { cost: 60, attack: { kind: 'line', damage: 2, range: 4, interval: 1, maxTargets: 3 }, note: '' },
+      ],
     }
     const defs: GameDefs = { ...TEST_DEFS, plants: { ...TEST_DEFS.plants, lancegrass } }
     const world = createWorld(lane(['1S']), 1, defs)
@@ -148,7 +150,7 @@ describe('Coilvine', () => {
     expect(before).toBeLessThan(3)
     expect(only(world.events, 'hit')[0]!.x).toBeGreaterThanOrEqual(3)
     expect(only(world.events, 'attack')).toEqual([
-      { type: 'attack', plant: 0, kind: 'coilvine', cell: 4, arm: -1, reach: 0, targets: [0] },
+      { type: 'attack', plant: 0, kind: 'coilvine', tier: 1, cell: 4, arm: -1, reach: 0, targets: [0] },
     ])
     expect(only(world.events, 'hit')[0]).toMatchObject({ insect: 0, damage: 28, blocked: 0 })
     expect(world.plants[0]).toMatchObject({ cooldown: 84, lastArm: -1 })
@@ -174,7 +176,7 @@ describe('Coilvine', () => {
     expect(ant!.x).toBeGreaterThan(bug!.x)
     expect(only(world.events, 'attack')[0]!.targets).toEqual([1])
     expect(only(world.events, 'hit')).toEqual([
-      { type: 'hit', insect: 1, x: bug!.x, y: 1.5, damage: 22, blocked: 6 },
+      { type: 'hit', insect: 1, plant: 0, x: bug!.x, y: 1.5, damage: 22, blocked: 6 },
     ])
   })
 

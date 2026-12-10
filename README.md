@@ -6,11 +6,13 @@ insects must walk. Bug spray and fire are there for the moments the maze is not 
 
 Plays with a mouse or with touch. No installs, no accounts, no tracking.
 
-**Play it in your browser: https://artursidekick.github.io/mazebloom/**
+**Play the MVP in your browser: https://artursidekick.github.io/mazebloom/** (the web version is
+`v0.1.0-mvp`; version 0.2.0 runs from this repository, see [Run it](#run-it)).
 
-> Status: MVP (`v0.1.0-mvp`). Three levels, four plants, four insects and two bonuses, with a tutorial
-> on the first level. The full game (twenty levels, stars, more of everything) is in development. See
-> the [changelog](CHANGELOG.md).
+> Status: 0.2.0, the first step of the full game. The same three levels, four plants, four insects and
+> two bonuses as the MVP, now with three stars per level, an Undo, settings, a Field guide and cards that
+> introduce what is new. The full game (twenty levels in four areas, more of everything) is in
+> development. See the [changelog](CHANGELOG.md).
 
 ## Run it
 
@@ -32,6 +34,23 @@ Needs Node 22 or newer.
 - **Drag a bonus** onto the field when things get tight: spray drifts over walls, fire races along the
   trail.
 - Keep the apple from being eaten.
+- **Changed your mind?** In the same calm, selling a plant you just set down returns all its dew, and
+  **Undo** takes back a grow or an upgrade in full.
+
+## Stars
+
+Every level has three stars:
+
+- **Win:** keep the apple to the end.
+- **Crisp:** win with at least as many bites left as the level asks.
+- **Dare:** win while keeping the level's one challenge, such as "at most two attackers" or "spend at
+  most 450 dew". The pause sheet says what it is; once you have won a level, the top bar shows the goals
+  and a cracked star warns before a move would break the Dare (not on a play-through that starts with
+  the tutorial, even after Skip).
+
+Stars are counted, never spent. Two unwon levels of an area are open at a time: win one and the next
+opens. Later areas open at a star total and three wins in the area before. Plants gain upgrade tiers
+on later levels; the three levels of 0.2.0 keep every plant at tier 1.
 
 ## Develop
 
@@ -39,6 +58,7 @@ Needs Node 22 or newer.
 npm run check      # typecheck, lint, unit tests, production build
 npm run e2e        # browser tests, desktop and mobile
 npm run balance    # headless balance gates for every level
+npm run balance:search   # searches that try to beat the registered builds (about an hour a level)
 ```
 
 The simulation is deterministic and runs headless, so levels are balanced by bots before a human ever

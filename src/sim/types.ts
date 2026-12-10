@@ -2,14 +2,21 @@
  * The simulation contract: content definitions, world state, commands and events.
  *
  * Rules of the road
- * - The sim is deterministic: same level + seed + commands on the same ticks = same result, on any machine.
+ * - The sim is deterministic: same level + seed + defs + commands on the same ticks = same result, on any
+ *   machine.
  * - The sim is headless: nothing in src/sim, src/data or src/bot may touch the DOM, Node or the clock.
  * - Presentation (render, audio, UI) READS the world and LISTENS to events. It never mutates the world;
  *   the only way to change it is a Command passed to step().
  * - Data files use human units (seconds, cells, cells per second). The sim converts to ticks.
+ * - The sim never branches on an id. Every behaviour comes from the numbers and kinds in world.defs, so
+ *   rule tests can run on fixture defs and shipping numbers can change freely.
  *
  * Coordinates: cell (x, y) covers [x, x+1) x [y, y+1); its centre is (x + 0.5, y + 0.5). Cell index =
  * y * cols + x. Insect positions are the fractional grid coordinates of their centre.
+ *
+ * NEW and CHANGED in a comment say what the full game added to the MVP or moved in it. The rules
+ * themselves (tick order, geometry, tie-breaks, the interaction table) are the header comment of
+ * index.ts. Where a comment here is short, that comment is the law.
  */
 import type { Heading } from './grid.ts'
 import type { Rng } from './rng.ts'
@@ -31,13 +38,15 @@ export type BonusId = 'spray' | 'fire'
 
 /**
  * How a plant fights. The shape of the attack IS the plant's identity, so each kind is a shape.
+ * CHANGED in the MVP kinds: paving lets a line's arm through, as water does; the ring's order reads
+ * Insect.maxHp where it read the species' hp (the same order on every wave without an hpScale).
  * - none: a wall. Blocks, never attacks.
  * - line: four arms along the plant's row and column, each up to `range` cells long. An arm stops before
- *   the first cell that holds a plant or a rock (water does not stop it). When ready, the plant thrusts
- *   down the arm that currently holds the most insects (ties: N, E, S, W) and hits the `maxTargets`
- *   insects in that arm nearest the plant.
- * - ring: the 8 cells around the plant. When ready, hits `targets` insects there: toughest species first
- *   (highest base hp), then the one nearest the apple.
+ *   the first cell that holds a plant or a rock (water and paving do not stop it). When ready, the plant
+ *   thrusts down the arm that currently holds the most insects (ties: N, E, S, W) and hits the
+ *   `maxTargets` insects in that arm nearest the plant.
+ * - ring: the 8 cells around the plant. When ready, hits `targets` insects there: toughest first (the
+ *   highest maximum hp, Insect.maxHp), then the one nearest the apple.
  * - slow: a constant aura. Insects whose centre is within `radius` cells of the plant's centre move at
  *   `factor` times their speed. Slows never stack; the strongest applies.
  */
@@ -47,6 +56,25 @@ export type PlantAttack =
   | { kind: 'ring'; damage: number; interval: number; targets: number }
   | { kind: 'slow'; radius: number; factor: number }
 
+/**
+ * NEW. One tier of a plant. A perk is simply different attack numbers.
+ */
+export interface PlantTier {
+  /**
+   * Dew to reach this tier: for the first tier the price of planting it on an empty cell, for a later
+   * tier the price of the upgrade from the tier below.
+   */
+  cost: number
+  attack: PlantAttack
+  /** One short line saying what this tier adds ("Reaches 6 cells"), for the upgrade button. '' for tier 1. */
+  note: string
+}
+
+/**
+ * CHANGED: `cost` and `attack` moved into `tiers`. validateDefs refuses an attacker whose first tier
+ * does not cost MORE than the wall's, so a grow costs at least 1 dew and can always be undone (an equal
+ * price would leave spentNow at 0, and the undo keys on spentNow > 0).
+ */
 export interface PlantDef {
   id: PlantId
   name: string
@@ -54,17 +82,23 @@ export interface PlantDef {
   role: string
   /** One short sentence for tooltips and the selection panel. */
   blurb: string
-  /** Dew to plant it on an empty cell. */
-  cost: number
-  /** True for the wall plant: it can be grown into any attacker for the price difference. */
+  /**
+   * True for the wall plant: it can be grown into the first tier of any attacker for the price
+   * difference of the two first tiers. CHANGED: said in tiers; a wall has exactly one, of kind 'none'.
+   */
   wall: boolean
-  attack: PlantAttack
+  /**
+   * NEW. One to three tiers, lowest first. tiers[0] is the plant as planted; Plant.tier is 1-based, so a
+   * plant of tier t fights with tiers[t - 1].attack. Every tier of one plant has the same attack kind.
+   */
+  tiers: PlantTier[]
 }
 
 export interface InsectDef {
   id: InsectId
   name: string
   blurb: string
+  /** Its hp as authored. CHANGED: an insect on the field has Insect.maxHp = hp * its wave's hpScale. */
   hp: number
   /** Cells per second. */
   speed: number
@@ -117,6 +151,13 @@ export interface SpawnGroup {
 
 export interface WaveDef {
   groups: SpawnGroup[]
+  /**
+   * NEW. Multiplies the hp of every insect of this wave: an insect appears with
+   * hp = maxHp = InsectDef.hp * hpScale and keeps that maximum for life. Absent = 1.
+   * Nothing else is scaled (bounty, bites, armour, speed). The balance harness uses it to play "every
+   * insect at 1.1 x hp" without editing the defs. A campaign level never sets it (validateCampaign).
+   */
+  hpScale?: number
 }
 
 export interface EntranceDef extends Cell {
@@ -124,19 +165,71 @@ export interface EntranceDef extends Cell {
   heading?: Heading
 }
 
+/**
+ * NEW. A rule or terrain that gets a "new arrival" card without being a plant, an insect or a bonus. The
+ * shell words the card of each (the HUD shows only worded text). 'rush', 'paving', 'tier2' and 'tier3' are owed by any level that uses
+ * them (index.ts, "Arrival cards"); 'stars' belongs to the shell (after the first win) and
+ * may not be listed by a level.
+ */
+export type FeatureId = 'rush' | 'paving' | 'tier2' | 'tier3' | 'stars'
+
+/**
+ * NEW. Something the player can meet for the first time. Which cards a level owes is DERIVED from what
+ * the level contains (its tray, its waves, its terrain and rules) less what the save has seen, so no
+ * order of play can skip an introduction. LevelDef.arrivals only says which of them this level is the
+ * intended first meeting for.
+ */
+export type Arrival =
+  | { kind: 'plant'; id: PlantId }
+  | { kind: 'insect'; id: InsectId }
+  | { kind: 'bonus'; id: BonusId }
+  | { kind: 'feature'; id: FeatureId }
+
+/**
+ * NEW. The Dare: the third star of a level. Each kind reads world.stats in the final world (see
+ * evaluateStars in index.ts). What is done in a calm and undone in the same calm never counts: a plant
+ * placed and sold, and also a grow or an upgrade taken back (the sale of such a plant is an Undo of
+ * this calm's spending first, see SellCheck).
+ * - maxPlants:  stats.peakPlants <= count: the most plants standing while a wave was being fought.
+ *               With `attackersOnly` it reads stats.peakAttackers instead: walls are free, so the Dare
+ *               asks for more maze and fewer guns (a wall grown into an attacker counts from then on).
+ * - maxBonuses: at most `count` bonus drops; of kind `bonus` when given, otherwise of any kind.
+ *               count 0 = "no bonus" / "no Fire".
+ * - neverSell:  stats.plantsUprooted === 0. Neither kind of undo is an uprooting: not a plant sold in
+ *               the calm it was planted, and not this calm's spending taken back from a plant that
+ *               stood before (the plant stays).
+ * - maxDew:     stats.dewCommitted <= amount. Dew spent and not undone in the same calm; refunds of
+ *               later sales do not lower it.
+ * - minRushes:  stats.rushes >= count: at least that many waves were called on top of the one before.
+ *               Only on levels with allowRush; count is 1..waves.length - 1 (the top value is "rush
+ *               every wave"). It is judged at the end, so one missed window does not break it while
+ *               enough waves remain.
+ * ("Never rush" is not a kind: the plain winning build never rushes, so the star would be free on
+ * every level.)
+ */
+export type Dare =
+  | { kind: 'maxPlants'; count: number; attackersOnly?: boolean }
+  | { kind: 'maxBonuses'; count: number; bonus?: BonusId }
+  | { kind: 'neverSell' }
+  | { kind: 'maxDew'; amount: number }
+  | { kind: 'minRushes'; count: number }
+
 export interface LevelDef {
   id: string
   name: string
   /** One line shown on the level card. */
   blurb: string
+  /** NEW. 1-based area this level belongs to (AreaDef.number). Campaign order is the order in LEVELS. */
+  area: number
   cols: number
   rows: number
   /**
    * One string per row, one character per cell:
-   *   '.' soil  - walkable, buildable
-   *   '#' rock  - neither; stops line attacks
-   *   '~' water - neither; line attacks pass over it
-   * Entrances and the apple sit on soil cells and are never buildable.
+   *   '.' soil   - walkable, buildable
+   *   '#' rock   - neither; stops line attacks
+   *   '~' water  - neither; line attacks pass over it
+   *   '=' paving - NEW. walkable, not buildable; line attacks pass over it
+   * Entrances and the apple sit on soil or paving cells and are never buildable.
    */
   terrain: string[]
   entrances: EntranceDef[]
@@ -144,13 +237,46 @@ export interface LevelDef {
   startDew: number
   /** Bites the apple can take before the level is lost. */
   appleBites: number
-  /** Plants offered in the tray, in tray order. */
+  /**
+   * Plants offered in the tray, in tray order. CHANGED: tray order is now also the index of
+   * stats.damageByPlant. A campaign level offers at most 6 (validateCampaign); the sim itself sets no
+   * limit, so a test level may offer every plant.
+   */
   plants: PlantId[]
-  /** Bonus kinds offered and how many charges of each the level starts with (also the cap). */
+  /**
+   * Bonus kinds offered and how many charges of each the level starts with (also the cap). CHANGED: the
+   * order is now also the index of stats.bonusUses. A campaign level offers at most 3
+   * (validateCampaign).
+   */
   bonuses: { id: BonusId; charges: number }[]
+  /**
+   * NEW. The highest tier any plant may reach on this level: 1 (no upgrades), 2 or 3. Absent = no cap
+   * (every plant may reach its own top tier). Every campaign level states it.
+   */
+  maxTier?: 1 | 2 | 3
   /** Whether the next wave may be called while the current one is still being fought. */
   allowRush: boolean
   waves: WaveDef[]
+  /**
+   * NEW. What this level is the intended first meeting for: their cards come first, in this order, and
+   * the level select draws their icons on the level's card. Absent = nothing. The sim never reads it.
+   * It does NOT decide which cards are shown (that is derived from the level's contents, see Arrival),
+   * and it does NOT decide what wears a "new" mark (that is read from the save: a thing is new while
+   * its key was unseen when the attempt started).
+   */
+  arrivals?: Arrival[]
+  /**
+   * NEW. The Crisp star: win with at least this many bites left (17 of 20 unless the level says
+   * otherwise). A whole number >= 1. The sim does not hold it to appleBites: on a level whose apple has
+   * fewer bites the star simply cannot be earned, so a test level with a small apple need not state
+   * it. A campaign level keeps it within 1..appleBites (validateCampaign).
+   */
+  crispBites: number
+  /**
+   * NEW. The Dare star. Absent = the level has no third star (a test level). Every campaign level has
+   * one (validateCampaign).
+   */
+  dare?: Dare
 }
 
 /**
@@ -160,7 +286,9 @@ export interface LevelDef {
 export interface RulesDef {
   /**
    * Share of earlier spending returned when a plant is sold (rounded down). Spending in the current calm
-   * is returned in full.
+   * is returned in full. CHANGED: "spending" now includes upgrades (planting, growing and every tier
+   * bought), and on a plant that has both sorts the first sell is an Undo that returns only this calm's
+   * (SellCheck.undo).
    */
   sellRefund: number
   /** Dew for clearing wave n (1-based): waveClearBase + waveClearPerWave * n. */
@@ -168,7 +296,10 @@ export interface RulesDef {
   waveClearPerWave: number
   /** Dew paid at once for calling the next wave while the current one is still being fought. */
   rushBonus: number
-  /** Seconds a plant placed or grown during a wave needs before it attacks or slows. It blocks at once. */
+  /**
+   * Seconds a plant placed or grown during a wave needs before it attacks or slows. It blocks at once.
+   * CHANGED: a plant upgraded during a wave roots for the same time.
+   */
   rootingSeconds: number
   /**
    * The "roots hold" rule: while insects are on the field or due, a new plant may not lengthen the way
@@ -193,11 +324,57 @@ export interface GameDefs {
   rules: RulesDef
 }
 
+// --- Campaign structure (NEW; the sim never reads these, the shell, the HUD and the bots do) ---------
+
+/** NEW. One of the four areas. Stars are counted, never spent. */
+export interface AreaDef {
+  /** 1-based; LevelDef.area points here. */
+  number: number
+  name: string
+  blurb: string
+  /**
+   * The area opens when BOTH hold: the stars earned over the whole campaign reach `starsToOpen`, and at
+   * least `winsToOpen` levels of the area before it are won. Both are 0 for the first area. Stars alone
+   * cannot open an area whose predecessor is unplayed.
+   */
+  starsToOpen: number
+  winsToOpen: number
+}
+
+/**
+ * NEW. The limits validateCampaign (src/data) holds every campaign level to. They are authoring policy,
+ * not sim rules: createWorld accepts levels that break them (src/data/campaign.ts).
+ */
+export interface CampaignRules {
+  /** Most plants and most bonus kinds a tray may offer. */
+  trayPlants: number
+  trayBonuses: number
+  /** Most burrows a level may have (one trail style each). */
+  entrances: number
+  /**
+   * The largest bed: the longer side may have at most `longSide` cells and the shorter at most
+   * `shortSide`, so that cells stay at least 24 CSS pixels on a 360 x 640 phone with that level's tray
+   * (the e2e layout test is the proof; these two numbers are the fast first check).
+   */
+  longSide: number
+  shortSide: number
+  /**
+   * Most levels an area may hold (5). While the campaign is being built an area may hold fewer; the
+   * release check (`npm run release:check`: validateRelease) asks for exactly this many in each.
+   */
+  areaLevels: number
+  /** At most this many of an area's Dares may be abstentions (maxBonuses, neverSell). */
+  abstentionsPerArea: number
+}
+
 // ---------------------------------------------------------------------------------------------------
 // World state
 // ---------------------------------------------------------------------------------------------------
 
-/** Terrain bit flags stored per cell in World.terrain. */
+/**
+ * Terrain bit flags stored per cell in World.terrain. CHANGED: paving is TERRAIN_WALK | TERRAIN_OPEN, a
+ * combination no MVP cell had.
+ */
 export const TERRAIN_WALK = 1
 export const TERRAIN_BUILD = 2
 /** Line attacks may pass over the cell. */
@@ -214,23 +391,41 @@ export interface Plant {
   /** Unique within a world, never reused. */
   id: number
   kind: PlantId
+  /** NEW. 1-based tier; it fights with defs.plants[kind].tiers[tier - 1].attack. */
+  tier: number
   cell: number
   x: number
   y: number
   /** Ticks until it may attack again; 0 = ready. */
   cooldown: number
-  /** Ticks of rooting left. While above 0 the plant blocks but does not attack or slow. */
+  /**
+   * Ticks of rooting left. While above 0 the plant blocks but does not attack or slow. CHANGED: set by
+   * an upgrade made during a wave too (as by a placement or a grow), and cleared with the field when a
+   * calm begins.
+   */
   rooting: number
   /** Total ticks of rooting it started with (0 if it never rooted); for drawing a timer. */
   rootingTotal: number
-  /** Dew spent on this plant during the current calm: refunded in full if sold before the next call. */
+  /**
+   * Dew spent on this plant during the current calm: refunded in full if sold before the next call.
+   * CHANGED: upgrades count (planting, growing, upgrading), and on a plant that also has earlier
+   * spending the refund comes as an Undo that leaves the plant standing (SellCheck.undo).
+   */
   spentNow: number
   /** Dew spent on it earlier: refunded at rules.sellRefund. */
   spentBefore: number
+  /**
+   * NEW. The kind and tier `spentBefore` paid for: what the plant was at the last call, moved along by
+   * every grow or upgrade made during a wave (that spending goes straight to spentBefore). In calm,
+   * selling a plant with spentNow > 0 and spentBefore > 0 returns it to exactly this (SellCheck.undo).
+   * For a plant placed in this calm they equal kind and 1 and are not used.
+   */
+  kindBefore: PlantId
+  tierBefore: number
   /** World tick of its last attack (-1 if never) and, for line attackers, the arm it used. */
   lastAttackTick: number
   lastArm: Heading | -1
-  /** World tick it was planted or last grown; for the placement pop. */
+  /** World tick it was planted or last grown; for the placement pop. CHANGED: an upgrade or an Undo sets it too. */
   bornTick: number
 }
 
@@ -239,6 +434,11 @@ export interface Insect {
   id: number
   kind: InsectId
   hp: number
+  /**
+   * CHANGED in meaning: its own maximum, fixed when it appears: InsectDef.hp * its wave's hpScale (so
+   * simply the species' hp on a wave without one). Every rule that speaks of an insect's maximum
+   * ('toughest', and later limping, the heal cap and the boss bar) reads this number, never InsectDef.hp.
+   */
   maxHp: number
   /** Centre, in grid coordinates. */
   x: number
@@ -257,6 +457,12 @@ export interface Insect {
   /** True if it took spray / fire damage this tick; for drawing. */
   inSpray: boolean
   inFire: boolean
+  /**
+   * NEW. What brought it to 0 hp, or null while it lives. It is removed in the deaths step of that tick;
+   * the one exception is a tick ended by the losing bite (index.ts, step c), after which a lost world
+   * may still list insects at hp <= 0. Presentation skips insects at hp <= 0.
+   */
+  deathBy: DamageSource | null
   /** Index of the wave that spawned it, and of the entrance it came from. */
   wave: number
   entrance: number
@@ -296,10 +502,73 @@ export interface WorldStats {
   kills: number
   leaks: number
   dewEarned: number
+  /**
+   * CHANGED: upgrades count. Placements, grows and upgrades minus refunds (an Undo's refund included),
+   * so dew === startDew + dewEarned - dewSpent always.
+   */
   dewSpent: number
   plantsPlaced: number
+  /**
+   * Every sale that removed a plant, free undos included. CHANGED: a `sell` command no longer always
+   * removes one. An Undo of this calm's spending on a plant that stays (SellCheck.undo) is not a sale
+   * and is not counted.
+   */
   plantsSold: number
   bonusesUsed: number
+  /** NEW. Insects that ever appeared. The next insect's id. */
+  spawned: number
+  /** NEW. Upgrade commands carried out (an Undo does not lower it). */
+  upgrades: number
+  /** NEW. Waves called as a rush. */
+  rushes: number
+  /** NEW. Waves cleared so far ('waveCleared' events). */
+  wavesCleared: number
+  /**
+   * NEW. Plants removed that had stood through a call: sales with spentBefore > 0 (and so, by the Undo
+   * rule, with spentNow === 0). Neither kind of undo counts. The 'neverSell' Dare.
+   */
+  plantsUprooted: number
+  /**
+   * NEW. The most plants standing while a wave was being fought: raised to the number of plants at every
+   * call and after every placement made during a wave. The 'maxPlants' Dare.
+   */
+  peakPlants: number
+  /**
+   * NEW. The same for attackers only (plants that are not walls): raised at every call and after every
+   * placement of an attacker or grow made during a wave. The 'maxPlants' Dare with attackersOnly.
+   */
+  peakAttackers: number
+  /**
+   * NEW. Dew spent and not undone in the same calm: every plant's spentNow at each call, plus everything
+   * spent during a wave. Never goes down. The 'maxDew' Dare.
+   */
+  dewCommitted: number
+  /**
+   * NEW. Drops per bonus kind, indexed like level.bonuses (tray order); one entry per offered kind
+   * (bonusesUsed above is every drop, of any kind). A
+   * flat array on purpose: cloneWorld copies it with slice(), hashWorld mixes it in order. The
+   * 'maxBonuses' Dare.
+   */
+  bonusUses: number[]
+
+  // --- NEW: what tuning needs. None of these is read by a rule; hashWorld covers them all. -----------
+
+  /**
+   * NEW. Hp taken from insects, by what took it. Only hp that was there counts: a hit for 28 on an
+   * insect with 5 left adds 5. Every key of DamageSource is always present. cloneWorld copies the
+   * object; hashWorld mixes the numbers in the order of the DamageSource union, each read by name.
+   */
+  damageBySource: Record<DamageSource, number>
+  /**
+   * NEW. The same hp, for the source 'plant', by the kind of plant that dealt it: indexed like
+   * level.plants (tray order), one entry per offered plant. A flat array for the reasons given at
+   * bonusUses.
+   */
+  damageByPlant: number[]
+  /** NEW. Hp the insects that bit the apple still had, summed. A finer measure of a leak than bites. */
+  hpLeaked: number
+  /** NEW. The most live insects on the field at one time (taken at the end of step d of every battle tick). */
+  peakInsects: number
 }
 
 export interface World {
@@ -377,12 +646,19 @@ export interface World {
 // Commands (the only way to change the world)
 // ---------------------------------------------------------------------------------------------------
 
+/** CHANGED: 'upgrade' is new, and 'sell' may leave the plant standing. */
 export type Command =
-  /** Plant `plant` on cell (x, y). */
+  /** Plant `plant` on cell (x, y). CHANGED: at tier 1. */
   | { type: 'place'; plant: PlantId; x: number; y: number }
-  /** Grow the wall on cell (x, y) into attacker `into` for the price difference. */
+  /** Grow the wall on cell (x, y) into attacker `into` for the price difference. CHANGED: into its tier 1. */
   | { type: 'grow'; x: number; y: number; into: PlantId }
-  /** Sell the plant on cell (x, y). Calm only. */
+  /** NEW. Raise the plant on cell (x, y) by one tier. Any time; during a wave it roots like a grow. */
+  | { type: 'upgrade'; x: number; y: number }
+  /**
+   * Sell the plant on cell (x, y). Calm only. CHANGED: on a plant that stood before this calm and has
+   * been grown or upgraded in it, the command first takes that spending back and leaves the plant
+   * standing (SellCheck.undo); sent again, it sells the plant.
+   */
   | { type: 'sell'; x: number; y: number }
   /** Drop a bonus on cell (x, y). */
   | { type: 'bonus'; bonus: BonusId; x: number; y: number }
@@ -394,7 +670,7 @@ export type Command =
  * - over:     the level is won or lost
  * - tray:     this level does not offer that plant
  * - bounds:   outside the field
- * - terrain:  rock, water, an entrance or the apple
+ * - terrain:  rock, water, paving (CHANGED), an entrance or the apple
  * - occupied: there is already a plant
  * - insect:   an insect occupies the cell or is stepping into it
  * - blocks:   it would cut every way from some entrance (or some insect) to the apple
@@ -427,14 +703,51 @@ export interface GrowCheck {
   cost: number
 }
 
+/**
+ * NEW. upgrade: 'top' = the plant has no higher tier (walls never do); 'cap' = it has one, but this
+ * level's maxTier does not allow it.
+ */
+export type UpgradeReason = 'over' | 'bounds' | 'empty' | 'top' | 'cap' | 'dew'
+
+/** NEW. */
+export interface UpgradeCheck {
+  ok: boolean
+  reason: UpgradeReason | null
+  /** Dew it would cost (0 for every reason but 'cap' and 'dew'). */
+  cost: number
+  /**
+   * The tier it would reach: tier + 1 for ok, 'cap' and 'dew'; the current tier for 'top' (there is
+   * none above it); 0 for 'over', 'bounds' and 'empty' (they are refused before a plant is looked at).
+   */
+  tier: number
+}
+
 /** sell: 'wave' = insects are on the field or still to spawn; nothing may be sold. */
 export type SellReason = 'over' | 'bounds' | 'empty' | 'wave'
 
 export interface SellCheck {
   ok: boolean
   reason: SellReason | null
-  /** Dew it would return (also filled in when the reason is 'wave', so the UI can show it). */
+  /**
+   * Dew it would return (also filled in when the reason is 'wave', so the UI can show it; 0 for 'over',
+   * 'bounds' and 'empty'). CHANGED: for an undo it is exactly this calm's spending on the plant
+   * (spentNow), in full.
+   */
   refund: number
+  /**
+   * NEW. True when the command would not remove the plant but return it to the kind and tier it had at
+   * the last call: the plant has spending from this calm AND from before (spentNow > 0 and
+   * spentBefore > 0). The button reads "Undo". It is not an uprooting, commits nothing and counts for
+   * no Dare. False for a real sale and for the free undo of a plant placed in this calm (that one is
+   * removed, with everything refunded, as before). False for every refusal: 'over', 'bounds', 'empty',
+   * and 'wave' (mid-wave spending is never "this calm's").
+   */
+  undo: boolean
+  /**
+   * NEW. What an undo would leave standing (Plant.kindBefore, tierBefore); null when `undo` is false,
+   * and so for every refusal.
+   */
+  becomes: { kind: PlantId; tier: number } | null
 }
 
 /**
@@ -467,31 +780,91 @@ export interface CallCheck {
   bonus: number
 }
 
+/** NEW. The three stars of a finished or running level (see evaluateStars in index.ts). */
+export interface Stars {
+  win: boolean
+  crisp: boolean
+  dare: boolean
+}
+
+/**
+ * NEW. Where the Dare stands right now, for the HUD (see dareStatus in index.ts).
+ * - open:   still earnable
+ * - broken: it can no longer be earned in this run
+ * - earned: the level is won and the Dare held
+ * `value` and `limit` are the stat the Dare reads and the number it is held against (plants 6 of 8,
+ * drops 1 of 0, dew 310 of 400, rushes 3 of 5); for neverSell the limit is 0.
+ */
+export interface DareStatus {
+  state: 'open' | 'broken' | 'earned'
+  value: number
+  limit: number
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Events (what presentation hears)
 // ---------------------------------------------------------------------------------------------------
 
 export type DamageSource = 'plant' | 'spray' | 'fire'
 
+/** CHANGED: new events, and 'attack', 'hit', 'spawned' and 'bonusUsed' gained fields (each says which). */
 export type SimEvent =
   | { type: 'placed'; plant: number; kind: PlantId; cell: number; midWave: boolean }
   | { type: 'grown'; plant: number; from: PlantId; into: PlantId; cell: number; midWave: boolean }
+  /** NEW. A plant went up to `tier` for `cost` dew. */
+  | {
+      type: 'upgraded'
+      plant: number
+      kind: PlantId
+      cell: number
+      tier: number
+      cost: number
+      midWave: boolean
+    }
   | { type: 'sold'; kind: PlantId; cell: number; refund: number }
+  /**
+   * NEW. This calm's spending on `plant` was taken back (a 'sell' command that was an undo): it was
+   * `from` at tier `fromTier` and is `kind` at tier `tier` again; `refund` dew was returned. The plant
+   * stays where it is.
+   */
+  | {
+      type: 'reverted'
+      plant: number
+      cell: number
+      from: PlantId
+      fromTier: number
+      kind: PlantId
+      tier: number
+      refund: number
+    }
   /**
    * A plant attacked. `targets` are insect ids it hit. For line attacks `arm` is the direction and
    * `reach` the number of cells from the plant to the furthest insect hit.
+   * CHANGED: `tier` is new: the tier the plant attacked at.
    */
   | {
       type: 'attack'
       plant: number
       kind: PlantId
+      tier: number
       cell: number
       arm: Heading | -1
       reach: number
       targets: number[]
     }
-  /** A plant hit landed. `blocked` is the damage armour absorbed. (Spray and fire tick silently.) */
-  | { type: 'hit'; insect: number; x: number; y: number; damage: number; blocked: number }
+  /**
+   * A plant hit landed. `blocked` is the damage armour absorbed. (Spray and fire tick silently;
+   * stats.damageBySource has their totals.) CHANGED: `plant` is new: the id of the plant that dealt it.
+   */
+  | {
+      type: 'hit'
+      insect: number
+      plant: number
+      x: number
+      y: number
+      damage: number
+      blocked: number
+    }
   | { type: 'spawned'; insect: number; kind: InsectId; entrance: number }
   | {
       type: 'died'

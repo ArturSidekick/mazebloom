@@ -1,0 +1,151 @@
+/**
+ * validateDefs: what a set of definitions must hold for the sim to run on it. Run once by the data tests
+ * and by the balance harness. createWorld does not call it: a bot makes thousands of worlds on one set.
+ */
+import type { BonusEffect, GameDefs, PlantAttack } from './types.ts'
+
+/** No duration, interval or timer of the definitions may be longer than this many seconds. */
+const LONGEST_SECONDS = 600
+/** No reach of a plant may be longer than this many cells: larger than any bed, and a cost trap for bots. */
+const LONGEST_REACH = 12
+/** The most insects one blow may be asked to hit. */
+const MOST_TARGETS = 99
+
+function isNumber(n: unknown): n is number {
+  return typeof n === 'number' && n > -Infinity && n < Infinity
+}
+
+function isWhole(n: unknown, least: number): n is number {
+  return isNumber(n) && Number.isInteger(n) && n >= least
+}
+
+/**
+ * Problems with a set of definitions, as human-readable strings. Empty when it is sound.
+ */
+export function validateDefs(defs: GameDefs): string[] {
+  const problems: string[] = []
+  const bad = (text: string) => problems.push(text)
+
+  /** A time in seconds: a number, above 0 (or from 0 on, where 0 has a meaning), and not too long. */
+  const seconds = (at: string, value: number, zeroOk = false) => {
+    if (!isNumber(value) || value < 0 || (value === 0 && !zeroOk)) {
+      bad(`${at} ${value} is not a number ${zeroOk ? '>= 0' : 'above 0'}`)
+    } else if (value > LONGEST_SECONDS) bad(`${at} ${value} is above ${LONGEST_SECONDS} seconds`)
+  }
+  const amount = (at: string, value: number) => {
+    if (!isNumber(value) || value < 0) bad(`${at} ${value} is not a number >= 0`)
+  }
+  const whole = (at: string, value: number, least: number) => {
+    if (!isWhole(value, least)) bad(`${at} ${value} is not a whole number >= ${least}`)
+  }
+  const reach = (at: string, value: number) => {
+    if (isNumber(value) && value > LONGEST_REACH) bad(`${at} ${value} is above ${LONGEST_REACH} cells`)
+  }
+  const targets = (at: string, value: number) => {
+    whole(at, value, 1)
+    if (isNumber(value) && value > MOST_TARGETS) bad(`${at} ${value} is above ${MOST_TARGETS}`)
+  }
+
+  const attack = (at: string, a: PlantAttack) => {
+    if (a.kind === 'line') {
+      // A blow of less than 1 would make `blocked`, the share armour took, negative.
+      if (!isNumber(a.damage) || a.damage < 1) bad(`${at}: damage ${a.damage} is not a number >= 1`)
+      whole(`${at}: range`, a.range, 1)
+      reach(`${at}: range`, a.range)
+      seconds(`${at}: interval`, a.interval)
+      targets(`${at}: maxTargets`, a.maxTargets)
+    } else if (a.kind === 'ring') {
+      if (!isNumber(a.damage) || a.damage < 1) bad(`${at}: damage ${a.damage} is not a number >= 1`)
+      seconds(`${at}: interval`, a.interval)
+      targets(`${at}: targets`, a.targets)
+    } else if (a.kind === 'slow') {
+      if (!isNumber(a.radius) || a.radius <= 0) bad(`${at}: radius ${a.radius} is not a number above 0`)
+      reach(`${at}: radius`, a.radius)
+      // A factor near 0 would stall a walker, and a bot run with it, until the tick limit.
+      if (!isNumber(a.factor) || a.factor < 0.1 || a.factor > 1) {
+        bad(`${at}: factor ${a.factor} is not within 0.1 to 1`)
+      }
+    }
+  }
+
+  // The cheapest way to grow is from the dearest wall: every attacker must cost more than that, or the
+  // grow would be free, leave spentNow at 0 and could not be undone.
+  let dearestWall = -Infinity
+  for (const def of Object.values(defs.plants)) {
+    const cost = def.tiers[0]?.cost
+    if (def.wall && isNumber(cost) && cost > dearestWall) dearestWall = cost
+  }
+
+  for (const [key, def] of Object.entries(defs.plants)) {
+    const at = `plant "${key}"`
+    if (def.id !== key) bad(`${at} has the id "${def.id}"`)
+    const first = def.tiers[0]
+    if (!first || def.tiers.length > 3) {
+      bad(`${at} has ${def.tiers.length} tiers, expected 1 to 3`)
+      // A plant without a tier has nothing more to judge.
+      if (!first) continue
+    }
+    if (def.tiers.some((tier) => tier.attack.kind !== first.attack.kind)) {
+      bad(`${at} has tiers of different attack kinds`)
+    }
+    if (def.wall) {
+      if (def.tiers.length > 1) bad(`${at} is a wall with ${def.tiers.length} tiers, expected 1`)
+      if (first.attack.kind !== 'none') bad(`${at} is a wall with the attack "${first.attack.kind}"`)
+    } else {
+      if (first.attack.kind === 'none') bad(`${at} is no wall and has no attack`)
+      if (isNumber(first.cost) && !(first.cost > dearestWall)) {
+        bad(`${at} costs ${first.cost}, which is not more than a wall (${dearestWall})`)
+      }
+    }
+    def.tiers.forEach((tier, t) => {
+      whole(`${at} tier ${t + 1}: cost`, tier.cost, 1)
+      attack(`${at} tier ${t + 1}`, tier.attack)
+    })
+  }
+
+  for (const [key, def] of Object.entries(defs.insects)) {
+    const at = `insect "${key}"`
+    if (def.id !== key) bad(`${at} has the id "${def.id}"`)
+    if (!isNumber(def.hp) || def.hp <= 0) bad(`${at}: hp ${def.hp} is not a number above 0`)
+    if (!isNumber(def.speed) || def.speed <= 0) bad(`${at}: speed ${def.speed} is not a number above 0`)
+    whole(`${at}: bites`, def.bites, 0)
+    whole(`${at}: bounty`, def.bounty, 0)
+    amount(`${at}: armour`, def.armour)
+  }
+
+  const effect = (at: string, e: BonusEffect) => {
+    if (e.kind === 'cloud') {
+      if (!isNumber(e.radius) || e.radius <= 0) bad(`${at}: radius ${e.radius} is not a number above 0`)
+      seconds(`${at}: duration`, e.duration)
+      amount(`${at}: dps`, e.dps)
+    } else if (e.kind === 'burn') {
+      whole(`${at}: cells`, e.cells, 1)
+      seconds(`${at}: duration`, e.duration)
+      amount(`${at}: dps`, e.dps)
+      // No afterburn at all is a sound fire.
+      seconds(`${at}: ablazeDuration`, e.ablazeDuration, true)
+      amount(`${at}: ablazeDps`, e.ablazeDps)
+    }
+  }
+  for (const [key, def] of Object.entries(defs.bonuses)) {
+    const at = `bonus "${key}"`
+    if (def.id !== key) bad(`${at} has the id "${def.id}"`)
+    effect(at, def.effect)
+  }
+
+  const r = defs.rules
+  if (!isNumber(r.sellRefund) || r.sellRefund < 0 || r.sellRefund > 1) {
+    bad(`rules: sellRefund ${r.sellRefund} is not within 0 to 1`)
+  }
+  // Dew is a whole number at all times, so everything paid in dew is one.
+  whole('rules: waveClearBase', r.waveClearBase, 0)
+  whole('rules: waveClearPerWave', r.waveClearPerWave, 0)
+  whole('rules: rushBonus', r.rushBonus, 0)
+  amount('rules: midWaveDetourCap', r.midWaveDetourCap)
+  // A jar that is full at 0 would be full for ever.
+  whole('rules: jarFull', r.jarFull, 1)
+  whole('rules: jarPerWave', r.jarPerWave, 0)
+  seconds('rules: rootingSeconds', r.rootingSeconds, true)
+  seconds('rules: bonusCooldownSeconds', r.bonusCooldownSeconds, true)
+  return problems
+}

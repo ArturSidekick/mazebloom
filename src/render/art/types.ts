@@ -25,6 +25,11 @@ export interface PlantPose {
   rooting: number
   /** Placement pop: 0 = just placed, 1 = settled. Scale 0.7 -> 1.15 -> 1.0 over it. */
   pop: number
+  /**
+   * 1, 2 or 3. Changes the sprite itself: sturdier at 2, and one more part at 3. The pips that count
+   * the tier are not part of the sprite (drawTierPips): they keep their size while the plant pops.
+   */
+  tier: number
 }
 
 export interface InsectPose {

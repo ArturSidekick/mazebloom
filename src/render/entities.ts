@@ -1,8 +1,8 @@
 /**
  * The living things: plants, insects and the apple, each drawn with the art library from a pose that
  * pose.ts derives from the world. The only state kept here is what the world does not carry: how far
- * each plant's last thrust reached, and for each insect its smoothed heading, the step it came from and
- * when it was last hurt.
+ * each plant's last thrust reached, which plants were just upgraded (their newest pip pops in), and for
+ * each insect its smoothed heading, the step it came from and when it was last hurt.
  *
  * A crowd walks the same cells in the sim. Here each insect gets a lane of its own across the trail
  * (pose.ts), small species are drawn over broad ones, and a health bar shows only while its bug is
@@ -12,15 +12,17 @@
  * Sizes and blows come from the world drawn (world.defs). What follows from them (the drawing order,
  * each species' lane width, the weakest blow) is worked out once per set of definitions, not per frame.
  */
+import { TICK_RATE } from '../sim/constants.ts'
 import { nextHeading } from '../sim/grid.ts'
 import type { Heading } from '../sim/grid.ts'
 import type { GameDefs, InsectId, SimEvent, World } from '../sim/types.ts'
-import { INSECT_HALF_SPAN, drawApple, drawBurrow, drawInsect, drawPlant } from './art/index.ts'
+import { INSECT_HALF_SPAN, drawApple, drawBurrow, drawInsect, drawPlant, drawTierPips } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import { gridToScreen, headingToScreenAngle } from './camera.ts'
 import { enterCell, inkWidth, type Ctx } from './draw.ts'
 import { PALETTE } from './palette.ts'
 import {
+  POP_SECONDS,
   barStrength,
   easeAngle,
   emergeScale,
@@ -85,7 +87,12 @@ export interface Entities {
   /** Remembers the reach of line attacks (the world only keeps the arm) and who was just struck. */
   onEvents(events: readonly SimEvent[]): void
   drawBurrows(ctx: Ctx, world: World, cam: Camera, time: number): void
-  drawPlants(ctx: Ctx, world: World, cam: Camera, time: number, dpr: number): void
+  /**
+   * The plants, each at its own tier, then every tier's pips in a pass of their own: a mark that
+   * carries a rule is never under a neighbour drawn later. `still` (reduced motion) sets a new pip
+   * down settled instead of popping it in.
+   */
+  drawPlants(ctx: Ctx, world: World, cam: Camera, time: number, dpr: number, still?: boolean): void
   /** `dt` eases the drawn headings; 0 holds them. */
   drawInsects(ctx: Ctx, world: World, cam: Camera, time: number, dt: number): void
   drawApple(ctx: Ctx, world: World, cam: Camera, time: number, flinch: number): void
@@ -96,6 +103,12 @@ export interface Entities {
 /** `makeCanvas` supplies the offscreen canvas for the wall frames; see sprites.ts. */
 export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Entities {
   const reach = new Map<number, number>()
+  /**
+   * Plants whose newest pip is popping in: those just upgraded. The sim moves bornTick on an upgrade and
+   * on an Undo alike, and an Undo from tier 3 to 2 keeps a pip that never left, so the pip's pop is
+   * taken from the 'upgraded' event and not from bornTick alone.
+   */
+  const rising = new Set<number>()
   const tracks = new Map<number, Track>()
   const walls = createWallSprites(makeCanvas)
   const plantPose = newPlantPose()
@@ -126,6 +139,7 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
     reset() {
       reach.clear()
       tracks.clear()
+      rising.clear()
       // A harness may retune the same definitions in place between two games.
       prepared = null
     },
@@ -134,6 +148,8 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
       for (let i = 0; i < events.length; i++) {
         const e = events[i]!
         if (e.type === 'attack' && e.arm >= 0) reach.set(e.plant, e.reach)
+        else if (e.type === 'upgraded') rising.add(e.plant)
+        else if (e.type === 'reverted') rising.delete(e.plant)
         else if (e.type === 'hit') {
           const track = tracks.get(e.insect)
           if (track) track.calm = 0
@@ -152,7 +168,7 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
       }
     },
 
-    drawPlants(ctx, world, cam, time, dpr) {
+    drawPlants(ctx, world, cam, time, dpr, still = false) {
       // 'sold' carries no plant id, so forget reaches by checking who is still there.
       if (reach.size > world.plants.length) {
         for (const id of reach.keys()) {
@@ -161,15 +177,42 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
           if (!alive) reach.delete(id)
         }
       }
+      let tiered = 0
+      const popTicks = POP_SECONDS * TICK_RATE
       for (let i = 0; i < world.plants.length; i++) {
         const plant = world.plants[i]!
+        // A pip that has popped in has settled.
+        if (rising.size > 0 && rising.has(plant.id) && world.tick - plant.bornTick >= popTicks) {
+          rising.delete(plant.id)
+        }
         fillPlantPose(plantPose, plant, world.tick, time, cam, reach.get(plant.id) ?? 1)
-        if (plant.kind === 'bramblet' && plantPose.pop >= 1 && plantPose.rooting <= 0) {
+        if (plant.tier > 1) tiered++
+        // The strip of ready-made frames is the wall at tier 1; any other tier is drawn live.
+        if (plant.kind === 'bramblet' && plant.tier === 1 && plantPose.pop >= 1 && plantPose.rooting <= 0) {
           const p = gridToScreen(cam, plant.x + 0.5, plant.y + 0.5)
           if (walls.draw(ctx, p.x, p.y, cam.cell, dpr, plantPose.t)) continue
         }
         enterCell(ctx, cam, plant.x + 0.5, plant.y + 0.5)
         drawPlant(ctx, plant.kind, plantPose)
+        ctx.restore()
+      }
+      // A plant sold while its pip popped is forgotten once the set outgrows the field.
+      if (rising.size > world.plants.length) {
+        for (const id of rising) if (!world.plants.some((p) => p.id === id)) rising.delete(id)
+      }
+      if (tiered === 0) return
+      // The pips, over every sprite and outside each plant's pop and rooting scale, so the count of a
+      // tier keeps its size on a small plant and on a small phone (the floor is in drawTierPips).
+      const px = 1 / cam.cell
+      for (let i = 0; i < world.plants.length; i++) {
+        const plant = world.plants[i]!
+        if (plant.tier <= 1) continue
+        const pop =
+          still || !rising.has(plant.id)
+            ? 1
+            : Math.max(0, Math.min(1, (world.tick - plant.bornTick) / popTicks))
+        enterCell(ctx, cam, plant.x + 0.5, plant.y + 0.5)
+        drawTierPips(ctx, plant.tier, px, pop)
         ctx.restore()
       }
     },

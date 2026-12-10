@@ -17,7 +17,12 @@ test('every sound renders offline: audible, finite, unclipped, decayed by its du
   await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
 
   const ids = await page.evaluate(() => window.mazebloomAudio?.ids ?? [])
-  expect(ids.length).toBe(21)
+  // No count is pinned here, so a new sound costs no test repair: every id is checked below, each
+  // once, with a button of its own on the board, and the five of tiers, undo, stars, arrival cards and
+  // areas are among them.
+  expect(ids.length).toBeGreaterThan(0)
+  expect(new Set(ids).size, 'every id once').toBe(ids.length)
+  expect(ids).toEqual(expect.arrayContaining(['upgrade', 'undo', 'star', 'arrival', 'areaOpen']))
   await expect(page.locator('button[data-sound]')).toHaveCount(ids.length)
 
   const results: SoundStats[] = []
@@ -60,6 +65,17 @@ test('every sound renders offline: audible, finite, unclipped, decayed by its du
   )
   expect(one.allFinite && stack.allFinite).toBe(true)
   expect(stack.peak).toBeLessThanOrEqual(1)
+
+  // The volume law: the volume scales what leaves the master chain, after the compressor, so half the
+  // volume is exactly half the peak (ahead of the compressor, half the volume kept 0.82 of a bite).
+  const bite = [{ id: 'bite', at: 0, pitch: 1 }] as const
+  const full = await page.evaluate((notes) => window.mazebloomAudio!.analyzeMaster(notes, 1), bite)
+  const half = await page.evaluate((notes) => window.mazebloomAudio!.analyzeMaster(notes, 0.5), bite)
+  const none = await page.evaluate((notes) => window.mazebloomAudio!.analyzeMaster(notes, 0), bite)
+  console.log(`volume law, bite: peak ${full.peak.toFixed(4)} at 1, ${half.peak.toFixed(4)} at 0.5`)
+  expect(full.peak, 'a bite through the chain at full volume is heard').toBeGreaterThan(MIN_RMS)
+  expect(half.peak / full.peak, 'half the volume, half the peak').toBeCloseTo(0.5, 3)
+  expect(none.peak, 'volume 0 is silence').toBe(0)
   expect(errors).toEqual([])
 })
 
