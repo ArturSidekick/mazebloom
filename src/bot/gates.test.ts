@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { LEVELS, wave } from '../data/levels.ts'
 import { PLANTS } from '../data/plants.ts'
 import {
@@ -40,6 +40,11 @@ import type { LevelDef } from '../sim/types.ts'
 import { greedyBonus, play, totalDew, type Outcome } from './play.ts'
 import { asCalms, search } from './search.ts'
 import { createSmartBonus } from './smart.ts'
+
+// Whichever test first asks for a level's report plays the whole level: every registered build under
+// every policy and tactic. That is a few seconds on a laptop and three times that on a CI runner, so
+// the default of 5 s is too short here; a test that truly hangs still fails.
+vi.setConfig({ testTimeout: 120_000 })
 
 /**
  * The report of a shipping level on its registered builds, played once: every game is deterministic
