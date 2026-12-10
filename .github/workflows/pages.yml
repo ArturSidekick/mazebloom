@@ -1,0 +1,52 @@
+# Publishes a tagged release to GitHub Pages. Run by hand only (Actions tab or
+# `gh workflow run pages.yml -f ref=<tag>`): the public page changes when the owner says so, never on a
+# push. The workflow runs from main and builds the tag it is given.
+name: Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Release tag to publish (for example v0.1.0-mvp)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The release build: typecheck, then vite build without the dev review pages.
+      - run: npm run build
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

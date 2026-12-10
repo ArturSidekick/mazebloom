@@ -189,7 +189,9 @@ Stages: (A) contract v2, then sim v2, art, sound and the HUD in parallel; (B) re
 (C) level design by area with a balance lead and an exploit hunter; (D) playtest, performance, offline;
 (E) multi-lens code review with adversarial verification, fixes, docs.
 
-Publishing is not part of either phase: a hosted page or a store listing needs the owner's go-ahead.
+Publishing: the owner approved a public GitHub Pages site (December 2026). It is deployed by hand from a
+release tag (`gh workflow run pages.yml -f ref=<tag>`, never on a push) and shows `v0.1.0-mvp`. Moving
+it to a newer release, another host and any store listing each need the owner's go-ahead.
 
 ## Originality (hard rule)
 
@@ -205,4 +207,5 @@ add signature elements of other games (no sun-economy flower, no pea-shooting pl
 - Commits: imperative subject under 72 characters, a body when the why is not obvious. Work on `main`
   for now; tag releases (`v0.1.0-mvp`, ...).
 - Never commit secrets, personal details, absolute local paths, or screenshots from playtests.
-- Publishing (a hosted page, a store) always needs the owner's explicit go-ahead.
+- Publishing always needs the owner's explicit go-ahead: a new release on the Pages site, another host,
+  a store.
