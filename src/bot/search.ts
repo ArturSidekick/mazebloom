@@ -5,12 +5,25 @@
  * A candidate is an ordered shopping list. The bot buys it front to back as soon as each item can be
  * paid for (play.ts retries unaffordable purchases in order), so the list fixes the layout and the
  * priorities and the economy fixes the timing.
+ *
+ * The adversary of gate G1 is searched with everything an experienced player does (play.ts, Tactics):
+ * the list is bought during fights too, the tail-rush threshold is part of the candidate, and so is a
+ * schedule of hand-timed bonus drops. A bonus policy only ever plays the fight in front of it; a
+ * searched schedule also finds the drop that lets bites through now to buy a plant a wave earlier.
  */
 import { PLANTS } from '../data/plants.ts'
 import { checkPlace, createWorld, plantCoverage, step } from '../sim/index.ts'
 import { createRng, nextInt, type Rng } from '../sim/rng.ts'
-import { TERRAIN_BUILD, type LevelDef, type PlantId, type World } from '../sim/types.ts'
-import { play, type BonusPolicy, type BuildScript, type Outcome, type Purchase } from './play.ts'
+import { TERRAIN_BUILD, type LevelDef, type PlantId } from '../sim/types.ts'
+import {
+  play,
+  type BonusPolicy,
+  type BuildScript,
+  type Drop,
+  type Outcome,
+  type Purchase,
+  type Tactics,
+} from './play.ts'
 
 export interface SearchOptions {
   iterations: number
@@ -19,12 +32,14 @@ export interface SearchOptions {
   plants?: PlantId[]
   /** Only attackers, never on a cell of the default routes and never changing a route length. */
   noMaze?: boolean
-  /** The bonus policy every candidate is played with. Default 'none'. */
+  /** The bonus policy every candidate is played with. Default 'none'. Ignored with `hand`. */
   bonuses?: BonusPolicy
   /** A win with at least this many bites left counts as good enough; below it, bites come first. */
   minBites?: number
   /** Shopping list to start from. Default: empty. */
   start?: Purchase[]
+  /** Tactics to start from (with `rush`, its rushBelow; with `hand`, its drops). */
+  startTactics?: Tactics
   /**
    * Threshold accepting: early on a candidate may be up to this many bites worse than the list it came
    * from and still be taken, shrinking to none by the last iteration. The best list seen is what counts.
@@ -32,10 +47,29 @@ export interface SearchOptions {
    * digs (one purchase a wave late is a cliff).
    */
   slack?: number
+  /** Every candidate buys during fights too (Tactics.midWave). */
+  midWave?: boolean
+  /** The tail-rush threshold (Tactics.rushBelow, or no rush at all) is searched with the list. */
+  rush?: boolean
+  /**
+   * Hand-timed bonuses: a schedule of drops (wave, tick, cell) is searched together with the list. It
+   * starts from startTactics.drops, or else from the drops the `bonuses` policy makes on the start list.
+   */
+  hand?: boolean
+  /** With `hand`: the share of mutations that change the drops instead of the list. Default 0.6. */
+  dropShare?: number
+  /** With `hand`: leave the list alone and search the drops only (to re-time them after a data change). */
+  freezeList?: boolean
+  /** Every candidate is played with this much starting dew (the walls-only budget). */
+  startDew?: number
+  /** Every candidate is played for this many waves only: the opening is what is scored. */
+  untilWave?: number
 }
 
 export interface SearchResult {
   script: BuildScript
+  /** How the script is played: what the search was told (midWave) and what it found (rushBelow, drops). */
+  tactics: Tactics
   outcome: Outcome
   score: number
   /** Candidates played. */
@@ -44,10 +78,25 @@ export interface SearchResult {
 
 type Placement = Extract<Purchase, { type: 'place' }>
 
-/** Higher is better: first win, then enough bites, then the cheapest build. Losers are ranked by progress. */
-function scoreOf(outcome: Outcome, minBites: number): number {
+interface Candidate {
+  list: Placement[]
+  /** -1: never rush. */
+  rushBelow: number
+  drops: Drop[]
+}
+
+/**
+ * Higher is better. Asked for the strongest build (minBites beyond any apple): bites first, then a
+ * little for dew saved and for kills, which is the slope between two bites. Otherwise: first win, then
+ * enough bites, then the cheapest build. Losers are ranked by progress.
+ */
+function scoreOf(outcome: Outcome, minBites: number, opening: boolean): number {
+  // An opening that was survived counts like a win: the game was stopped, not lost.
+  const finished = outcome.won || (opening && outcome.lostInWave < 0)
   // Fight ticks give a losing list a slope to climb: every extra tick survived is something killed late.
-  if (!outcome.won) return outcome.wavesCleared * 100_000 + outcome.kills * 100 + outcome.fightTicks / 100
+  if (!finished) return outcome.wavesCleared * 100_000 + outcome.kills * 100 + outcome.fightTicks / 100
+  if (minBites === Infinity)
+    return 10_000_000 + outcome.bitesLeft * 1000 - outcome.dewSpent / 10 + outcome.kills / 100
   if (outcome.bitesLeft < minBites) return 10_000_000 + outcome.bitesLeft * 1000 - outcome.dewSpent
   return 100_000_000 - outcome.dewSpent + outcome.bitesLeft
 }
@@ -87,9 +136,11 @@ export function defaultRouteCells(level: LevelDef): Set<number> {
   return cells
 }
 
-function mutate(rng: Rng, list: Placement[], cells: Map<PlantId, Cell[]>, kinds: PlantId[]): Placement[] {
+const RUSH_BELOW = [-1, 0, 1, 2, 3, 5, 8]
+
+function mutateList(rng: Rng, list: Placement[], cells: Map<PlantId, Cell[]>, kinds: PlantId[]): Placement[] {
   const next = list.slice()
-  const roll = next.length === 0 ? 0 : nextInt(rng, 7)
+  const roll = next.length === 0 ? 0 : nextInt(rng, 8)
   const randomPlacement = (): Placement => {
     const plant = kinds[nextInt(rng, kinds.length)]!
     const where = cells.get(plant)!
@@ -116,12 +167,66 @@ function mutate(rng: Rng, list: Placement[], cells: Map<PlantId, Cell[]>, kinds:
     const where = cells.get(next[i]!.plant)!
     const cell = where[nextInt(rng, where.length)]!
     next[i] = { ...next[i]!, x: cell.x, y: cell.y }
-  } else {
+  } else if (roll === 6) {
     // Nudge it one cell over.
     const i = nextInt(rng, next.length)
     const dx = [0, 1, 0, -1][nextInt(rng, 4)]!
     const dy = dx === 0 ? (nextInt(rng, 2) === 0 ? -1 : 1) : 0
     next[i] = { ...next[i]!, x: next[i]!.x + dx, y: next[i]!.y + dy }
+  } else if (next.length >= 2) {
+    // Swap two neighbours in the buying order.
+    const i = nextInt(rng, next.length - 1)
+    const first = next[i]!
+    next[i] = next[i + 1]!
+    next[i + 1] = first
+  }
+  return next
+}
+
+/** Ticks a drop is moved by: from a tenth of a second to five seconds. */
+const SHIFTS = [6, 12, 30, 60, 120, 300]
+/** A new drop lands somewhere in the first forty seconds of its wave. */
+const DROP_WINDOW = 2400
+
+function mutateDrops(rng: Rng, drops: Drop[], level: LevelDef): Drop[] {
+  const next = drops.map((d) => ({ ...d }))
+  const offered = level.bonuses.map((b) => b.id)
+  if (offered.length === 0) return next
+  const roll = next.length === 0 ? 5 : nextInt(rng, 8)
+  const pick = () => next[nextInt(rng, next.length)]!
+  if (roll === 0 || roll === 1) {
+    // Earlier or later.
+    const d = pick()
+    const by = SHIFTS[nextInt(rng, SHIFTS.length)]!
+    d.t = Math.max(1, d.t + (nextInt(rng, 2) === 0 ? -by : by))
+  } else if (roll === 2) {
+    // One cell over.
+    const d = pick()
+    const dx = [0, 1, 0, -1][nextInt(rng, 4)]!
+    const dy = dx === 0 ? (nextInt(rng, 2) === 0 ? -1 : 1) : 0
+    d.x = Math.min(level.cols - 1, Math.max(0, d.x + dx))
+    d.y = Math.min(level.rows - 1, Math.max(0, d.y + dy))
+  } else if (roll === 3) {
+    const d = pick()
+    d.x = nextInt(rng, level.cols)
+    d.y = nextInt(rng, level.rows)
+  } else if (roll === 4) {
+    pick().bonus = offered[nextInt(rng, offered.length)]!
+  } else if (roll === 5) {
+    next.push({
+      wave: nextInt(rng, level.waves.length),
+      t: 1 + nextInt(rng, DROP_WINDOW),
+      bonus: offered[nextInt(rng, offered.length)]!,
+      x: nextInt(rng, level.cols),
+      y: nextInt(rng, level.rows),
+    })
+  } else if (roll === 6) {
+    next.splice(nextInt(rng, next.length), 1)
+  } else {
+    // Another wave.
+    const d = pick()
+    d.wave = Math.min(level.waves.length - 1, Math.max(0, d.wave + (nextInt(rng, 2) === 0 ? -1 : 1)))
+    d.t = 1 + nextInt(rng, DROP_WINDOW)
   }
   return next
 }
@@ -143,42 +248,95 @@ export function search(level: LevelDef, options: SearchOptions): SearchResult {
     ? offered.filter((id) => !PLANTS[id].wall && beside.get(id)!.length > 0)
     : offered
   const cells = new Map<PlantId, Cell[]>(kinds.map((id) => [id, beside.get(id) ?? everywhere]))
-  const routeLengths = (list: Placement[]): string => {
-    const world = createWorld({ ...level, startDew: 1_000_000 })
-    return JSON.stringify(routesAfter(world, list))
-  }
-  const defaultLengths = options.noMaze ? routeLengths([]) : ''
+  const defaultLengths = JSON.stringify(createWorld(level).routes.map((route) => route.length - 1))
+  const hand = options.hand === true
+  const dropShare = options.dropShare ?? 0.6
 
-  const tryPlay = (list: Placement[]): Outcome | null => {
+  /** Legal in order on a world with dew to spare; a no-maze list never changes a route on the way. */
+  const legal = (list: Placement[]): boolean => {
     const seen = new Set<number>()
     for (const p of list) {
       const cell = p.y * level.cols + p.x
       // A nudge can push a plant onto the trail, which a no-maze build may not touch.
-      if (seen.has(cell) || trail.has(cell)) return null
+      if (seen.has(cell) || trail.has(cell)) return false
       seen.add(cell)
     }
+    const world = createWorld({ ...level, startDew: 1_000_000 })
+    for (const p of list) {
+      if (!checkPlace(world, p.plant, p.x, p.y).ok) return false
+      step(world, [p])
+      world.events.length = 0
+      // Purchases arrive one at a time, so every state on the way has to keep the lengths too.
+      if (options.noMaze && JSON.stringify(world.routes.map((r) => r.length - 1)) !== defaultLengths)
+        return false
+    }
+    return true
+  }
+
+  const tacticsOf = (c: Candidate): Tactics => {
+    const tactics: Tactics = {}
+    if (options.midWave) tactics.midWave = true
+    if (c.rushBelow >= 0) tactics.rushBelow = c.rushBelow
+    if (hand) tactics.drops = c.drops
+    return tactics
+  }
+
+  const tryPlay = (c: Candidate): Outcome | null => {
+    if (!legal(c.list)) return null
     try {
-      if (options.noMaze && routeLengths(list) !== defaultLengths) return null
-      return play(level, asScript(list), { bonuses: options.bonuses ?? 'none' })
+      return play(level, asScript(c.list), {
+        bonuses: options.bonuses ?? 'none',
+        startDew: options.startDew,
+        untilWave: options.untilWave,
+        ...tacticsOf(c),
+      })
     } catch {
-      // An illegal list (off the field, on a rock, cutting the trail): not a candidate.
+      // A list the sim refuses halfway (a plant that cuts the trail once others stand): not a candidate.
       return null
     }
   }
 
-  let best = (options.start ?? []).filter((p): p is Placement => p.type === 'place')
+  const mutate = (c: Candidate): Candidate => {
+    if (hand && (options.freezeList || nextInt(rng, 1000) < dropShare * 1000)) {
+      return { ...c, drops: mutateDrops(rng, c.drops, level) }
+    }
+    // One mutation in ten of a rushing search moves the rush threshold instead of the list.
+    if (options.rush && nextInt(rng, 10) === 0) {
+      return { ...c, rushBelow: RUSH_BELOW[nextInt(rng, RUSH_BELOW.length)]! }
+    }
+    return { ...c, list: mutateList(rng, c.list, cells, kinds) }
+  }
+
+  const from = options.startTactics ?? {}
+  let best: Candidate = {
+    list: (options.start ?? []).filter((p): p is Placement => p.type === 'place'),
+    rushBelow: options.rush ? (from.rushBelow ?? -1) : -1,
+    drops: from.drops ?? [],
+  }
+  if (hand && !from.drops && legal(best.list)) {
+    // No schedule to start from: take the drops the bonus policy makes on the start list.
+    const policy = play(level, asScript(best.list), {
+      bonuses: options.bonuses ?? 'none',
+      startDew: options.startDew,
+      untilWave: options.untilWave,
+      ...tacticsOf({ ...best, drops: [] }),
+      drops: undefined,
+    })
+    best = { ...best, drops: policy.drops }
+  }
   let bestOutcome = tryPlay(best)
   if (!bestOutcome) throw new Error('the starting list is not legal')
-  let bestScore = scoreOf(bestOutcome, minBites)
+  const opening = options.untilWave !== undefined
+  let bestScore = scoreOf(bestOutcome, minBites, opening)
   let current = best
   let currentScore = bestScore
   let games = 1
   for (let i = 0; i < options.iterations; i++) {
-    const candidate = mutate(rng, current, cells, kinds)
+    const candidate = mutate(current)
     const outcome = tryPlay(candidate)
     if (!outcome) continue
     games += 1
-    const score = scoreOf(outcome, minBites)
+    const score = scoreOf(outcome, minBites, opening)
     // Sideways moves are accepted too: they let the climb drift off plateaus. scoreOf counts a bite
     // as 1000, which is what turns the slack into a score.
     const allowed = (options.slack ?? 0) * 1000 * (1 - i / options.iterations)
@@ -192,35 +350,38 @@ export function search(level: LevelDef, options: SearchOptions): SearchResult {
       bestScore = score
     }
   }
-  // Drop what was never bought: it only confuses whoever reads the result.
+  // Drop what was never bought and keep only the drops that were made: the rest only confuses whoever
+  // reads the result.
   const unbought = new Set(bestOutcome.retries.filter((r) => r.bought < 0).map((r) => r.purchase))
-  const trimmed = best.filter((p) => !unbought.has(p))
-  const finalOutcome = trimmed.length === best.length ? bestOutcome : (tryPlay(trimmed) ?? bestOutcome)
-  return { script: asScript(trimmed), outcome: finalOutcome, score: bestScore, games }
+  const trimmed: Candidate = {
+    ...best,
+    list: best.list.filter((p) => !unbought.has(p)),
+    drops: hand ? bestOutcome.drops : best.drops,
+  }
+  const replayed = tryPlay(trimmed)
+  const kept = replayed && scoreOf(replayed, minBites, opening) >= bestScore ? trimmed : best
+  return {
+    script: asScript(kept.list),
+    tactics: tacticsOf(kept),
+    outcome: kept === trimmed ? replayed! : bestOutcome,
+    score: bestScore,
+    games,
+  }
 }
 
 /**
  * A searched shopping list as a script with one entry per calm: every purchase in the calm the bot
- * could first pay for it. This is the form builds.ts registers.
+ * could first pay for it. This is the form builds.ts registers for a build that shops in calm only; a
+ * build with tactics is registered as the flat list it was searched as.
  */
 export function asCalms(level: LevelDef, found: SearchResult): BuildScript {
   const calms: Purchase[][] = level.waves.map(() => [])
   const waited = new Map(found.outcome.retries.map((r) => [r.purchase, r.bought]))
   for (const p of found.script.calms[0] ?? []) {
-    const calm = waited.get(p) ?? 0
+    // A purchase made during the last wave has no calm after it; it is listed with the last calm.
+    const calm = Math.min(waited.get(p) ?? 0, calms.length - 1)
     if (calm >= 0) calms[calm]!.push(p)
   }
   while (calms.length > 0 && calms[calms.length - 1]!.length === 0) calms.pop()
   return { name: found.script.name, calms }
-}
-
-/** Route step counts after placing the whole list on a world with dew to spare. Throws on an illegal one. */
-function routesAfter(world: World, list: Placement[]): number[] {
-  for (const p of list) {
-    const check = checkPlace(world, p.plant, p.x, p.y)
-    if (!check.ok) throw new Error(`cannot place: ${check.reason}`)
-    step(world, [p])
-    world.events.length = 0
-  }
-  return world.routes.map((route) => route.length - 1)
 }

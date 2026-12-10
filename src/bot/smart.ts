@@ -2,12 +2,16 @@
  * The SMART bonus policy: the strongest bonus player the gates know. It is what a build that should
  * LOSE is judged against, so it errs on the side of being too good.
  *
- * The sim is deterministic and the bot never shops during a fight, so the policy can know what a
- * player learns by replaying a level: which insects will reach the apple if nothing more is dropped.
- * It plays the fight ahead on a copy of the world (a "forecast"), holds every charge until one of those
- * insects is a few seconds from its bite, then tries a handful of drops on copies and keeps the one that
- * saves the most bites. A charge is not spent on a single bite unless the apple is about to be lost, the
- * jar would overflow, or no later wave is left to keep it for.
+ * The sim is deterministic, so the policy can know what a player learns by replaying a level: which
+ * insects will reach the apple if nothing more is dropped. It plays the fight ahead on a copy of the
+ * world (a "forecast"), holds every charge until one of those insects is a few seconds from its bite,
+ * then tries a handful of drops on copies and keeps the one that saves the most bites. A charge is not
+ * spent on a single bite unless the apple is about to be lost, the jar would overflow, or no later wave
+ * is left to keep it for.
+ *
+ * A bot that buys or rushes during a fight (play.ts, Tactics) hands the policy its Pilot, and the
+ * forecast replays those purchases and calls too. Without that the forecast is of a fight that will not
+ * happen.
  */
 import { BONUSES } from '../data/bonuses.ts'
 import { JAR_FULL, JAR_PER_WAVE, secondsToTicks } from '../sim/constants.ts'
@@ -30,6 +34,16 @@ const MAX_ROLLOUT = 60_000
 
 const NO_COMMANDS: Command[] = []
 
+/**
+ * Whatever else changes the world during a fight, apart from the bonuses: the bot's own purchases and
+ * calls. `fight` returns the commands for the coming tick of the world it is handed and may only look
+ * at that world; `clone` returns an independent copy in the same state.
+ */
+export interface Pilot {
+  clone(): Pilot
+  fight(world: World): Command[]
+}
+
 interface Forecast {
   /** Tick of its bite, for every insect that reaches the apple if nothing more is dropped. */
   biteTick: Map<number, number>
@@ -38,21 +52,27 @@ interface Forecast {
   lost: boolean
 }
 
-/** Plays the fight to its end on a copy, with `first` (if any) as the only command. */
-function forecast(world: World, first: Command | null): Forecast {
+/**
+ * Plays the fight to its end on a copy. The coming tick gets `own` (what the pilot already decided for
+ * it) and `first` (the drop to try, if any); after that the pilot's clone plays on, and nothing more is
+ * dropped.
+ */
+function forecast(world: World, pilot: Pilot | null, own: Command[], first: Command | null): Forecast {
   const copy = cloneWorld(world)
   copy.events.length = 0
+  const ahead = pilot ? pilot.clone() : null
   const biteTick = new Map<number, number>()
   let lost = false
-  let commands = first ? [first] : NO_COMMANDS
+  let commands = first ? [...own, first] : own
   for (let t = 0; t < MAX_ROLLOUT && copy.phase === 'wave'; t++) {
     step(copy, commands)
-    commands = NO_COMMANDS
     for (const event of copy.events) {
       if (event.type === 'bite') biteTick.set(event.insect, copy.tick)
       else if (event.type === 'lost') lost = true
     }
     copy.events.length = 0
+    if (copy.phase !== 'wave') break
+    commands = ahead ? ahead.fight(copy) : NO_COMMANDS
   }
   return {
     biteTick,
@@ -123,22 +143,24 @@ function candidates(world: World, bonus: BonusId, lead: Insect, leaking: Insect[
 
 /**
  * A fresh policy for one game. Call it during a fight (every SMART_EVERY ticks is plenty); it returns the
- * drop to make now, or null. It keeps its forecast between calls, so one policy must see one game only,
- * and nothing but its own drops and calls may change the world during a fight.
+ * drop to make now, or null. It keeps its forecast between calls, so one policy must see one game only.
+ * A bot that changes the world during a fight passes its `pilot` (already past the coming tick) and
+ * `own`, the commands the pilot decided for the coming tick; nothing else may change the world.
  */
-export function createSmartBonus(): (world: World) => Command | null {
+export function createSmartBonus(): (world: World, pilot?: Pilot, own?: Command[]) => Command | null {
   let known: Forecast | null = null
   let knownWave = -1
   /** Per leaker: how many of its two looks it has had. */
   const looked = new Map<number, number>()
 
-  return (world) => {
+  return (world, pilot, own = NO_COMMANDS) => {
+    // A rush or a purchase on this tick is in every forecast below, so the last one stays true.
     if (world.phase !== 'wave' || world.bonusCooldown > 0) return null
     let ready = false
     for (const offered of world.level.bonuses) if ((world.charges[offered.id] ?? 0) > 0) ready = true
     if (!ready) return null
     if (known === null || knownWave !== world.wave) {
-      known = forecast(world, null)
+      known = forecast(world, pilot ?? null, own, null)
       knownWave = world.wave
     }
     if (known.biteTick.size === 0) return null
@@ -171,7 +193,7 @@ export function createSmartBonus(): (world: World) => Command | null {
         const y = (cell - x) / world.cols
         if (!checkBonus(world, offered.id, x, y).ok) continue
         const drop: Command = { type: 'bonus', bonus: offered.id, x, y }
-        const end = forecast(world, drop)
+        const end = forecast(world, pilot ?? null, own, drop)
         if (better(end, bestEnd)) {
           best = drop
           bestEnd = end

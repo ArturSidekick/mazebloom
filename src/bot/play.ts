@@ -2,8 +2,12 @@
  * Plays a whole level headlessly from a build script: a list of purchases per calm, a policy for
  * bonuses and a policy for calling. The balance gates (gates.ts) are built on this.
  *
- * The bot only shops in calm. "Roots hold" keeps mazes from changing mid-wave anyway, and a bot that
- * never reinforces during a fight is a little weaker than a player, which is the safe side to err on.
+ * By default the bot shops in calm only, calls from calm and leaves the bonuses to a policy: a careful
+ * first-time player. Tactics (below) add what an experienced player does on top: buying during a fight
+ * the moment the bounties allow it, calling the next wave while the last insects of this one are still
+ * walking (for the rush bonus), and dropping every bonus on a chosen tick and cell. An exploit hunt
+ * showed that these three moves are worth more than the build itself to a player who refuses to build a
+ * maze, so every build that should LOSE is also judged with them.
  */
 import { BONUSES } from '../data/bonuses.ts'
 import { INSECTS } from '../data/insects.ts'
@@ -18,8 +22,8 @@ import {
   hashWorld,
   step,
 } from '../sim/index.ts'
-import type { Command, InsectId, LevelDef, PlantId, World } from '../sim/types.ts'
-import { SMART_EVERY, createSmartBonus } from './smart.ts'
+import type { BonusId, Command, InsectId, LevelDef, PlantId, World } from '../sim/types.ts'
+import { SMART_EVERY, createSmartBonus, type Pilot } from './smart.ts'
 
 export type Purchase =
   | { type: 'place'; plant: PlantId; x: number; y: number }
@@ -35,15 +39,45 @@ export interface BuildScript {
 /** 'smart' is the forecasting policy of smart.ts: what builds that should lose are also judged with. */
 export type BonusPolicy = 'none' | 'greedy' | 'smart'
 
-export interface PlayOptions {
+/** A bonus dropped by hand: `t` ticks after wave `wave` (0-based) was called, on cell (x, y). */
+export interface Drop {
+  wave: number
+  t: number
+  bonus: BonusId
+  x: number
+  y: number
+}
+
+/** The moves of an experienced player, on top of a script. All off by default. */
+export interface Tactics {
+  /**
+   * Keep buying during fights: the purchases still waiting are bought front to back, one a tick, as
+   * soon as each can be paid for and the sim allows it (a plant that would re-route waits).
+   */
+  midWave?: boolean
+  /**
+   * Tail rush: call the next wave during a fight as soon as the sim allows it (spawning done) and at
+   * most this many insects are left on the field. Infinity rushes at the first chance. The purchases
+   * meant for the calm that never comes join the waiting list at the call.
+   */
+  rushBelow?: number
+  /**
+   * Hand-timed bonuses, used INSTEAD of the bonus policy. A drop whose wave is over, or that the sim
+   * refuses, is skipped and counted in Outcome.dropsMissed. Timings are only as good as the data they
+   * were found on: after a data change they have to be searched again (run.ts --search --hand).
+   */
+  drops?: Drop[]
+}
+
+export interface PlayOptions extends Tactics {
   bonuses?: BonusPolicy
-  /** Call the next wave as soon as the sim allows a rush. Default false: always call from calm. */
-  rush?: boolean
   seed?: number
   /** Play with this much starting dew instead of the level's (for the walls-only budget). */
   startDew?: number
   /** Multiplies every insect's hp for this game only. */
   hpScale?: number
+  /** Stop once this many waves are cleared and the field is calm (to score an opening only). */
+  untilWave?: number
 }
 
 export interface WaveReport {
@@ -81,6 +115,12 @@ export interface Outcome {
   kills: number
   leaks: number
   bonusesUsed: number
+  /** Every bonus dropped, as a hand-timed schedule that replays this game (Tactics.drops). */
+  drops: Drop[]
+  /** Scripted drops that were not made: their wave was over, or the sim refused them. */
+  dropsMissed: number
+  /** Waves called as a rush. */
+  rushes: number
   /** Most insects on the field at once. */
   peakInsects: number
   /** Longest stretch (ticks) of any fight with an empty field while spawns were still due. */
@@ -225,6 +265,95 @@ interface Queued {
   intended: number
 }
 
+/**
+ * The bot's shopping and calling, apart from its bonuses: everything that has to be replayed on a copy
+ * of the world to know how a fight ends (smart.ts forecasts with it). It only ever looks at the world
+ * it is handed, so a clone plays a cloned world exactly as the original plays the real one.
+ */
+class Shopper implements Pilot {
+  readonly script: BuildScript
+  readonly level: LevelDef
+  readonly midWave: boolean
+  readonly rushBelow: number
+  queue: Queued[] = []
+  /** Bookkeeping of the real game only; a clone does not report. */
+  retries: Retry[] | null = []
+  called: ((wave: number, world: World) => void) | null = null
+  rushes = 0
+
+  constructor(level: LevelDef, script: BuildScript, tactics: Tactics) {
+    this.level = level
+    this.script = script
+    this.midWave = tactics.midWave === true
+    this.rushBelow = tactics.rushBelow ?? -1
+  }
+
+  clone(): Shopper {
+    const copy = new Shopper(this.level, this.script, { midWave: this.midWave, rushBelow: this.rushBelow })
+    copy.queue = this.queue.slice()
+    copy.retries = null
+    return copy
+  }
+
+  private enqueue(calm: number): void {
+    for (const purchase of this.script.calms[calm] ?? []) this.queue.push({ purchase, intended: calm })
+  }
+
+  /**
+   * Shops for the calm before wave `calm`: applies every purchase that can be paid for, strictly in
+   * order (one that cannot be paid for yet holds back everything after it, so a grow never overtakes
+   * the plant it grows). Steps the world once per purchase.
+   */
+  shop(world: World, calm: number): void {
+    this.enqueue(calm)
+    while (this.queue.length > 0) {
+      const next = this.queue[0]!
+      const verdict = checkPurchase(world, next.purchase)
+      if (verdict === 'dew') break
+      if (verdict !== 'ok') {
+        throw new Error(
+          `${this.script.name} on ${this.level.id}: cannot ${describePurchase(next.purchase)} before wave ${calm + 1}: ${verdict}`,
+        )
+      }
+      step(world, [next.purchase])
+      world.events.length = 0
+      if (next.intended !== calm)
+        this.retries?.push({ purchase: next.purchase, intended: next.intended, bought: calm })
+      this.queue.shift()
+    }
+  }
+
+  /** The commands of one battle tick: a tail rush, or else one purchase from the waiting list. */
+  fight(world: World): Command[] {
+    const next = world.wave + 1
+    if (
+      this.rushBelow >= 0 &&
+      next < this.level.waves.length &&
+      world.spawningDone &&
+      world.insects.length <= this.rushBelow &&
+      checkCall(world).ok
+    ) {
+      this.enqueue(next)
+      this.rushes += 1
+      this.called?.(next, world)
+      return [{ type: 'call' }]
+    }
+    if (this.midWave && this.queue.length > 0) {
+      const head = this.queue[0]!
+      // Nothing is sold during a fight; anything else the sim refuses for now simply waits.
+      if (head.purchase.type !== 'sell' && checkPurchase(world, head.purchase) === 'ok') {
+        this.queue.shift()
+        // Bought during wave n: too late for the calm before it, so it counts as the calm after.
+        this.retries?.push({ purchase: head.purchase, intended: head.intended, bought: world.wave + 1 })
+        return [head.purchase]
+      }
+    }
+    return NO_COMMANDS
+  }
+}
+
+const NO_COMMANDS: Command[] = []
+
 /** Plays `level` with `script` to the end. Throws when the script asks for something illegal. */
 export function play(level: LevelDef, script: BuildScript, options: PlayOptions = {}): Outcome {
   const hpScale = options.hpScale ?? 1
@@ -243,15 +372,17 @@ export function play(level: LevelDef, script: BuildScript, options: PlayOptions 
 function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): Outcome {
   const played = options.startDew === undefined ? level : { ...level, startDew: options.startDew }
   const world = createWorld(played, options.seed ?? 1)
-  const greedy = options.bonuses === 'greedy'
-  const smart = options.bonuses === 'smart' ? createSmartBonus() : null
-  const rush = options.rush === true
+  const scripted = options.drops ? options.drops.slice().sort((a, b) => a.wave - b.wave || a.t - b.t) : null
+  const greedy = !scripted && options.bonuses === 'greedy'
+  const smart = !scripted && options.bonuses === 'smart' ? createSmartBonus() : null
+  const shopper = new Shopper(played, script, options)
 
-  const queue: Queued[] = []
-  const retries: Retry[] = []
   const callTicks: number[] = []
   const waves: WaveReport[] = []
   const insectWave = new Map<number, number>()
+  const drops: Drop[] = []
+  let dropIndex = 0
+  let dropsMissed = 0
   let fightTicks = 0
   let wavesCleared = 0
   let lostInWave = -1
@@ -259,27 +390,6 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
   let peakInsects = 0
   let deadAir = 0
   let deadAirTicks = 0
-
-  const shop = (calm: number) => {
-    for (const purchase of script.calms[calm] ?? []) queue.push({ purchase, intended: calm })
-    // Strictly in order: a purchase that cannot be paid for yet holds back everything after it, so a
-    // grow never overtakes the plant it grows.
-    while (queue.length > 0) {
-      const next = queue[0]!
-      const verdict = checkPurchase(world, next.purchase)
-      if (verdict === 'dew') break
-      if (verdict !== 'ok') {
-        throw new Error(
-          `${script.name} on ${level.id}: cannot ${describePurchase(next.purchase)} before wave ${calm + 1}: ${verdict}`,
-        )
-      }
-      step(world, [next.purchase])
-      world.events.length = 0
-      if (next.intended !== calm)
-        retries.push({ purchase: next.purchase, intended: next.intended, bought: calm })
-      queue.shift()
-    }
-  }
 
   const startWave = (wave: number) => {
     callTicks[wave] = world.tick
@@ -292,30 +402,50 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
       deadAirTicks: 0,
     }
   }
+  shopper.called = (wave) => startWave(wave)
 
   while (world.phase !== 'won' && world.phase !== 'lost') {
     if (world.tick > MAX_TICKS)
       throw new Error(`${script.name} on ${level.id}: no end after ${MAX_TICKS} ticks`)
-    const commands: Command[] = []
+    let commands: Command[]
     if (world.phase === 'calm') {
+      if (options.untilWave !== undefined && wavesCleared >= options.untilWave) break
       if (shopped !== world.wave) {
         shopped = world.wave
-        shop(world.wave)
+        shopper.shop(world, world.wave)
       }
       startWave(world.wave)
-      commands.push({ type: 'call' })
+      commands = [{ type: 'call' }]
     } else {
-      if (rush && checkCall(world).ok) {
-        startWave(world.wave + 1)
-        commands.push({ type: 'call' })
+      const own = shopper.fight(world)
+      commands = own
+      // A rush on this tick only takes effect in step(): until then the drops belong to the wave before.
+      const since = world.tick - (callTicks[world.wave] ?? 0)
+      let drop: Command | null = null
+      if (scripted) {
+        while (dropIndex < scripted.length) {
+          const d = scripted[dropIndex]!
+          if (d.wave < world.wave) {
+            dropsMissed += 1
+            dropIndex += 1
+          } else if (d.wave === world.wave && d.t <= since) {
+            dropIndex += 1
+            if (checkBonus(world, d.bonus, d.x, d.y).ok) {
+              drop = { type: 'bonus', bonus: d.bonus, x: d.x, y: d.y }
+              break
+            }
+            dropsMissed += 1
+          } else break
+        }
+      } else if (greedy && world.tick % GREEDY_EVERY === 0) {
+        drop = greedyBonus(world)
+      } else if (smart && world.tick % SMART_EVERY === 0) {
+        drop = smart(world, shopper, own)
       }
-      if (greedy && world.tick % GREEDY_EVERY === 0) {
-        const drop = greedyBonus(world)
-        if (drop) commands.push(drop)
-      }
-      if (smart && world.tick % SMART_EVERY === 0) {
-        const drop = smart(world)
-        if (drop) commands.push(drop)
+      if (drop) {
+        commands = [...own, drop]
+        if (drop.type === 'bonus')
+          drops.push({ wave: world.wave, t: since, bonus: drop.bonus, x: drop.x, y: drop.y })
       }
     }
 
@@ -348,12 +478,20 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
         wavesCleared += 1
       } else if (event.type === 'lost') {
         lostInWave = event.wave
+      } else if (event.type === 'rejected') {
+        // The bot checks everything before it asks; a refusal means the harness is wrong, not the build.
+        throw new Error(
+          `${script.name} on ${level.id}: ${event.command} rejected at tick ${world.tick}: ${event.reason}`,
+        )
       }
     }
     world.events.length = 0
   }
 
-  for (const left of queue) retries.push({ purchase: left.purchase, intended: left.intended, bought: -1 })
+  const retries = shopper.retries!
+  for (const left of shopper.queue)
+    retries.push({ purchase: left.purchase, intended: left.intended, bought: -1 })
+  if (scripted) dropsMissed += scripted.length - dropIndex
   return {
     won: world.phase === 'won',
     lostInWave,
@@ -367,6 +505,9 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
     kills: world.stats.kills,
     leaks: world.stats.leaks,
     bonusesUsed: world.stats.bonusesUsed,
+    drops,
+    dropsMissed,
+    rushes: shopper.rushes,
     peakInsects,
     deadAirTicks,
     retries,

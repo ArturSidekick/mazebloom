@@ -8,7 +8,7 @@ export const RULES: RulesDef = {
   sellRefund: 0.75,
   waveClearBase: 10,
   waveClearPerWave: 2,
-  rushBonus: 15,
+  rushBonus: 5,
   rootingSeconds: 2,
   midWaveDetourCap: 0,
   jarFull: 100,
