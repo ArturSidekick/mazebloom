@@ -35,7 +35,9 @@ The first playable version: a small game that proves the core loop.
 
 - Difficulty is tuned by bots and has not been playtested by people. The sound has been measured, not
   heard, and the game has not been run on a real phone.
-- A machine that never builds a maze but times every bonus to the tick can scrape a win on the last two
-  levels (7 and 9 to 10 of 20 bites left). Played by any ordinary bonus policy the same builds lose.
+- A player who never builds a maze, buys during fights, calls waves early and drops each bonus at a
+  well-chosen moment can scrape a win on the last two levels (7 and 9 to 10 of 20 bites left). On
+  Rockery that survives timing errors of a quarter second. Left to any ordinary bonus habit, the same
+  builds lose.
 - A careful player ends the later waves with dew to spare, so the last waves are easier than the middle
   ones.

@@ -131,10 +131,14 @@ level 1, saves, desktop and phone layouts, balance gates and an end-to-end suite
 Balance debts the MVP carries (two exploit hunts found them; the first balance pass of Phase 2 owns
 them, and each is measured, not guessed):
 
-- **No-maze, tick-perfect.** A searched attackers-only list with mid-wave buying, a tail rush and four
-  hand-timed drops keeps 7 bites on Twin Burrows and 9 to 10 on Rockery (the sensible maze keeps 18 and
-  16 for far less dew). Played by any bonus policy the same lists lose. First lever to try: a longer
-  `rootingSeconds` (at 4 s all five known scripts lose; calm shopping is not touched by it).
+- **No-maze with hand-timed bonuses.** A searched attackers-only list with mid-wave buying, a tail rush
+  and four hand-timed drops keeps 7 bites on Twin Burrows and 9 to 10 on Rockery (the sensible maze
+  keeps 18 and 16 for far less dew). Played by any bonus policy the same lists lose. It is not a
+  tick-exact trick: with every drop moved at random by up to 15 ticks (a quarter second), two Rockery
+  scripts still win 9 times in 9 (median 9 bites), one even at 30 ticks; the Twin Burrows script falls
+  to a median of 6. First lever to try: a longer `rootingSeconds` (at 4 s all five known scripts lose,
+  also with jitter; calm shopping is not touched by it). That was screened against these five scripts
+  only, not against the gates.
 - **Late dew piles up.** On Twin Burrows the sensible build banks about 120 dew before the last wave; one
   more attacker keeps every bite. Cheap mazes win, and hoarded bonuses dropped by forecast in the last
   wave are worth about 300 dew of plants.
