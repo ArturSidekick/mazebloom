@@ -2,12 +2,16 @@
  * The HUD review page (dev/hud.html): the real HUD over a plain straw field, fed hand-written screens.
  * A development tool, not part of the game; nothing in the game imports it.
  *
- *   dev/hud.html?state=menu | calm | wave | rush | selection | selection-wall | toast | caption |
- *                      paused | won | lost
+ *   dev/hud.html?state=menu | calm | wave | rush | selection | selection-wall | selection-many | toast |
+ *                      caption | paused | won | lost | crowded-calm | crowded-wave
  *   &ax=0.5&ay=0.4     where the selected plant stands, as a share of the free field (selection states)
+ *   &cell=64           the side of the selected plant's cell, as the shell's camera would give it
  *
- * The selected plant's cell is drawn as large as the camera would draw it on the smallest level, which
- * is the worst case for the selection panel. Like the shell, the page builds a fresh Screen and calls
+ * Without &cell the selected plant's cell is as large as the camera would draw it on the smallest level,
+ * which is the worst case for the selection panel. The crowded states fill the tray as the full game
+ * may: eight plants and five bonuses. Their extra entries are fakes that exist only on this page (they
+ * borrow the art of a real plant or bonus); the game data is not touched. Like the shell, the page
+ * builds a fresh Screen and calls
  * render() every frame. Handlers only log; the log, the HUD and a few setters are on
  * window.mazebloomHud for the Playwright spec and for poking around.
  */
@@ -16,6 +20,7 @@ import { INSECTS } from '../data/insects.ts'
 import { LEVELS } from '../data/levels.ts'
 import { PLANT_IDS, PLANTS } from '../data/plants.ts'
 import { fitCamera, type Rect } from '../render/camera.ts'
+import { growNote, SELL_NOTE_FULL, SELL_NOTE_WAVE } from '../game/reasons.ts'
 import { PALETTE } from '../render/palette.ts'
 import type { BonusId, InsectId, PlantId } from '../sim/types.ts'
 import { createHud } from './hud.ts'
@@ -44,6 +49,9 @@ export const STATES = [
   'paused',
   'won',
   'lost',
+  'selection-many',
+  'crowded-calm',
+  'crowded-wave',
 ] as const
 export type StateId = (typeof STATES)[number]
 
@@ -54,6 +62,29 @@ export interface LogEntry {
 
 const params = new URLSearchParams(location.search)
 const anchorShare = { x: Number(params.get('ax') ?? 0.5), y: Number(params.get('ay') ?? 0.42) }
+const askedCell = Number(params.get('cell') ?? NaN)
+
+/**
+ * Plants and bonuses the game does not have (yet), to fill the tray as the full game may. The ids are
+ * cast: only this page ever sees them, and the art falls back to a real plant's or bonus's drawing.
+ */
+interface FakeEntry {
+  id: string
+  name: string
+  role: string
+  cost: number
+}
+const FAKE_PLANTS: FakeEntry[] = [
+  { id: 'fixture-thimblethorn', name: 'Thimblethorn', role: 'Attacker', cost: 85 },
+  { id: 'fixture-mosslantern', name: 'Mosslantern', role: 'Attacker', cost: 120 },
+  { id: 'fixture-pepperbell', name: 'Pepperbell', role: 'Attacker', cost: 95 },
+  { id: 'fixture-spindlewort', name: 'Spindlewort', role: 'Attacker', cost: 140 },
+]
+const FAKE_BONUSES: FakeEntry[] = [
+  { id: 'fixture-frost', name: 'Frost Jar', role: '', cost: 0 },
+  { id: 'fixture-ladybirds', name: 'Ladybirds', role: '', cost: 0 },
+  { id: 'fixture-raincloud', name: 'Rain Cloud', role: '', cost: 0 },
+]
 
 function plant(id: PlantId, dew: number, armed: PlantId | null): TrayPlant {
   const def = PLANTS[id]
@@ -67,6 +98,44 @@ function plant(id: PlantId, dew: number, armed: PlantId | null): TrayPlant {
     armed: id === armed,
     hotkey: String(PLANT_IDS.indexOf(id) + 1),
   }
+}
+
+function fakePlant(fake: FakeEntry, i: number, dew: number): TrayPlant {
+  return {
+    plant: fake.id as PlantId,
+    name: fake.name,
+    role: fake.role,
+    blurb: 'A plant that exists only on the HUD review page.',
+    cost: fake.cost,
+    affordable: fake.cost <= dew,
+    armed: false,
+    hotkey: String(PLANT_IDS.length + i + 1),
+  }
+}
+
+/** All four plants of the game and the four fakes: a full tray. */
+function eightPlants(dew: number, armed: PlantId | null): TrayPlant[] {
+  return [...PLANT_IDS.map((id) => plant(id, dew, armed)), ...FAKE_PLANTS.map((f, i) => fakePlant(f, i, dew))]
+}
+
+function fiveBonuses(patch: Partial<TrayBonus>): TrayBonus[] {
+  const keys = ['E', 'R', 'T']
+  return [
+    bonus('spray', { charges: 2, max: 3, ...patch }),
+    bonus('fire', { charges: 1, max: 2, ...patch }),
+    ...FAKE_BONUSES.map((f, i): TrayBonus => ({
+      bonus: f.id as BonusId,
+      name: f.name,
+      blurb: 'A bonus that exists only on the HUD review page.',
+      charges: i,
+      max: 2 + (i % 2),
+      armed: false,
+      cooldown: 0,
+      usable: false,
+      hotkey: keys[i] ?? '',
+      ...patch,
+    })),
+  ]
 }
 
 function bonus(id: BonusId, patch: Partial<TrayBonus>): TrayBonus {
@@ -103,6 +172,7 @@ function playing(patch: Partial<PlayingHud> = {}): PlayingHud {
   const dew = patch.dew ?? 185
   return {
     levelName: 'Twin Burrows',
+    attempt: 1,
     dew,
     bites: 17,
     maxBites: 20,
@@ -143,21 +213,34 @@ function fighting(patch: Partial<PlayingHud> = {}): PlayingHud {
   })
 }
 
-function selection(kind: PlantId, anchor: { x: number; y: number }): SelectionInfo {
+type Anchor = SelectionInfo['anchor']
+type GrowOption = SelectionInfo['grow'][number]
+
+function option(into: string, name: string, cost: number, short: number): GrowOption {
+  const enabled = short <= 0
+  return { into: into as PlantId, name, cost, enabled, note: enabled ? '' : growNote('dew', short) }
+}
+
+function selection(kind: PlantId, anchor: Anchor, many = false): SelectionInfo {
   const def = PLANTS[kind]
   if (def.wall) {
+    const grow: GrowOption[] = [
+      option('lancegrass', 'Lancegrass', 50, 0),
+      option('coilvine', 'Coilvine', 65, 0),
+      option('gumweed', 'Gumweed', 40, 15),
+    ]
+    if (many) {
+      // every attacker the full game may have, the dearest out of reach
+      grow.push(...FAKE_PLANTS.map((f, i) => option(f.id, f.name, f.cost - 10, i < 2 ? 0 : f.cost - 90)))
+    }
     return {
       plantId: 7,
       kind,
       name: def.name,
       role: def.role,
       blurb: def.blurb,
-      sell: { enabled: true, refund: 10, note: 'Full refund until you call the wave' },
-      grow: [
-        { into: 'lancegrass', name: 'Lancegrass', cost: 50, enabled: true },
-        { into: 'coilvine', name: 'Coilvine', cost: 65, enabled: true },
-        { into: 'gumweed', name: 'Gumweed', cost: 40, enabled: false },
-      ],
+      sell: { enabled: true, refund: 10, note: SELL_NOTE_FULL },
+      grow,
       anchor,
     }
   }
@@ -167,7 +250,7 @@ function selection(kind: PlantId, anchor: { x: number; y: number }): SelectionIn
     name: def.name,
     role: def.role,
     blurb: def.blurb,
-    sell: { enabled: false, refund: 45, note: 'Roots hold while bugs are on the field' },
+    sell: { enabled: false, refund: 45, note: SELL_NOTE_WAVE },
     grow: [],
     anchor,
   }
@@ -211,9 +294,10 @@ function result(won: boolean): ResultInfo {
 
 /** Builds the screen for `state`. `field` is the free rectangle, for placing the selected plant. */
 export function buildScreen(state: StateId, field: Rect): Screen {
-  const anchor = {
+  const anchor: Anchor = {
     x: Math.round(field.x + field.width * anchorShare.x),
     y: Math.round(field.y + field.height * anchorShare.y),
+    cell: cellSize(field),
   }
   switch (state) {
     case 'menu':
@@ -243,6 +327,24 @@ export function buildScreen(state: StateId, field: Rect): Screen {
       return { screen: 'playing', hud: fighting({ selection: selection('coilvine', anchor) }) }
     case 'selection-wall':
       return { screen: 'playing', hud: playing({ selection: selection('bramblet', anchor) }) }
+    case 'selection-many':
+      return { screen: 'playing', hud: playing({ selection: selection('bramblet', anchor, true) }) }
+    case 'crowded-calm':
+      return {
+        screen: 'playing',
+        hud: playing({ dew: 110, plants: eightPlants(110, 'coilvine'), bonuses: fiveBonuses({}) }),
+      }
+    case 'crowded-wave':
+      return {
+        screen: 'playing',
+        hud: fighting({
+          plants: eightPlants(42, null),
+          bonuses: fiveBonuses({ cooldown: 0.4 }).map((b, i) =>
+            i === 0 ? { ...b, usable: true, cooldown: 0 } : b,
+          ),
+          jar: 0.6,
+        }),
+      }
     case 'toast':
       return {
         screen: 'playing',
@@ -280,21 +382,32 @@ export function buildScreen(state: StateId, field: Rect): Screen {
           waveNumber: 7,
           waveCount: 7,
           nextWave: null,
-          call: { kind: 'call', enabled: false, bonus: 0 },
+          call: { kind: 'over', enabled: false, bonus: 0 },
         }),
         result: result(true),
       }
     case 'lost':
       return {
         screen: 'result',
-        hud: fighting({ phase: 'lost', bites: 0, waveNumber: 5, waveCount: 7 }),
+        hud: fighting({
+          phase: 'lost',
+          bites: 0,
+          waveNumber: 5,
+          waveCount: 7,
+          nextWave: null,
+          call: { kind: 'over', enabled: false, bonus: 0 },
+        }),
         result: result(false),
       }
   }
 }
 
-/** The largest cell a real level gets in `field`: the smallest level of the campaign, fitted by the camera. */
+/**
+ * The selected plant's cell: as asked with &cell, else the largest cell a real level gets in `field`
+ * (the smallest level of the campaign, fitted by the camera).
+ */
 export function cellSize(field: Rect): number {
+  if (askedCell > 0) return askedCell
   return Math.max(...LEVELS.map((level) => fitCamera(level.cols, level.rows, field).cell))
 }
 
@@ -366,7 +479,7 @@ function boot(): void {
     ctx.setLineDash([8, 6])
     ctx.strokeRect(field.x + 4, field.y + 4, field.width - 8, field.height - 8)
     if (anchor) {
-      const half = cellSize(field) / 2
+      const half = anchor.cell / 2
       ctx.setLineDash([])
       ctx.fillStyle = PALETTE.leafLight
       ctx.strokeStyle = PALETTE.ink

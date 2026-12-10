@@ -57,7 +57,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   const setPlayHidden = hiddenSetter(play)
   const setPausedHidden = hiddenSetter(paused.root)
   const setResultHidden = hiddenSetter(result.root)
-  // while a sheet is up, the level under it can be neither clicked nor tabbed into
+  // while a sheet is up, or once the level is over, the level can be neither clicked nor tabbed into
   const setPlayInert = attrSetter(play, 'inert')
 
   let rootRect: Rect = { x: 0, y: 0, width: 0, height: 0 }
@@ -91,7 +91,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   }
 
   let lastScreen: Screen['screen'] | null = null
-  let lastLevel: string | null = null
+  let lastAttempt: number | null = null
 
   return {
     render(screen) {
@@ -103,17 +103,18 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       setPlayHidden(kind === 'menu')
       setPausedHidden(kind !== 'paused')
       setResultHidden(kind !== 'result')
-      setPlayInert(kind === 'paused' || kind === 'result' ? '' : null)
+      const over = screen.screen !== 'menu' && screen.hud.call.kind === 'over'
+      setPlayInert(kind === 'paused' || kind === 'result' || over ? '' : null)
       if (changed) relayout()
 
       if (screen.screen === 'menu') {
         menu.update(screen)
-        lastLevel = null
+        lastAttempt = null
       } else {
         const hud = screen.hud
-        // a level's first frame: counters snap to their values, nothing pulses or counts up
-        const fresh = hud.levelName !== lastLevel
-        lastLevel = hud.levelName
+        // an attempt's first frame (a restart too): counters snap to their values, nothing pulses or counts
+        const fresh = hud.attempt !== lastAttempt
+        lastAttempt = hud.attempt
         top.update(hud, fresh, performance.now())
         tray.update(hud)
         toast.update(hud.toast)
@@ -126,7 +127,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
         )
         // while the caption shows it is part of the HUD: the panel keeps off it as it keeps off the bars
         const free = hud.caption ? stageBesideCaption(field) : field
-        selection.update(hud.selection, field, free, rootRect, rootRect, layout)
+        selection.update(hud.selection, free, rootRect, rootRect, layout)
         if (screen.screen === 'paused') paused.update(hud)
         if (screen.screen === 'result') result.update(screen.result)
       }

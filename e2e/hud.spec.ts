@@ -1,11 +1,12 @@
 import type { Page } from '@playwright/test'
+import { reasonText } from '../src/game/reasons.ts'
 import type { LogEntry, StateId } from '../src/ui/fixtures.ts'
 import { expect, test } from './helpers.ts'
 
 /**
  * The DOM HUD, driven through its review page (dev/hud.html). The desktop project checks 1280 x 800 with
- * a mouse; the mobile project checks its own phone size plus the two awkward ones: a small 360 x 640
- * phone and a low 844 x 390 landscape window.
+ * a mouse; the mobile project checks its own phone size plus a small 360 x 640 phone, a common 390 x 844
+ * one and a low 844 x 390 landscape window.
  */
 const STATES: StateId[] = [
   'menu',
@@ -19,6 +20,9 @@ const STATES: StateId[] = [
   'paused',
   'won',
   'lost',
+  'selection-many',
+  'crowded-calm',
+  'crowded-wave',
 ]
 
 /** One element per state that must be on screen. */
@@ -34,11 +38,15 @@ const KEY: Record<StateId, string> = {
   paused: '.mb-paused .mb-sheet',
   won: '.mb-result[data-outcome="won"] .mb-ribbon',
   lost: '.mb-result[data-outcome="lost"] .mb-sheet',
+  'selection-many': '.mb-grow:nth-child(7)',
+  'crowded-calm': '.mb-plant:nth-child(8)',
+  'crowded-wave': '.mb-bonus:nth-child(5)',
 }
 
 type Size = { width: number; height: number }
 const EXTRA_MOBILE: Size[] = [
   { width: 360, height: 640 },
+  { width: 390, height: 844 },
   { width: 844, height: 390 },
 ]
 
@@ -457,7 +465,8 @@ test('a plant that cannot be sold shows why', async ({ page }) => {
   await open(page, 'selection')
   await expect(page.locator('.mb-sel__name')).toHaveText('Coilvine')
   await expect(page.locator('.mb-sell')).toBeDisabled()
-  await expect(page.locator('.mb-sel__note')).toHaveText('Roots hold while bugs are on the field')
+  // the very words the toast uses when the sim refuses the sale (src/game/reasons.ts)
+  await expect(page.locator('.mb-sel__note')).toHaveText(reasonText('sell', 'wave')!)
   await expect(page.locator('.mb-sel__grow')).toBeHidden()
   await page.locator('.mb-sell').click({ force: true })
   expect(await names(page)).toEqual([])
@@ -486,6 +495,24 @@ test('the caption points at its control and can be skipped', async ({ page }, te
   })
   await expect(page.locator('.mb-caption')).toBeHidden()
   await expect(page.locator('.is-pointed')).toHaveCount(0)
+})
+
+test('the ring of a pointed control leaves its hotkey badge readable', async ({ page }, testInfo) => {
+  // Found in a playthrough: the ring was painted over the "2" and "Q" badges. Badges show for a mouse.
+  test.skip(testInfo.project.name !== 'desktop', 'hotkey badges show only for a fine pointer')
+  await open(page, 'caption', null)
+  const card = page.locator('.mb-plant[data-plant="lancegrass"]')
+  await expect(card).toHaveClass(/is-pointed/)
+  const badge = card.locator('.mb-key')
+  await expect(badge).toBeVisible()
+  // inside the rounded corners, where whatever is behind the badge rightly shows
+  const box = (await badge.boundingBox())!
+  const inner = { x: box.x + 4, y: box.y + 3, width: box.width - 8, height: box.height - 6 }
+  const shot = (): Promise<Buffer> => page.screenshot({ clip: inner, animations: 'disabled' })
+  const ringed = await shot()
+  await card.evaluate((node) => node.classList.remove('is-pointed'))
+  const plain = await shot()
+  expect(ringed.equals(plain), 'the badge looks the same with and without the ring').toBe(true)
 })
 
 test('the paused sheet resumes, restarts and leaves', async ({ page }) => {
@@ -525,6 +552,74 @@ test('the result sheet tells a win from a loss', async ({ page }) => {
   await expect(sheet.locator('.mb-result__stats')).toContainText('Lost on wave 5 of 7')
   await expect(page.getByRole('button', { name: 'Next level' })).toBeHidden()
   await expect(page.getByRole('button', { name: 'Replay' })).toBeVisible()
+})
+
+test('under a result sheet the level reads as over and nothing can be pressed', async ({ page }) => {
+  for (const [state, title] of [
+    ['won', 'Level won'],
+    ['lost', 'Level lost'],
+  ] as const) {
+    await open(page, state)
+    const call = page.locator('.mb-call')
+    await expect(call, state).toHaveAttribute('data-kind', 'over')
+    await expect(call.locator('.mb-call__title'), state).toHaveText(title)
+    await expect(call, state).toBeDisabled()
+    await expect(page.locator('.mb-call__chips'), state).toBeHidden()
+    await expect(page.locator('.mb-play'), state).toHaveAttribute('inert', '')
+    // and the sheet is on top of every part of the tray and the top bar
+    const hits = await page.evaluate(() =>
+      [...document.querySelectorAll('.mb-tray button, .mb-top button')].map((node) => {
+        const r = node.getBoundingClientRect()
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        return hit?.closest('.mb-overlay') ? '' : node.className
+      }),
+    )
+    expect(hits.filter(Boolean), state).toEqual([])
+  }
+  // while the level is over but the sheet is not up yet, it is already out of reach
+  await page.evaluate(async () => {
+    window.mazebloomHud!.show('calm')
+    window.mazebloomHud!.tweak({ phase: 'lost', call: { kind: 'over', enabled: false, bonus: 0 } })
+    await window.mazebloomHud!.frame()
+  })
+  await expect(page.locator('.mb-call .mb-call__title')).toHaveText('Level lost')
+  await expect(page.locator('.mb-play')).toHaveAttribute('inert', '')
+})
+
+test('the selection panel keeps clear of the cell size the shell gives it', async ({ page }, testInfo) => {
+  // a cell far larger than any estimate from the free field would allow for
+  for (const size of sizesFor(testInfo.project.name)) {
+    const cell = 140
+    await open(page, 'selection-wall', size, `&ax=0.5&ay=0.5&cell=${cell}`)
+    const at = size ? `${size.width}x${size.height}` : 'project size'
+    const seen = await page.evaluate((side) => {
+      const r = document.querySelector('.mb-sel')!.getBoundingClientRect()
+      const tail = document.querySelector('.mb-sel__tail')!.getBoundingClientRect()
+      const field = window.mazebloomHud!.hud.fieldRect()
+      const anchor = { x: Math.round(field.x + field.width / 2), y: Math.round(field.y + field.height / 2) }
+      const half = side / 2
+      const hits = (box: DOMRect, shadow: number): boolean =>
+        box.left < anchor.x + half &&
+        box.right > anchor.x - half &&
+        box.top < anchor.y + half &&
+        box.bottom + shadow > anchor.y - half
+      return { panel: hits(r, 5), tail: hits(tail, 0), drawn: window.mazebloomHud!.cell() }
+    }, cell)
+    expect(seen.drawn, `${at}: the backdrop draws the cell it was given`).toBe(cell)
+    expect(seen.panel, `${at}: the panel covers the cell`).toBe(false)
+    expect(seen.tail, `${at}: the tail covers the cell`).toBe(false)
+  }
+})
+
+test('a switched-off Grow option says why', async ({ page }) => {
+  await open(page, 'selection-wall')
+  const off = page.locator('.mb-grow[data-grow="gumweed"]')
+  await expect(off).toBeDisabled()
+  await expect(off.locator('.mb-grow__note')).toBeVisible()
+  await expect(off.locator('.mb-grow__note')).toHaveText('Need 15 more dew')
+  await expect(off).toHaveAccessibleName(/Need 15 more dew/)
+  // the options that can be bought carry no note
+  await expect(page.locator('.mb-grow[data-grow="lancegrass"] .mb-grow__note')).toBeHidden()
 })
 
 test('rendering the same screen again touches nothing in the DOM', async ({ page }) => {
@@ -656,4 +751,52 @@ test('reduced motion: values snap and nothing pulses', async ({ page }) => {
   expect(await played(page)).toEqual([])
   // the pointed control still has its ring, it just holds still
   await expect(page.locator('.mb-plant[data-plant="lancegrass"]')).toHaveClass(/is-pointed/)
+})
+
+test('a crowded tray holds eight plants and five bonuses, each one whole and pressable', async ({
+  page,
+}, testInfo) => {
+  for (const state of ['crowded-calm', 'crowded-wave'] as const) {
+    for (const size of sizesFor(testInfo.project.name)) {
+      await open(page, state, size)
+      const at = `${state} ${size ? `${size.width}x${size.height}` : 'project size'}`
+      await expect(page.locator('.mb-plant'), at).toHaveCount(8)
+      await expect(page.locator('.mb-bonus'), at).toHaveCount(5)
+      const seen = await page.evaluate(() => {
+        const tray = document.querySelector('.mb-tray')!
+        const items = [...document.querySelectorAll<HTMLElement>('.mb-tray button')]
+        // a control is pressable where its middle is: nothing else lies on top of it there
+        const covered = items
+          .filter((node) => {
+            const r = node.getBoundingClientRect()
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+            return hit === null || !node.contains(hit)
+          })
+          .map((node) => node.dataset.plant ?? node.dataset.bonus ?? node.className)
+        // no two controls share any of their area (the lifted, armed card included)
+        const boxes = items.map((node) => ({ node, r: node.getBoundingClientRect() }))
+        const overlapping: string[] = []
+        for (let i = 0; i < boxes.length; i++) {
+          for (let j = i + 1; j < boxes.length; j++) {
+            const a = boxes[i]!.r
+            const b = boxes[j]!.r
+            const wide = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+            const high = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+            if (wide > 0.5 && high > 0.5) {
+              const name = (n: HTMLElement): string => n.dataset.plant ?? n.dataset.bonus ?? n.className
+              overlapping.push(`${name(boxes[i]!.node)} / ${name(boxes[j]!.node)}`)
+            }
+          }
+        }
+        return {
+          covered,
+          overlapping,
+          scrolls: tray.scrollHeight > tray.clientHeight + 1 || tray.scrollWidth > tray.clientWidth + 1,
+        }
+      })
+      expect(seen.covered, `${at}: controls with something on top`).toEqual([])
+      expect(seen.overlapping, `${at}: controls on top of each other`).toEqual([])
+      expect(seen.scrolls, `${at}: the tray scrolls`).toBe(false)
+    }
+  }
 })

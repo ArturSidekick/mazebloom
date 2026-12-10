@@ -55,6 +55,9 @@ describe('CSS colour tokens', () => {
       '--c',
       '--col',
       '--row',
+      // set by the HUD from TypeScript: the tray's plant columns, the tutorial caption's band
+      '--plant-cols',
+      '--band',
     ])
     for (const name of ['hud.css', 'base.css']) {
       for (const m of read(name).matchAll(/var\((--[a-z-]+)/g)) {

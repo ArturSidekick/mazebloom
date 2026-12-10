@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BonusReason, CallReason, Command, GrowReason, PlaceReason, SellReason } from '../sim/types.ts'
-import { KNOWN_REASONS, reasonText } from './reasons.ts'
+import { growNote, KNOWN_REASONS, reasonText, SELL_NOTE_WAVE } from './reasons.ts'
 
 // Every reason the sim's types allow. A new reason added there fails to compile here until it is listed.
 const PLACE: Record<PlaceReason, true> = {
@@ -83,5 +83,23 @@ describe('reasonText', () => {
     expect(reasonText('place', 'moon')).toBeNull()
     expect(reasonText('place', 'toString')).toBeNull()
     expect(reasonText('nonsense' as Command['type'], 'dew')).toBeNull()
+  })
+})
+
+describe('the notes in the selection panel', () => {
+  it('say what the toast says, from one source', () => {
+    expect(SELL_NOTE_WAVE).toBe(reasonText('sell', 'wave'))
+    expect(SELL_NOTE_WAVE).toBe('Roots hold while bugs are about')
+  })
+
+  it('tell a grow the purse cannot pay for how much is missing', () => {
+    expect(growNote('dew', 15)).toBe('Need 15 more dew')
+    expect(growNote('dew', 1)).toBe('Need 1 more dew')
+  })
+
+  it('fall back to the toast words for any other refusal, and say nothing when it is allowed', () => {
+    expect(growNote(null, 0)).toBe('')
+    expect(growNote('notAttacker', 0)).toBe(reasonText('grow', 'notAttacker'))
+    expect(growNote('over', 0)).toBe('')
   })
 })

@@ -19,6 +19,7 @@ import type {
   TrayPlant,
   WaveChip,
 } from '../ui/types.ts'
+import { growNote, SELL_NOTE_FULL, SELL_NOTE_WAVE } from './reasons.ts'
 import { isUnlocked, type SaveData } from './save.ts'
 
 /** Everything the HUD shows that the world does not know. */
@@ -26,13 +27,18 @@ export interface UiState {
   armed: Armed | null
   /** Id of the selected plant, or -1. */
   selected: number
-  /** Where the selected plant is on screen (CSS pixels); the camera knows, the world does not. */
-  selectionAnchor: { x: number; y: number } | null
+  /**
+   * Where the selected plant's cell is on screen and how large it is drawn (CSS pixels); the camera
+   * knows, the world does not.
+   */
+  selectionAnchor: { x: number; y: number; cell: number } | null
   speed: number
   paused: boolean
   muted: boolean
   toast: PlayingHud['toast']
   caption: PlayingHud['caption']
+  /** Counts the levels started in this run of the app, restarts included. */
+  attempt: number
 }
 
 /** What the shell adds to a finished level for the result sheet. */
@@ -43,9 +49,6 @@ export interface ResultMeta {
 
 export const PLANT_HOTKEYS = ['1', '2', '3', '4'] as const
 export const BONUS_HOTKEYS = ['Q', 'W'] as const
-
-export const SELL_NOTE_WAVE = 'Roots hold while bugs are about'
-export const SELL_NOTE_FULL = 'Full refund until you call the wave'
 
 function trayPlants(world: World, armed: Armed | null): TrayPlant[] {
   return world.level.plants.map((id, i) => {
@@ -94,6 +97,8 @@ function waveChips(world: World): WaveChip[] | null {
 }
 
 function callButton(world: World): PlayingHud['call'] {
+  // a finished level has its own look: not a call that happens to be off, nor "no waves left"
+  if (world.phase === 'won' || world.phase === 'lost') return { kind: 'over', enabled: false, bonus: 0 }
   const check = checkCall(world)
   if (world.phase === 'wave') {
     return check.ok && check.rush
@@ -117,11 +122,13 @@ function selectionInfo(world: World, ui: UiState): SelectionInfo | null {
         .filter((id) => !PLANTS[id].wall)
         .map((into) => {
           const check = checkGrow(world, plant.x, plant.y, into)
+          const cost = check.ok || check.reason === 'dew' ? check.cost : PLANTS[into].cost - def.cost
           return {
             into,
             name: PLANTS[into].name,
-            cost: check.ok || check.reason === 'dew' ? check.cost : PLANTS[into].cost - def.cost,
+            cost,
             enabled: check.ok,
+            note: growNote(check.reason, Math.max(0, cost - world.dew)),
           }
         })
   return {
@@ -132,7 +139,7 @@ function selectionInfo(world: World, ui: UiState): SelectionInfo | null {
     blurb: def.blurb,
     sell: { enabled: sell.ok, refund: sell.refund, note },
     grow,
-    anchor: { x: ui.selectionAnchor.x, y: ui.selectionAnchor.y },
+    anchor: { x: ui.selectionAnchor.x, y: ui.selectionAnchor.y, cell: ui.selectionAnchor.cell },
   }
 }
 
@@ -152,6 +159,7 @@ export function playingHud(world: World, ui: UiState): PlayingHud {
   const level = world.level
   return {
     levelName: level.name,
+    attempt: ui.attempt,
     dew: world.dew,
     bites: world.bites,
     maxBites: level.appleBites,

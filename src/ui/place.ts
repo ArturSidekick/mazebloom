@@ -11,26 +11,15 @@ export interface Size {
   height: number
 }
 
-/** The camera never draws a cell larger than this (the default of FitOptions.maxCell). */
-export const MAX_CELL = 96
-
-/** The shortest side, in cells, of any level in the campaign. place.test.ts checks it against the data. */
-export const MIN_LEVEL_SIDE = 9
-
 /** Room between the panel and the cell for the panel's hard shadow and its tail. */
 export const TAIL_ROOM = 20
 
 /**
  * Distance to keep between a selected plant's centre and the panel, so the panel, its shadow and its
- * tail stay off the plant's cell.
- *
- * The contract gives the anchor point but not the cell size, so the cell is bounded from the free field:
- * the camera fits a level with half a cell of margin, so no cell is larger than the field's short side
- * divided by (the shortest level side + 1), or than MAX_CELL.
+ * tail stay off the plant's cell. `cell` is the side of the cell as the camera draws it.
  */
-export function clearanceFor(field: Rect): number {
-  const cell = Math.min(MAX_CELL, Math.min(field.width, field.height) / (MIN_LEVEL_SIDE + 1))
-  return cell / 2 + TAIL_ROOM
+export function clearanceForCell(cell: number): number {
+  return Math.max(0, cell) / 2 + TAIL_ROOM
 }
 
 /** Free space kept between a floating panel and the edge of the area it lives in. */
@@ -109,14 +98,14 @@ const ORDER_OVER_BARS: Side[] = ['below', 'above', 'right', 'left']
  * Sides are tried in the order above, below, right, left inside `preferred` (the free field, so the
  * bars stay usable), and then in the order below, above, right, left inside `screen`, where it may lie
  * over a bar. If no side has room even there, the panel goes on the roomier side, clamped into the
- * screen, and `clear` is false.
+ * screen, and `clear` is false. `clearance` is how far the panel keeps from the anchor (clearanceForCell).
  */
 export function placePanel(
   anchor: { x: number; y: number },
   size: Size,
   preferred: Rect,
   screen: Rect,
-  clearance: number = clearanceFor(preferred),
+  clearance: number,
   margin: number = EDGE_MARGIN,
 ): Placement {
   const inner = shrink(preferred, margin)
@@ -139,8 +128,22 @@ export function placePanel(
 /** Height (CSS pixels) the tutorial caption takes at the top of the stage: its offset, two lines, its arrow. */
 export const CAPTION_TOP_BAND = 96
 
-/** Width (CSS pixels) of the band the caption takes at the left of a low stage (hud.css gives it this width). */
+/** Widest band (CSS pixels) the caption takes at the left of a low stage. */
 export const CAPTION_SIDE_BAND = 208
+
+/** Narrowest band: room for "Lancegrass" in the caption's small type, and for Skip. */
+export const CAPTION_SIDE_BAND_MIN = 120
+
+/**
+ * Width of the caption's band at the left of a low stage: the room a square bed leaves beside itself
+ * (stage width less stage height), within CAPTION_SIDE_BAND_MIN and CAPTION_SIDE_BAND. So on a small
+ * phone on its side the caption gets narrower and taller instead of pushing the bed into tiny cells.
+ * The HUD gives the caption this width (as --band), and the shell fits the bed beside it.
+ */
+export function captionSideBand(stage: Rect): number {
+  const room = Math.floor(stage.width - stage.height)
+  return Math.max(CAPTION_SIDE_BAND_MIN, Math.min(CAPTION_SIDE_BAND, room))
+}
 
 /** A stage no taller than this is "low": a phone on its side, or a very flat window. */
 export const CAPTION_LOW_STAGE = 480
@@ -158,18 +161,19 @@ export type CaptionDock = 'top' | 'side'
  */
 export function captionDock(stage: Rect): CaptionDock {
   if (stage.height > CAPTION_LOW_STAGE) return 'top'
-  const beside = Math.min(stage.width - CAPTION_SIDE_BAND, stage.height)
+  const beside = Math.min(stage.width - captionSideBand(stage), stage.height)
   const below = Math.min(stage.width, stage.height - CAPTION_TOP_BAND)
   return beside > below ? 'side' : 'top'
 }
 
 /** The part of the stage the caption leaves free for the bed. */
 export function stageBesideCaption(stage: Rect): Rect {
+  const band = captionSideBand(stage)
   return captionDock(stage) === 'side'
     ? {
-        x: stage.x + CAPTION_SIDE_BAND,
+        x: stage.x + band,
         y: stage.y,
-        width: Math.max(0, stage.width - CAPTION_SIDE_BAND),
+        width: Math.max(0, stage.width - band),
         height: stage.height,
       }
     : {

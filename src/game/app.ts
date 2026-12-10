@@ -8,13 +8,13 @@
  */
 import type { AudioEngine } from '../audio/types.ts'
 import { LEVELS, levelById } from '../data/levels.ts'
-import { cellCentreToScreen, fitCamera, gridToScreen, type Camera } from '../render/camera.ts'
+import { cellCentreToScreen, gridToScreen, type Camera } from '../render/camera.ts'
 import type { Renderer, ViewState } from '../render/types.ts'
 import { plantById } from '../sim/index.ts'
 import type { Command } from '../sim/types.ts'
 import { nextSpeed, SPEEDS } from '../ui/format.ts'
-import { stageBesideCaption } from '../ui/place.ts'
 import type { Hud, HudHandlers, Screen } from '../ui/types.ts'
+import { fitField } from './fit.ts'
 import type { GameHook, GameState, StartOptions } from './hook.ts'
 import { createInput, type Input } from './input.ts'
 import {
@@ -30,15 +30,7 @@ import {
 import { bugsLeft, menuScreen, playScreen, type ResultMeta, type UiState } from './screen.ts'
 import { createSession, type Outcome, type Session } from './session.ts'
 
-/** Room left around the field, in cells: burrows and the apple's leaf poke out of the bed. */
-const CAMERA_MARGIN = 0.6
 const MAX_PIXEL_RATIO = 3
-/**
- * Cells are never shrunk below this share of their free size to make room for the tutorial caption. On
- * a screen too small for that the bed stays put and the caption lies over its edge; the bubble lets taps
- * through there (hud.css), so it still blocks nothing.
- */
-const MIN_TUTORIAL_SHRINK = 0.8
 /** A window that has been out of focus this long pauses the game (a hidden tab pauses at once). */
 const BLUR_PAUSE_MS = 1500
 /** Longest stretch of real time one frame may stand for. */
@@ -79,7 +71,10 @@ export function createApp(parts: AppParts): App {
   let resultMeta: ResultMeta | null = null
   let speed = 1
   let lastFrame: number | null = null
+  /** When the window lost focus during a level, or null. Only a level in play is paused by it. */
   let blurredAt: number | null = null
+  /** Levels started so far, restarts included: the HUD treats each one as a fresh start. */
+  let attempts = 0
   let sized = ''
 
   const motion = win.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : null
@@ -124,6 +119,9 @@ export function createApp(parts: AppParts): App {
     const tutorial = options.tutorial ?? (id === TUTORIAL_LEVEL && !save.tutorialDone)
     const seed = options.seed ?? 1 + Math.floor(Math.random() * 0x7fffffff)
     resultMeta = null
+    attempts += 1
+    // a blur from before the level (on the menu, or in the last one) is not this level's business
+    blurredAt = null
     session = createSession(
       level,
       { seed, tutorial, speed },
@@ -140,6 +138,7 @@ export function createApp(parts: AppParts): App {
   function toMenu(): void {
     session = null
     resultMeta = null
+    blurredAt = null
     input.reset()
     audio.resume()
   }
@@ -223,20 +222,7 @@ export function createApp(parts: AppParts): App {
 
   function camera(): Camera | null {
     if (!session) return null
-    const { cols, rows } = session.world
-    const rect = hud.fieldRect()
-    const free = fitCamera(cols, rows, rect, { margin: CAMERA_MARGIN })
-    if (!session.hasTutorial) return free
-    // The caption bubble hangs from the top of the stage, or stands at its left when the stage is low
-    // (the HUD asks the same captionDock). Where the bed would reach under it, the level is fitted
-    // clear of it instead (for the whole attempt, so the bed never jumps), unless that would make the
-    // cells much smaller.
-    const clear = stageBesideCaption(rect)
-    const bedLeft = free.originX - CAMERA_MARGIN * free.cell
-    const bedTop = free.originY - CAMERA_MARGIN * free.cell
-    if (bedLeft >= clear.x && bedTop >= clear.y) return free
-    const fitted = fitCamera(cols, rows, clear, { margin: CAMERA_MARGIN })
-    return fitted.cell >= free.cell * MIN_TUTORIAL_SHRINK ? fitted : free
+    return fitField(session.world.cols, session.world.rows, hud.fieldRect(), session.hasTutorial)
   }
 
   const input: Input = createInput(win, {
@@ -267,12 +253,16 @@ export function createApp(parts: AppParts): App {
       armed: s.armed,
       selected: s.selected,
       // no anchor while paused: the panel would show through under the paused sheet (it is back on Resume)
-      selectionAnchor: selected && cam && !s.clock.paused ? cellCentreToScreen(cam, selected.cell) : null,
+      selectionAnchor:
+        selected && cam && !s.clock.paused
+          ? { ...cellCentreToScreen(cam, selected.cell), cell: cam.cell }
+          : null,
       speed: s.clock.speed,
       paused: s.clock.paused,
       muted: save.muted,
       toast: s.toast,
       caption: s.caption(),
+      attempt: attempts,
     }
   }
 
@@ -344,7 +334,8 @@ export function createApp(parts: AppParts): App {
     }
   })
   win.addEventListener('blur', () => {
-    blurredAt = win.performance.now()
+    // on the menu or a result sheet there is nothing to pause; startLevel forgets any older blur
+    if (live()) blurredAt = win.performance.now()
   })
   win.addEventListener('focus', () => {
     blurredAt = null

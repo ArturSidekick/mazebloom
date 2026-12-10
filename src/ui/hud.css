@@ -396,6 +396,8 @@
   font-weight: 800;
   line-height: 1.4;
   text-align: center;
+  /* above the ring of a pointed control (.is-pointed::after), which is painted after it */
+  z-index: 2;
 }
 
 .mb-key:empty {
@@ -619,6 +621,92 @@
   font-size: 16px;
 }
 
+/* the level is over: no longer a button at all, just a flat paper label saying how it ended */
+.mb-call[data-kind='over'] {
+  transform: none;
+  border-style: dashed;
+  box-shadow: none;
+  background: var(--cream-dark);
+  color: var(--ink);
+}
+
+/* A crowded tray (tray.ts decides): more than four plants stand in two rows of --plant-cols, and more
+   than two bonuses get a row of their own, with the Call button under them. Smaller cards, the same
+   44 px minimum. A lifted (armed) card rises less, so it stays clear of the row above. */
+.mb-tray[data-plant-rows='2'] .mb-tray__plants {
+  display: grid;
+  grid-template-columns: repeat(var(--plant-cols, 4), minmax(0, 1fr));
+  gap: 8px 5px;
+}
+
+.mb-tray[data-plant-rows='2'] .mb-plant {
+  max-width: none;
+  min-height: 56px;
+  padding: 2px 2px 3px;
+}
+
+/* a long name gets a smaller face, and a second line rather than an ellipsis */
+.mb-tray[data-plant-rows='2'] .mb-card__name {
+  font-size: 10.5px;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
+  white-space: normal;
+}
+
+.mb-tray[data-plant-rows='2'] .mb-card__icon {
+  width: 26px;
+  height: 26px;
+}
+
+.mb-tray[data-plant-rows='2'] .mb-card.is-armed {
+  transform: translateY(-5px);
+  box-shadow:
+    0 0 0 3px var(--sprout),
+    0 calc(var(--lift) + 5px) 0 var(--ink);
+}
+
+.mb-tray[data-many-tools] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'plants' 'tools' 'call';
+  gap: 6px;
+  padding-top: 8px;
+  padding-bottom: calc(7px + env(safe-area-inset-bottom));
+}
+
+.mb-tray[data-many-tools] .mb-tray__tools {
+  justify-content: center;
+}
+
+.mb-tray[data-many-tools] .mb-tray__bonuses {
+  gap: 5px;
+}
+
+.mb-tray[data-many-tools] .mb-bonus {
+  width: 52px;
+  min-height: 50px;
+  padding: 2px 3px;
+}
+
+.mb-tray[data-many-tools] .mb-bonus__icon,
+.mb-tray[data-many-tools] .mb-bonus__icon canvas {
+  width: 30px;
+  height: 30px;
+}
+
+/* the Call button runs the width of the tray: what the wave brings stands in a line under the title */
+.mb-tray[data-many-tools] .mb-call {
+  gap: 3px;
+  min-height: 52px;
+  padding: 4px 6px;
+}
+
+.mb-tray[data-many-tools] .mb-call__chips {
+  flex-flow: row wrap;
+  justify-content: center;
+}
+
 /* the control a tutorial caption points at */
 .is-pointed::after {
   content: '';
@@ -793,21 +881,92 @@
   gap: 8px;
 }
 
+/* more than three attackers to grow into: compact rows, as many to a line as fit */
+.mb-sel__options[data-many] {
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  grid-auto-flow: row;
+  gap: 6px;
+}
+
 .mb-grow {
   flex-direction: column;
   gap: 0;
   min-width: 0;
   min-height: 78px;
-  padding: 4px 2px;
+  padding: 4px 3px;
   --lift: 3px;
   background: var(--sprout);
   font-size: 12px;
+  line-height: 1.1;
+  /* a long name wraps onto a second line instead of being cut */
+  white-space: normal;
+}
+
+.mb-grow > canvas {
+  width: 32px;
+  height: 32px;
 }
 
 .mb-grow__name {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+  text-align: center;
+  text-wrap: balance;
+}
+
+/* why it is off ("Need 15 more dew"), where the price was: full ink, while the rest of the option fades */
+.mb-grow__note {
+  max-width: 100%;
+  margin-top: 1px;
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.1;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.mb-grow:disabled {
+  opacity: 1;
+  background: var(--cream-dark);
+}
+
+.mb-grow:disabled > :not(.mb-grow__note) {
+  opacity: 0.5;
+}
+
+.mb-sel__options[data-many] .mb-grow {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  grid-template-areas: 'icon name' 'icon cost';
+  align-content: center;
+  justify-items: start;
+  column-gap: 5px;
+  min-height: 48px;
+  padding: 4px 5px;
+}
+
+.mb-sel__options[data-many] .mb-grow > canvas {
+  grid-area: icon;
+  width: 22px;
+  height: 22px;
+}
+
+.mb-sel__options[data-many] .mb-grow__name {
+  grid-area: name;
+  font-size: 11.5px;
+  letter-spacing: -0.01em;
+  text-align: left;
+}
+
+.mb-sel__options[data-many] .mb-cost {
+  grid-area: cost;
+}
+
+.mb-sel__options[data-many] .mb-grow__note {
+  grid-area: cost;
+  text-align: left;
 }
 
 /* selling sits apart, under a dashed fold, so it is never hit for a Grow */
@@ -980,10 +1139,10 @@
 }
 
 /* A low, wide stage (a phone on its side) has no room above the bed: the caption stands in a band at
-   the left, beside it (captionDock in place.ts decides; the band is CAPTION_SIDE_BAND wide). */
+   the left, beside it (captionDock and captionSideBand in place.ts decide; the HUD sets --band). */
 .mb-caption[data-dock='side'] {
   right: auto;
-  width: 208px;
+  width: var(--band, 208px);
   padding: 0 6px 0 10px;
   justify-content: flex-start;
 }
@@ -999,6 +1158,22 @@
 .mb-caption[data-dock='side'] .mb-bubble__text {
   padding: 2px 4px 0;
   font-size: 16px;
+}
+
+/* the narrow band of the smallest phones on their side: smaller type, so the words still fit a line */
+.mb-caption[data-narrow] {
+  padding: 0 4px 0 6px;
+}
+
+.mb-caption[data-narrow] .mb-bubble {
+  padding: 8px 7px 9px;
+}
+
+.mb-caption[data-narrow] .mb-bubble__text {
+  padding: 0 1px;
+  font-size: 14px;
+  line-height: 1.22;
+  overflow-wrap: anywhere;
 }
 
 .mb-bubble__arrow {
@@ -1375,6 +1550,13 @@
     grid-template-columns: 1fr 1fr;
   }
 
+  /* a crowded tray takes a wider column, so that the plants keep their two rows; the bed is limited
+     by the height of a low screen, not by its width, so it loses nothing */
+  .mb-tray[data-plant-rows='2'],
+  .mb-tray[data-many-tools] {
+    width: calc(360px + env(safe-area-inset-right));
+  }
+
   .mb-plant {
     max-width: none;
     min-height: 60px;
@@ -1428,6 +1610,16 @@
     padding: 4px 0;
     font-size: 11.5px;
     letter-spacing: -0.01em;
+  }
+
+  /* many attackers to grow into on a low screen: a wider panel with three to a row, and without the
+     blurb (the tray card's label says the same), so that it still fits beside the plant */
+  .mb-sel:has(.mb-sel__options[data-many]) {
+    width: min(400px, calc(100% - 16px));
+  }
+
+  .mb-sel:has(.mb-sel__options[data-many]) .mb-sel__blurb {
+    display: none;
   }
 
   /* the result sheet lies on its side: the story on the left, the buttons on the right */
@@ -1499,6 +1691,14 @@
   .mb-levels {
     margin-top: 8px;
     padding-right: 54px;
+  }
+}
+
+/* the lowest phones on their side (568 x 320): every pixel of height is a bigger cell */
+@media (max-height: 340px) and (orientation: landscape) {
+  .mb-top {
+    padding-top: calc(2px + env(safe-area-inset-top));
+    padding-bottom: 3px;
   }
 }
 
@@ -1632,6 +1832,66 @@
 
   .mb-call:disabled .mb-call__title {
     font-size: 19px;
+  }
+
+  /* a crowded tray: the plants in a block of two rows, the bonuses and the Call button stacked beside it */
+  .mb-tray[data-plant-rows='2'],
+  .mb-tray[data-many-tools] {
+    grid-template-columns: auto minmax(250px, auto);
+    grid-template-areas: 'plants tools' 'plants call';
+    gap: 10px 16px;
+    padding: 12px 14px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-tray__plants {
+    gap: 8px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-plant {
+    width: 96px;
+    min-height: 84px;
+    padding: 4px 3px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-card__icon {
+    width: 38px;
+    height: 38px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-card__name {
+    font-size: 11.5px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-tray__tools,
+  .mb-tray[data-many-tools] .mb-tray__tools {
+    justify-content: center;
+  }
+
+  .mb-tray[data-many-tools] .mb-tray__bonuses {
+    gap: 6px;
+  }
+
+  .mb-tray[data-many-tools] .mb-bonus {
+    width: 70px;
+    min-height: 74px;
+    padding: 3px;
+  }
+
+  .mb-tray[data-many-tools] .mb-bonus .mb-card__name {
+    font-size: 11.5px;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .mb-tray[data-many-tools] .mb-bonus__icon,
+  .mb-tray[data-many-tools] .mb-bonus__icon canvas {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-call,
+  .mb-tray[data-many-tools] .mb-call {
+    min-height: 76px;
   }
 
   .mb-toast {

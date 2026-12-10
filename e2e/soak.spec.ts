@@ -93,7 +93,11 @@ interface Tally {
 }
 
 test('the frame loop at 3x fights two waves to the same end as stepping them by hand', async ({ page }) => {
+  // Fake time: Playwright's clock drives the frames, so what is checked is ticks per second of game
+  // time, however fast the machine runs the test.
+  await page.clock.install()
   await boot(page)
+  await page.clock.pauseAt(Date.now() + 1000)
   // The tutorial's build (a wall and one Lancegrass): wave 1 is stopped, wave 2 leaks. A bite freezes
   // the frame loop for a moment and frames vary in length; neither may change what happens.
   const setUp = (): void => {
@@ -129,19 +133,29 @@ test('the frame loop at 3x fights two waves to the same end as stepping them by 
   expect(byHand.waves[0]!.kills).toBeGreaterThan(0)
   expect(byHand.waves[1]!.bites).toBeLessThan(20)
 
-  // the same again, left to requestAnimationFrame
+  // the same again, left to requestAnimationFrame: 60 Hz frames, with now and then a long one (a jump
+  // of the clock fires a single frame that stands for all of it)
   await page.evaluate(setUp)
-  const started = Date.now()
   const byLoop: Tally[] = []
+  let fakeMs = 0
   for (let wave = 0; wave < 2; wave++) {
     await page.evaluate(() => window.__game.command({ type: 'call' }))
-    await expect.poll(async () => (await page.evaluate(tally)).wave, { timeout: 30_000 }).toBe(wave + 1)
+    for (let step = 0; (await page.evaluate(tally)).wave < wave + 1; step++) {
+      expect(fakeMs, 'fake time for two waves').toBeLessThan(120_000)
+      if (step % 3 === 2) {
+        await page.clock.fastForward(70)
+        fakeMs += 70
+      } else {
+        await page.clock.runFor(100)
+        fakeMs += 100
+      }
+    }
     byLoop.push(await page.evaluate(tally))
   }
-  const seconds = (Date.now() - started) / 1000
   expect(byLoop).toEqual(byHand.waves)
-  // and it ran at about three times real time: the fight is byHand.ticks at 60 a second
-  const ideal = byHand.ticks / 60 / 3
-  expect(seconds).toBeGreaterThan(ideal * 0.9)
-  expect(seconds).toBeLessThan(ideal * 2.5 + 3)
+  // and it ran at three times game speed: the fight is byHand.ticks at 180 a second, plus the bites'
+  // short freezes and the 100 ms steps this loop looks in
+  const ideal = (byHand.ticks / 60 / 3) * 1000
+  expect(fakeMs).toBeGreaterThanOrEqual(ideal - 100)
+  expect(fakeMs).toBeLessThan(ideal * 1.15 + 1000)
 })

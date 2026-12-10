@@ -139,6 +139,7 @@ describe('the Call button', () => {
   it('offers the next wave in calm', () => {
     const hud = {
       call: { kind: 'call', enabled: true, bonus: 0 },
+      phase: 'calm',
       bugsLeft: 0,
       waveNumber: 3,
       nextWave: wave,
@@ -150,6 +151,7 @@ describe('the Call button', () => {
   it('offers a rush with its bonus', () => {
     const hud = {
       call: { kind: 'rush', enabled: true, bonus: 15 },
+      phase: 'wave',
       bugsLeft: 6,
       waveNumber: 4,
       nextWave: wave,
@@ -161,6 +163,7 @@ describe('the Call button', () => {
   it('counts the bugs left while fighting', () => {
     const hud = {
       call: { kind: 'fighting', enabled: false, bonus: 0 },
+      phase: 'wave',
       bugsLeft: 12,
       waveNumber: 4,
       nextWave: wave,
@@ -169,15 +172,17 @@ describe('the Call button', () => {
     expect(callAria(hud)).toBe('12 bugs left')
   })
 
-  it('says so when no wave is left', () => {
-    const hud = {
-      call: { kind: 'call', enabled: false, bonus: 0 },
-      bugsLeft: 0,
+  it('says how the level ended once it is over, never "No waves left"', () => {
+    const over = {
+      call: { kind: 'over', enabled: false, bonus: 0 },
+      bugsLeft: 3,
       waveNumber: 6,
       nextWave: null,
     } as const
-    expect(callTitle(hud)).toBe('No waves left')
-    expect(callAria(hud)).toBe('No waves left')
+    expect(callTitle({ ...over, phase: 'won' })).toBe('Level won')
+    expect(callAria({ ...over, phase: 'won' })).toBe('Level won')
+    expect(callTitle({ ...over, phase: 'lost' })).toBe('Level lost')
+    expect(callAria({ ...over, phase: 'lost' })).toBe('Level lost')
   })
 })
 

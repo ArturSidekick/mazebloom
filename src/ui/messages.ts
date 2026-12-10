@@ -15,7 +15,7 @@ import {
   textSetter,
 } from './dom.ts'
 import { glyph } from './icons.ts'
-import { arrowToward, captionDock } from './place.ts'
+import { arrowToward, captionDock, captionSideBand } from './place.ts'
 import type { HudHandlers, PlayingHud } from './types.ts'
 
 export interface Toast {
@@ -64,6 +64,9 @@ function rectOf(node: Element): Rect {
   return { x: r.left, y: r.top, width: r.width, height: r.height }
 }
 
+/** A side band narrower than this gets the caption's compact type (hud.css). */
+const NARROW_BAND = 170
+
 export interface Caption {
   root: HTMLElement
   /**
@@ -88,6 +91,8 @@ export function createCaption(handlers: HudHandlers): Caption {
   const setText = textSetter(text)
   const setSkipHidden = hiddenSetter(skip)
   const setDock = attrSetter(root, 'data-dock')
+  const setBand = styleSetter(root, '--band')
+  const setNarrow = attrSetter(root, 'data-narrow')
   const setEdge = attrSetter(bubble, 'data-arrow')
   const setOffset = styleSetter(bubble, '--arrow')
   let lastId: number | null = null
@@ -121,8 +126,13 @@ export function createCaption(handlers: HudHandlers): Caption {
       const nextKey = `${layout}|${caption.id}|${caption.text}|${caption.canSkip}|${aim ? (aim.dataset.plant ?? aim.dataset.bonus ?? 'call') : ''}`
       if (nextKey !== aimKey) {
         aimKey = nextKey
-        // first where the bubble stands (hud.css reads this), then the arrow, measured where it stands
-        setDock(captionDock(stage))
+        // first where the bubble stands and how wide its band is (hud.css reads these), then the arrow,
+        // measured where it stands
+        const dock = captionDock(stage)
+        const band = captionSideBand(stage)
+        setDock(dock)
+        setBand(dock === 'side' ? `${band}px` : '')
+        setNarrow(dock === 'side' && band < NARROW_BAND ? '' : null)
         if (aim) {
           const found = arrowToward(rectOf(bubble), rectOf(aim))
           setEdge(found.edge)

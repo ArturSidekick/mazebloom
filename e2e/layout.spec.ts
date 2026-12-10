@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { LEVELS } from '../src/data/levels.ts'
 import { fitCamera } from '../src/render/camera.ts'
+import type { PlantId } from '../src/sim/types.ts'
 import {
   cellPoint,
   boot,
@@ -19,7 +20,7 @@ import {
  * Layout of the real game (the HUD's own review page is checked in hud.spec.ts): at every size nothing
  * leaves the screen, the tray can be hit with a thumb, and every cell of every level can be seen and
  * pressed. The desktop project checks 1280 x 800; the mobile project checks a small phone, a common
- * phone, and a phone on its side.
+ * phone, and phones on their side down to a 568 x 320 one.
  */
 
 type Size = { width: number; height: number }
@@ -30,10 +31,19 @@ const PHONES: Size[] = [
   { width: 390, height: 844 },
   { width: 844, height: 390 },
 ]
+/** Small phones on their side, where the tutorial caption has the least room beside the bed. */
+const SMALL_LANDSCAPE: Size[] = [
+  { width: 568, height: 320 },
+  { width: 640, height: 360 },
+  { width: 667, height: 375 },
+]
 /** The same margin the shell fits the bed with (CAMERA_MARGIN in src/game/app.ts). */
 const CAMERA_MARGIN = 0.6
 
 const sizesFor = (project: string): Size[] => (project === 'mobile' ? PHONES : DESKTOP)
+/** Every size the sweep of all levels looks at. */
+const allSizesFor = (project: string): Size[] =>
+  project === 'mobile' ? [...PHONES, ...SMALL_LANDSCAPE] : DESKTOP
 const label = (size: Size): string => `${size.width}x${size.height}`
 
 /** Resizes, then waits until the HUD and the camera have settled on the new size. */
@@ -182,7 +192,7 @@ test('nothing overflows, the tray fits a thumb, and every cell of every level is
   page,
 }, testInfo) => {
   await boot(page)
-  for (const size of sizesFor(testInfo.project.name)) {
+  for (const size of allSizesFor(testInfo.project.name)) {
     for (const level of LEVELS) {
       // First Furrow is looked at twice: plain, and with the tutorial caption over the stage
       for (const tutorial of level.id === 'first-furrow' ? [false, true] : [false]) {
@@ -214,6 +224,50 @@ test('nothing overflows, the tray fits a thumb, and every cell of every level is
         }
       }
     }
+  }
+})
+
+test('every tutorial caption leaves every cell free, down to a 568 x 320 phone on its side', async ({
+  page,
+}, testInfo) => {
+  await boot(page)
+  for (const size of [...allSizesFor(testInfo.project.name), { width: 740, height: 360 }]) {
+    await page.setViewportSize(size)
+    await start(page, 'first-furrow', { tutorial: true })
+    await tellGrid(page, 'first-furrow')
+    // Every caption a calm shows, each of its own length. The player does what the caption asks: the
+    // pointed plant on the pulsing cell, else the wave is called and played out.
+    const seenCaptions: string[] = []
+    for (let i = 0; i < 12; i++) {
+      await resize(page, size)
+      const seen = await inspect(page)
+      if (seen.caption === null) break
+      const at = `${label(size)} "${seen.caption}"`
+      seenCaptions.push(seen.caption)
+      expect.soft(seen.underCaption, `${at}: cells under the caption`).toEqual([])
+      expect.soft(seen.underHud, `${at}: cells under the HUD`).toEqual([])
+      expect.soft(seen.outside, `${at}: outside the viewport`).toEqual([])
+      expect.soft(seen.small, `${at}: buttons under 44 px`).toEqual([])
+      expect(seen.cell, `${at}: cell size`).toBeGreaterThanOrEqual(24)
+      const pointed = await page
+        .locator('.mb-plant.is-pointed')
+        .getAttribute('data-plant', { timeout: 100 })
+        .catch(() => null)
+      await page.evaluate(
+        (plant) => {
+          const game = window.__game
+          const s = game.state()
+          const hint = s.hints[0]
+          const free = hint && !s.plants.some((p) => p.x === hint.x && p.y === hint.y)
+          game.command(plant && free ? { type: 'place', plant, x: hint.x, y: hint.y } : { type: 'call' })
+          game.advance(1)
+          while (game.state().phase === 'wave') game.advance(20)
+        },
+        pointed as PlantId | null,
+      )
+    }
+    // the opening alone has three captions
+    expect(new Set(seenCaptions).size, label(size)).toBeGreaterThanOrEqual(3)
   }
 })
 

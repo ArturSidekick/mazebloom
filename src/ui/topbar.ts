@@ -68,7 +68,12 @@ export function createTopBar(handlers: HudHandlers): TopBar {
   const speedText = el('span', 'mb-num')
   const speed = button('mb-round mb-speed', speedText)
   let currentSpeed = 1
-  speed.addEventListener('click', () => handlers.setSpeed(nextSpeed(currentSpeed)))
+  // Step from the speed just asked for, not the one the last frame showed: two presses inside one frame
+  // must step twice. The next frame overwrites it with what the shell really runs.
+  speed.addEventListener('click', () => {
+    currentSpeed = nextSpeed(currentSpeed)
+    handlers.setSpeed(currentSpeed)
+  })
   const sound = soundButton(handlers)
 
   const root = el(

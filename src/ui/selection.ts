@@ -11,6 +11,7 @@ import {
   decorative,
   disabledSetter,
   el,
+  fluid,
   hiddenSetter,
   playOnce,
   styleSetter,
@@ -18,19 +19,18 @@ import {
 } from './dom.ts'
 import { listKey } from './format.ts'
 import { glyph } from './icons.ts'
-import { clearanceFor, placePanel } from './place.ts'
+import { clearanceForCell, placePanel } from './place.ts'
 import type { HudHandlers, SelectionInfo } from './types.ts'
 
 export interface SelectionPanel {
   root: HTMLElement
   /**
-   * `field` is the whole free field; `free` is the part of it the panel should keep to (the field less
-   * the tutorial caption, while one shows). `origin` is the viewport position of the HUD root; `layout`
-   * changes whenever sizes may have.
+   * `free` is the part of the field the panel should keep to (the field less the tutorial caption, while
+   * one shows). `origin` is the viewport position of the HUD root; `layout` changes whenever sizes may
+   * have.
    */
   update(
     selection: SelectionInfo | null,
-    field: Rect,
     free: Rect,
     screen: Rect,
     origin: { x: number; y: number },
@@ -56,6 +56,8 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
   const blurb = el('p', 'mb-sel__blurb')
 
   const options = el('div', 'mb-sel__options')
+  // up to three options stand side by side as cards; more become a list of compact rows
+  const setMany = attrSetter(options, 'data-many')
   const grow = el('div', 'mb-sel__grow', el('span', 'mb-sel__label', 'Grow into'), options)
 
   const note = el('p', 'mb-sel__note')
@@ -104,18 +106,20 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
   function growButton(into: PlantId): GrowButton {
     const label = el('span', 'mb-grow__name')
     const cost = el('span', 'mb-num')
-    const node = button(
-      'mb-btn mb-grow',
-      decorative(plantIcon(into, 32)),
-      label,
-      el('span', 'mb-cost', decorative(dewIcon(14)), cost),
-    )
+    const price = el('span', 'mb-cost', decorative(dewIcon(14)), cost)
+    // Why the option is off ("Need 15 more dew"): the dimming alone would not say. It stands where the
+    // price was, so the panel does not grow taller when a note appears; the price stays in the label.
+    const why = el('span', 'mb-grow__note')
+    const node = button('mb-btn mb-grow', decorative(fluid(plantIcon(into, 32))), label, price, why)
     node.dataset.grow = into
     node.addEventListener('click', () => {
       if (current) handlers.grow(current.plantId, into)
     })
     const setText = textSetter(label)
     const setCost = textSetter(cost)
+    const setWhy = textSetter(why)
+    const setWhyHidden = hiddenSetter(why)
+    const setPriceHidden = hiddenSetter(price)
     const setDisabled = disabledSetter(node)
     const setAria = attrSetter(node, 'aria-label')
     return {
@@ -123,8 +127,12 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
       update(option) {
         setText(option.name)
         setCost(String(option.cost))
+        setWhy(option.note)
+        setWhyHidden(option.note === '')
+        setPriceHidden(option.note !== '')
         setDisabled(!option.enabled)
-        setAria(`Grow into ${option.name} for ${option.cost} dew`)
+        const why = option.note ? `. ${option.note}` : ''
+        setAria(`Grow into ${option.name} for ${option.cost} dew${why}`)
       },
     }
   }
@@ -136,7 +144,7 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
 
   return {
     root,
-    update(selection, field, free, screen, origin, layout) {
+    update(selection, free, screen, origin, layout) {
       const opened = selection !== null && selection.plantId !== current?.plantId
       current = selection
       setHidden(selection === null)
@@ -163,6 +171,7 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
           if (!growButtons.has(g.into)) growButtons.set(g.into, growButton(g.into))
         }
         options.replaceChildren(...selection.grow.map((g) => growButtons.get(g.into)!.root))
+        setMany(selection.grow.length > 3 ? '' : null)
       }
       for (const g of selection.grow) growButtons.get(g.into)!.update(g)
       setGrowHidden(selection.grow.length === 0)
@@ -178,7 +187,8 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
         selection.name,
         selection.role,
         selection.blurb,
-        growKey,
+        // a name or a note can wrap onto another line, so they change the panel's size too
+        listKey(selection.grow.map((g) => `${g.into}:${g.name}:${g.cost}:${g.note}`)),
         selection.sell.note,
         selection.sell.refund,
       ])
@@ -187,8 +197,13 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
         width = root.offsetWidth
         height = root.offsetHeight
       }
-      // the clearance is the cell's, and the cell was fitted to the whole field
-      const spot = placePanel(selection.anchor, { width, height }, free, screen, clearanceFor(field))
+      const spot = placePanel(
+        selection.anchor,
+        { width, height },
+        free,
+        screen,
+        clearanceForCell(selection.anchor.cell),
+      )
       setTransform(`translate(${Math.round(spot.x - origin.x)}px, ${Math.round(spot.y - origin.y)}px)`)
       setSide(spot.side)
       setTail(`${Math.round(spot.tail)}px`)

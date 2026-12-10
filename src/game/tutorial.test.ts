@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LEVELS } from '../data/levels.ts'
-import { createWorld, step } from '../sim/index.ts'
+import { checkGrow, createWorld, step } from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
 import {
   activeStep,
@@ -175,6 +175,46 @@ describe('the tutorial engine', () => {
     act(world, state, [{ type: 'call' }])
     expect(current(state)).not.toBe('grow')
     expect(state.finished[3]).toBe(true)
+  })
+
+  it('does not ask for a Grow the player cannot pay for, and ends when they spend the dew', () => {
+    /** Walls on free cells until no Grow of the wall on (4, 4) is affordable; the sim says what is. */
+    const drain = (world: World, tutorial: TutorialState | null): void => {
+      for (let i = 0; i < world.cols * world.rows; i++) {
+        if (!LEVEL.plants.some((into) => checkGrow(world, 4, 4, into).ok)) return
+        const command: Command = {
+          type: 'place',
+          plant: 'bramblet',
+          x: i % world.cols,
+          y: Math.floor(i / world.cols),
+        }
+        if (tutorial) act(world, tutorial, [command])
+        else step(world, [command])
+      }
+    }
+    const opening: Command[] = [
+      { type: 'place', plant: 'bramblet', x: 4, y: 4 },
+      { type: 'place', plant: 'lancegrass', x: 3, y: 5 },
+      { type: 'call' },
+    ]
+
+    // short of dew when the calm begins: the step never comes up
+    const short = fresh()
+    act(short.world, short.state, opening)
+    while (short.world.phase === 'wave') step(short.world, [])
+    drain(short.world, null)
+    expect(checkGrow(short.world, 4, 4, 'lancegrass').reason).toBe('dew')
+    act(short.world, short.state)
+    expect(current(short.state)).toBeNull()
+
+    // the dew spent while the step is up: it ends rather than ask for the impossible
+    const spent = fresh()
+    act(spent.world, spent.state, opening)
+    playOut(spent.world, spent.state, new Set())
+    expect(current(spent.state)).toBe('grow')
+    drain(spent.world, spent.state)
+    expect(checkGrow(spent.world, 4, 4, 'lancegrass').reason).toBe('dew')
+    expect(current(spent.state)).not.toBe('grow')
   })
 
   it('points the spray out even to a player who sprayed in wave 1, and ends when they spray again', () => {

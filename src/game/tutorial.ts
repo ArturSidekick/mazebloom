@@ -9,7 +9,7 @@
  * start condition holds. A step whose moment never comes (no crowd to spray) is passed over, not waited
  * for, and may still come up later.
  */
-import { plantAtCell } from '../sim/index.ts'
+import { checkGrow, plantAtCell } from '../sim/index.ts'
 import type { Cell, World } from '../sim/types.ts'
 import type { Armed } from '../render/types.ts'
 import type { UiTarget } from '../ui/types.ts'
@@ -85,6 +85,11 @@ function wallOn(world: World, x: number, y: number): boolean {
   return plantAtCell(world, x, y)?.kind === 'bramblet'
 }
 
+/** Could the plant on (x, y) grow into something right now (dew and all)? */
+function canGrowNow(world: World, x: number, y: number): boolean {
+  return world.level.plants.some((into) => checkGrow(world, x, y, into).ok)
+}
+
 /** First Furrow: the fence has gaps at rows 1, 4 and 8, and the trail runs straight through (4, 4). */
 export const FIRST_FURROW_TUTORIAL: TutorialStep[] = [
   {
@@ -114,9 +119,10 @@ export const FIRST_FURROW_TUTORIAL: TutorialStep[] = [
     id: 'grow',
     caption: 'Walls can grow. Tap it, then Grow.',
     hint: [{ x: 4, y: 4 }],
-    // only where the wall of step one still stands: there is nothing to point at otherwise
-    start: ({ world }) => inCalm(world, 1) && wallOn(world, 4, 4),
-    done: ({ world }) => !inCalm(world, 1) || !wallOn(world, 4, 4),
+    // only where the wall of step one still stands, and only while the player can pay for a Grow:
+    // an instruction that cannot be followed would only puzzle (found in a playthrough)
+    start: ({ world }) => inCalm(world, 1) && wallOn(world, 4, 4) && canGrowNow(world, 4, 4),
+    done: ({ world }) => !inCalm(world, 1) || !wallOn(world, 4, 4) || !canGrowNow(world, 4, 4),
   },
   {
     id: 'spray',

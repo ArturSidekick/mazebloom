@@ -32,6 +32,16 @@ import {
 } from './format.ts'
 import type { HudHandlers, PlayingHud, TrayBonus, TrayPlant, UiTarget } from './types.ts'
 
+/** Most plants that stand in one row of the tray; more go in two rows. */
+export const MAX_PLANTS_IN_A_ROW = 4
+/** Most bonuses that share a row with the Call button; more get a row of their own. */
+export const MAX_ROOMY_BONUSES = 2
+
+/** How many rows the tray's plants take. */
+export function trayPlantRows(plants: number): number {
+  return plants > MAX_PLANTS_IN_A_ROW ? 2 : 1
+}
+
 export interface Tray {
   root: HTMLElement
   update(hud: PlayingHud): void
@@ -225,6 +235,11 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
   const bonusState = { key: '\u0000' }
   const setPlantCount = attrSetter(root, 'data-plants')
   const setBonusCount = attrSetter(root, 'data-bonuses')
+  // A tray is laid out for up to four plants and two bonuses. Past that (the full game has up to eight
+  // and five), hud.css packs the plants in two rows and gives the bonuses a row of their own.
+  const setPlantRows = attrSetter(root, 'data-plant-rows')
+  const setPlantCols = styleSetter(root, '--plant-cols')
+  const setManyTools = attrSetter(root, 'data-many-tools')
 
   // insect icons are kept by burrow and species, so a new wave reuses the canvases it can
   const insectIcons = new Map<string, HTMLCanvasElement>()
@@ -264,6 +279,10 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
       }
       setPlantCount(String(hud.plants.length))
       setBonusCount(String(hud.bonuses.length))
+      const rows = trayPlantRows(hud.plants.length)
+      setPlantRows(String(rows))
+      setPlantCols(String(Math.max(1, Math.ceil(hud.plants.length / rows))))
+      setManyTools(hud.bonuses.length > MAX_ROOMY_BONUSES ? '' : null)
 
       const fill = percent(hud.jar)
       setJarNow(String(fill))
@@ -273,10 +292,11 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
       const kind = hud.call.kind
       setCallKind(kind)
       setCallTitle(callTitle(hud))
-      setCallDisabled(kind === 'fighting' || !hud.call.enabled)
+      setCallDisabled(kind === 'fighting' || kind === 'over' || !hud.call.enabled)
       setCallLabel(callAria(hud))
 
-      const showChips = kind !== 'fighting' && hud.nextWave !== null && hud.nextWave.length > 0
+      const showChips =
+        (kind === 'call' || kind === 'rush') && hud.nextWave !== null && hud.nextWave.length > 0
       setChipsHidden(!showChips)
       const nextKey = showChips ? chipsKey(hud.nextWave) : ''
       if (nextKey !== chipKey) {

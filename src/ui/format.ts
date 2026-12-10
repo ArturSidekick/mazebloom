@@ -103,20 +103,27 @@ export function chipLabel(chip: WaveChip): string {
   return `${chip.count} ${chip.name} from burrow ${chip.entrance}`
 }
 
+type CallFacts = Pick<PlayingHud, 'call' | 'phase' | 'bugsLeft' | 'waveNumber' | 'nextWave'>
+
+/** What the big button says once the level is over. */
+export function overTitle(phase: PlayingHud['phase']): string {
+  return phase === 'won' ? 'Level won' : 'Level lost'
+}
+
 /** What the big button says. */
-export function callTitle(hud: Pick<PlayingHud, 'call' | 'bugsLeft' | 'waveNumber' | 'nextWave'>): string {
+export function callTitle(hud: CallFacts): string {
+  if (hud.call.kind === 'over') return overTitle(hud.phase)
   if (hud.call.kind === 'fighting') return bugsLeftLabel(hud.bugsLeft)
   if (hud.call.kind === 'rush') return `Rush +${hud.call.bonus}`
-  if (!hud.nextWave) return 'No waves left'
   return `Call wave ${hud.waveNumber}`
 }
 
 /** The full sentence a screen reader gets for the big button. */
-export function callAria(hud: Pick<PlayingHud, 'call' | 'bugsLeft' | 'waveNumber' | 'nextWave'>): string {
+export function callAria(hud: CallFacts): string {
   const brings = hud.nextWave && hud.nextWave.length > 0 ? `: ${hud.nextWave.map(chipLabel).join(', ')}` : ''
+  if (hud.call.kind === 'over') return overTitle(hud.phase)
   if (hud.call.kind === 'fighting') return bugsLeftLabel(hud.bugsLeft)
   if (hud.call.kind === 'rush') return `Rush the next wave for ${hud.call.bonus} dew${brings}`
-  if (!hud.nextWave) return 'No waves left'
   return `Call wave ${hud.waveNumber}${brings}`
 }
 

@@ -4,6 +4,8 @@ import { PLANTS } from '../data/plants.ts'
 import { RUSH_BONUS } from '../sim/constants.ts'
 import { createWorld, hashWorld, plantAtCell, step } from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
+import { BUILDS } from '../bot/builds.ts'
+import { growNote, reasonText, SELL_NOTE_FULL, SELL_NOTE_WAVE } from './reasons.ts'
 import { defaultSave, recordWin } from './save.ts'
 import {
   bugsLeft,
@@ -12,8 +14,6 @@ import {
   playingHud,
   playScreen,
   resultInfo,
-  SELL_NOTE_FULL,
-  SELL_NOTE_WAVE,
   type UiState,
 } from './screen.ts'
 
@@ -31,6 +31,7 @@ function ui(patch: Partial<UiState> = {}): UiState {
     muted: false,
     toast: null,
     caption: null,
+    attempt: 1,
     ...patch,
   }
 }
@@ -152,8 +153,8 @@ describe('playingHud', () => {
     const world = createWorld(FIRST, 1)
     const toast = { id: 3, text: 'Not enough dew', tone: 'warn' as const }
     const caption = { id: 2, text: 'Ready? Call the wave.', target: { kind: 'call' as const }, canSkip: true }
-    const hud = playingHud(world, ui({ speed: 3, paused: true, muted: true, toast, caption }))
-    expect(hud).toMatchObject({ speed: 3, paused: true, muted: true, toast, caption })
+    const hud = playingHud(world, ui({ speed: 3, paused: true, muted: true, toast, caption, attempt: 4 }))
+    expect(hud).toMatchObject({ speed: 3, paused: true, muted: true, toast, caption, attempt: 4 })
   })
 
   it('is a pure function of the world and the UI state', () => {
@@ -162,7 +163,7 @@ describe('playingHud', () => {
     for (let i = 0; i < 200; i++) act(world)
     const state = ui({
       selected: 0,
-      selectionAnchor: { x: 100, y: 120 },
+      selectionAnchor: { x: 100, y: 120, cell: 40 },
       armed: { kind: 'bonus', bonus: 'fire' },
     })
     const before = hashWorld(world)
@@ -189,13 +190,20 @@ describe('the selection', () => {
   it('needs both a plant and a place on screen', () => {
     const { world, id } = withWall()
     expect(playingHud(world, ui({ selected: id })).selection).toBeNull()
-    expect(playingHud(world, ui({ selected: 99, selectionAnchor: { x: 1, y: 2 } })).selection).toBeNull()
-    expect(playingHud(world, ui({ selected: -1, selectionAnchor: { x: 1, y: 2 } })).selection).toBeNull()
+    expect(
+      playingHud(world, ui({ selected: 99, selectionAnchor: { x: 1, y: 2, cell: 40 } })).selection,
+    ).toBeNull()
+    expect(
+      playingHud(world, ui({ selected: -1, selectionAnchor: { x: 1, y: 2, cell: 40 } })).selection,
+    ).toBeNull()
   })
 
   it('a wall planted this calm: full refund, and what it can grow into', () => {
     const { world, id } = withWall()
-    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 300, y: 200 } })).selection
+    const sel = playingHud(
+      world,
+      ui({ selected: id, selectionAnchor: { x: 300, y: 200, cell: 52 } }),
+    ).selection
     expect(sel).toEqual({
       plantId: id,
       kind: 'bramblet',
@@ -203,17 +211,35 @@ describe('the selection', () => {
       role: 'Wall',
       blurb: PLANTS.bramblet.blurb,
       sell: { enabled: true, refund: 10, note: SELL_NOTE_FULL },
-      grow: [{ into: 'lancegrass', name: 'Lancegrass', cost: 50, enabled: true }],
-      anchor: { x: 300, y: 200 },
+      grow: [{ into: 'lancegrass', name: 'Lancegrass', cost: 50, enabled: true, note: '' }],
+      // the camera's cell size comes along, so the panel can keep clear of the whole cell
+      anchor: { x: 300, y: 200, cell: 52 },
     })
   })
 
-  it('a grow the purse cannot pay for is listed with its price, switched off', () => {
+  it('a grow the purse cannot pay for is listed with its price, switched off, saying what is missing', () => {
     const { world, id } = withWall()
     act(world, [{ type: 'place', plant: 'lancegrass', x: 3, y: 5 }])
-    expect(world.dew).toBe(40)
-    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0 } })).selection!
-    expect(sel.grow).toEqual([{ into: 'lancegrass', name: 'Lancegrass', cost: 50, enabled: false }])
+    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0, cell: 40 } })).selection!
+    const cost = PLANTS.lancegrass.cost - PLANTS.bramblet.cost
+    expect(world.dew).toBeLessThan(cost)
+    expect(sel.grow).toEqual([
+      {
+        into: 'lancegrass',
+        name: 'Lancegrass',
+        cost,
+        enabled: false,
+        note: growNote('dew', cost - world.dew),
+      },
+    ])
+    expect(sel.grow[0]!.note).toBe(`Need ${cost - world.dew} more dew`)
+  })
+
+  it('a grow during a wave is allowed, so it carries no note', () => {
+    const { world, id } = withWall()
+    act(world, [{ type: 'call' }])
+    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0, cell: 40 } })).selection!
+    expect(sel.grow.map((g) => [g.enabled, g.note])).toEqual([[true, '']])
   })
 
   it('offers every attacker of the level, and nothing for an attacker', () => {
@@ -222,7 +248,7 @@ describe('the selection', () => {
       { type: 'place', plant: 'bramblet', x: 5, y: 5 },
       { type: 'place', plant: 'coilvine', x: 6, y: 5 },
     ])
-    const anchor = { x: 0, y: 0 }
+    const anchor = { x: 0, y: 0, cell: 40 }
     const wall = playingHud(world, ui({ selected: plantAtCell(world, 5, 5)!.id, selectionAnchor: anchor }))
     expect(wall.selection!.grow.map((g) => [g.into, g.cost])).toEqual([
       ['lancegrass', 50],
@@ -237,16 +263,16 @@ describe('the selection', () => {
   it('during a wave nothing is sold, and the panel says why', () => {
     const { world, id } = withWall()
     act(world, [{ type: 'call' }])
-    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0 } })).selection!
+    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0, cell: 40 } })).selection!
     expect(sel.sell).toEqual({ enabled: false, refund: 7, note: SELL_NOTE_WAVE })
-    expect(SELL_NOTE_WAVE).toBe('Roots hold while bugs are about')
+    expect(SELL_NOTE_WAVE).toBe(reasonText('sell', 'wave'))
   })
 
   it('a plant from an earlier calm sells for less, without the note', () => {
     const { world, id } = withWall()
     act(world, [{ type: 'call' }])
     until(world, () => world.phase === 'calm')
-    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0 } })).selection!
+    const sel = playingHud(world, ui({ selected: id, selectionAnchor: { x: 0, y: 0, cell: 40 } })).selection!
     expect(sel.sell).toEqual({ enabled: true, refund: 7, note: '' })
   })
 })
@@ -276,8 +302,21 @@ describe('the end of a level', () => {
       nextLevelId: null,
     })
     const hud = playingHud(world, ui())
-    expect(hud.call.enabled).toBe(false)
+    expect(hud.call).toEqual({ kind: 'over', enabled: false, bonus: 0 })
     expect(hud.nextWave).toBeNull()
+  })
+
+  it('a won level shows the big button as over too, never as a call with no waves', () => {
+    const world = createWorld(FIRST, 1)
+    const calms = BUILDS[FIRST.id]!.reasonable.script.calms
+    for (let wave = 0; wave < 50 && world.phase !== 'won' && world.phase !== 'lost'; wave++) {
+      act(world, [...(calms[world.wave] ?? []), { type: 'call' }])
+      until(world, () => world.phase !== 'wave')
+    }
+    expect(world.phase).toBe('won')
+    const hud = playingHud(world, ui())
+    expect(hud.call).toEqual({ kind: 'over', enabled: false, bonus: 0 })
+    expect(hud.phase).toBe('won')
   })
 
   it('playScreen picks the sheet', () => {

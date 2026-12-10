@@ -55,10 +55,16 @@ export interface SelectionInfo {
     /** Why it is disabled, or a hint such as "Full refund until you call the wave". Empty when none. */
     note: string
   }
-  /** Attackers this wall can grow into; empty for plants that cannot grow. */
-  grow: { into: PlantId; name: string; cost: number; enabled: boolean }[]
-  /** Screen position (CSS pixels) of the plant, to anchor the panel near it without covering it. */
-  anchor: { x: number; y: number }
+  /**
+   * Attackers this wall can grow into; empty for plants that cannot grow. `note` says why a switched-off
+   * option is off ("Need 15 more dew"); empty when it is on.
+   */
+  grow: { into: PlantId; name: string; cost: number; enabled: boolean; note: string }[]
+  /**
+   * Screen position (CSS pixels) of the centre of the plant's cell, and the side of that cell as the
+   * camera draws it, so the panel can sit near the plant without covering any of its cell.
+   */
+  anchor: { x: number; y: number; cell: number }
 }
 
 /** A HUD control the tutorial can point at. */
@@ -67,6 +73,11 @@ export type UiTarget =
 
 export interface PlayingHud {
   levelName: string
+  /**
+   * Goes up by one every time a level is started, restarts included. A new attempt is a fresh start for
+   * the HUD: counters snap to their values instead of counting or pulsing.
+   */
+  attempt: number
   dew: number
   bites: number
   maxBites: number
@@ -83,8 +94,9 @@ export interface PlayingHud {
   /**
    * The big button. 'call': calm, starts the next wave. 'rush': a wave is under way and the next may be
    * called on top of it for `bonus` dew. 'fighting': a wave is under way and nothing can be called.
+   * 'over': the level is won or lost (`phase` says which); nothing can be called ever again.
    */
-  call: { kind: 'call' | 'rush' | 'fighting'; enabled: boolean; bonus: number }
+  call: { kind: 'call' | 'rush' | 'fighting' | 'over'; enabled: boolean; bonus: number }
   /** What the next call will bring, or null when no wave is left. */
   nextWave: WaveChip[] | null
   selection: SelectionInfo | null

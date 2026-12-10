@@ -210,37 +210,56 @@ test.describe('pause, speed, restart', () => {
   })
 
   test('2x and 3x run the simulation two and three times as fast', async ({ page, hasTouch }) => {
+    // Fake time: the frame loop is driven by Playwright's clock, so a fake second of frames is exactly
+    // one second however busy the machine is, and the rates can be checked to the tick.
+    await page.clock.install()
     await bootLevel(page, 'first-furrow')
-    /** Ticks per second of real time, measured in the page over a short window (the clock runs in calm too). */
-    const rate = (): Promise<number> =>
-      page.evaluate(async () => {
-        const game = window.__game
-        const t0 = performance.now()
-        const k0 = game.state().tick
-        await new Promise((done) => setTimeout(done, 700))
-        return ((game.state().tick - k0) * 1000) / (performance.now() - t0)
-      })
+    await page.clock.pauseAt(Date.now() + 1000)
+    /** Ticks per second over two fake seconds of 60 Hz frames (the clock runs in calm too). */
+    const rate = async (): Promise<number> => {
+      const k0 = (await state(page)).tick
+      await page.clock.runFor(2000)
+      return ((await state(page)).tick - k0) / 2
+    }
+    /** Presses the speed button and lets one frame show the new label. */
+    const faster = async (label: string): Promise<void> => {
+      await press(page, '.mb-speed', hasTouch)
+      await page.clock.runFor(50)
+      await expect(speed).toHaveText(label)
+    }
     const speed = page.locator('.mb-speed')
+    await page.clock.runFor(50)
     await expect(speed).toHaveText('1×')
     const one = await rate()
-    await press(page, '.mb-speed', hasTouch)
-    await expect(speed).toHaveText('2×')
+    await faster('2×')
     expect((await state(page)).speed).toBe(2)
     const two = await rate()
-    await press(page, '.mb-speed', hasTouch)
-    await expect(speed).toHaveText('3×')
+    await faster('3×')
     const three = await rate()
-    await press(page, '.mb-speed', hasTouch)
-    await expect(speed).toHaveText('1×')
+    await faster('1×')
     expect((await state(page)).speed).toBe(1)
 
-    // 60 ticks a second at 1x; the bounds are wide because other work shares the machine
-    expect(one).toBeGreaterThan(35)
-    expect(one).toBeLessThan(75)
-    expect(two / one).toBeGreaterThan(1.6)
-    expect(two / one).toBeLessThan(2.4)
-    expect(three / one).toBeGreaterThan(2.4)
-    expect(three / one).toBeLessThan(3.6)
+    // 60 ticks a second at 1x; a tick may fall on either side of the window's edges
+    expect(Math.abs(one - 60)).toBeLessThanOrEqual(1)
+    expect(Math.abs(two - 120)).toBeLessThanOrEqual(1)
+    expect(Math.abs(three - 180)).toBeLessThanOrEqual(1)
+  })
+
+  test('two quick presses on the speed button step twice, even within one frame', async ({
+    page,
+    hasTouch,
+  }) => {
+    // Found in a playthrough: a fast double click landed on 2x, because the button stepped from the
+    // speed the last frame showed. With the clock paused no frame runs between the presses.
+    await page.clock.install()
+    await bootLevel(page, 'first-furrow')
+    await page.clock.pauseAt(Date.now() + 1000)
+    await page.clock.runFor(50)
+    await press(page, '.mb-speed', hasTouch)
+    await press(page, '.mb-speed', hasTouch)
+    expect((await state(page)).speed).toBe(3)
+    await page.clock.runFor(50)
+    await expect(page.locator('.mb-speed')).toHaveText('3×')
   })
 
   test('the speed is kept across a restart and the next level', async ({ page }) => {
@@ -291,6 +310,65 @@ test.describe('pause, speed, restart', () => {
     })
     await page.waitForTimeout(1700)
     expect(await state(page)).toMatchObject({ screen: 'menu', paused: false })
+  })
+
+  test('a window left out of focus on the menu does not pause the level started from it', async ({
+    page,
+  }) => {
+    // fake time: the blur timer is measured with performance.now, which the clock controls
+    await page.clock.install()
+    await boot(page)
+    await page.clock.pauseAt(Date.now() + 1000)
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    // far longer than the pause delay, and no focus event comes back
+    await page.clock.runFor(5000)
+    expect(await state(page)).toMatchObject({ screen: 'menu', paused: false })
+    await start(page, 'first-furrow')
+    await page.clock.runFor(3000)
+    const s = await state(page)
+    expect(s).toMatchObject({ screen: 'playing', paused: false })
+    expect(s.tick).toBeGreaterThan(150)
+    // a blur during the level still counts, from its own moment
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    await page.clock.runFor(1000)
+    expect((await state(page)).paused).toBe(false)
+    await page.clock.runFor(1000)
+    expect((await state(page)).paused).toBe(true)
+  })
+
+  test('after Restart the counters show the fresh level at once, without counting', async ({ page }) => {
+    await bootLevel(page, 'first-furrow')
+    const seen = await page.evaluate(async () => {
+      const game = window.__game
+      const text = (): string => document.querySelector('.mb-stat--dew .mb-num')!.textContent ?? ''
+      const frames = (n: number): Promise<void> =>
+        new Promise((done) => {
+          const next = (left: number): void => {
+            if (left === 0) done()
+            else requestAnimationFrame(() => next(left - 1))
+          }
+          next(n)
+        })
+      // spend some dew and let the counter finish rolling down to what is left
+      game.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+      game.advance(1)
+      const spent = game.state().dew
+      await new Promise((done) => setTimeout(done, 600))
+      await frames(2)
+      const before = text()
+      // the same level again (what Restart and Replay do): the counter is right on its first frame
+      game.startLevel('first-furrow', { seed: 1, tutorial: false })
+      const fresh = game.state().dew
+      const shown: string[] = [text()]
+      for (let i = 0; i < 4; i++) {
+        await frames(1)
+        shown.push(text())
+      }
+      return { spent, before, fresh, shown }
+    })
+    expect(seen.fresh).toBeGreaterThan(seen.spent)
+    expect(seen.before).toBe(String(seen.spent))
+    expect(seen.shown).toEqual(Array(5).fill(String(seen.fresh)))
   })
 
   test('Restart from the paused sheet resets the level', async ({ page, hasTouch }) => {
@@ -434,6 +512,30 @@ test.describe('winning and losing', () => {
     expect((await state(page)).screen).toBe('menu')
   })
 
+  test('under the result sheet the level reads as over and takes no input', async ({ page, hasTouch }) => {
+    await boot(page)
+    for (const [calms, title] of [
+      [WINNING, 'Level won'],
+      [[], 'Level lost'],
+    ] as const) {
+      const end = await playOut(page, 'first-furrow', calms as Command[][])
+      expect(end.screen, title).toBe('result')
+      const call = page.locator('.mb-call')
+      await expect(call, title).toHaveAttribute('data-kind', 'over')
+      await expect(call.locator('.mb-call__title'), title).toHaveText(title)
+      await expect(call, title).toBeDisabled()
+      await expect(page.locator('.mb-call__chips'), title).toBeHidden()
+      await expect(page.locator('.mb-play'), title).toHaveAttribute('inert', '')
+      await expect(page.locator('.mb-call__title', { hasText: 'No waves left' })).toHaveCount(0)
+      // a press on the tray where a plant card is lands on the sheet's backdrop, not on the card
+      const card = await page.locator('[data-plant="bramblet"]').boundingBox()
+      await (hasTouch
+        ? page.touchscreen.tap(card!.x + card!.width / 2, card!.y + card!.height / 2)
+        : page.mouse.click(card!.x + card!.width / 2, card!.y + card!.height / 2))
+      expect((await state(page)).armed, title).toBeNull()
+    }
+  })
+
   test('the result sheet waits a moment in real time, so the last bite is seen', async ({ page }) => {
     await boot(page)
     // stop one tick-batch short of the end, then let the frame loop finish the level
@@ -453,24 +555,33 @@ test.describe('winning and losing', () => {
     // the frame the level is lost on, and how long the sheet then takes
     const seen = await page.evaluate(
       () =>
-        new Promise<{ screenWhenLost: string; wait: number }>((resolve) => {
-          const game = window.__game
-          let lostAt = -1
-          let screenWhenLost = ''
-          const look = (): void => {
-            const s = game.state()
-            if (lostAt < 0 && s.phase === 'lost') {
-              lostAt = performance.now()
-              screenWhenLost = s.screen
+        new Promise<{ screenWhenLost: string; callWhenLost: string; inertWhenLost: boolean; wait: number }>(
+          (resolve) => {
+            const game = window.__game
+            let lostAt = -1
+            let screenWhenLost = ''
+            let callWhenLost = ''
+            let inertWhenLost = false
+            const look = (): void => {
+              const s = game.state()
+              if (lostAt < 0 && s.phase === 'lost') {
+                lostAt = performance.now()
+                screenWhenLost = s.screen
+                callWhenLost = document.querySelector('.mb-call')!.textContent ?? ''
+                inertWhenLost = document.querySelector<HTMLElement>('.mb-play')!.inert
+              }
+              if (lostAt >= 0 && s.screen === 'result')
+                resolve({ screenWhenLost, callWhenLost, inertWhenLost, wait: performance.now() - lostAt })
+              else requestAnimationFrame(look)
             }
-            if (lostAt >= 0 && s.screen === 'result')
-              resolve({ screenWhenLost, wait: performance.now() - lostAt })
-            else requestAnimationFrame(look)
-          }
-          look()
-        }),
+            look()
+          },
+        ),
     )
     expect(seen.screenWhenLost).toBe('playing')
+    // in that moment the level already reads as over and takes no input
+    expect(seen.callWhenLost).toBe('Level lost')
+    expect(seen.inertWhenLost).toBe(true)
     expect(seen.wait).toBeGreaterThan(600)
     expect(seen.wait).toBeLessThan(2500)
     await expect(page.locator('.mb-result[data-outcome="lost"] .mb-sheet')).toBeVisible()
