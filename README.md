@@ -6,7 +6,9 @@ insects must walk. Bug spray and fire are there for the moments the maze is not 
 
 Plays with a mouse or with touch. No installs, no accounts, no tracking.
 
-> Status: early development. A playable MVP is being built first, then the full game.
+> Status: MVP (`v0.1.0-mvp`). Three levels, four plants, four insects and two bonuses, with a tutorial
+> on the first level. The full game (twenty levels, stars, more of everything) is in development. See
+> the [changelog](CHANGELOG.md).
 
 ## Run it
 

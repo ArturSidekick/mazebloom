@@ -74,7 +74,11 @@ Hard rules:
    bites to spare but not untouched, a late or slightly weaker player still wins, no-plant, wall-only and
    lazy builds lose, and a maze of one attacker kind keeps fewer bites than the mixed build (judged
    without bonuses). Adversary builds found by search or by an exploit hunt are registered in
-   `src/bot/builds.ts` and judged from then on.
+   `src/bot/builds.ts` and judged from then on. A no-maze adversary is judged twice: played by policy
+   (shopping in calm or mid-wave, with a tail rush, under every bonus policy) it is held to the level's
+   tight limit; played as found, with bonus drops on the exact tick a search chose, it must stay below
+   what a sensible maze keeps. Both must end well behind the sensible maze. What the gates only measure
+   (the cheapest known flawless game) is printed as a note, not judged.
 7. **Worlds play by injected definitions.** A `World` carries `defs` (plants, insects, bonuses, rules) and
    the sim, the shell, the renderer and the audio read numbers from `world.defs`, never from `src/data`
    or a constant (`AudioEngine.onEvents(events, defs)` is handed the world's; the HUD model carries what
@@ -123,6 +127,22 @@ Hard rules:
 Three levels (First Furrow, Twin Burrows, Rockery), four plants (Bramblet, Lancegrass, Coilvine, Gumweed),
 four insects (Garden Ant, Rove Beetle, Shield Bug, Aphid), two bonuses (Bug Spray, Fire), a tutorial on
 level 1, saves, desktop and phone layouts, balance gates and an end-to-end suite.
+
+Balance debts the MVP carries (two exploit hunts found them; the first balance pass of Phase 2 owns
+them, and each is measured, not guessed):
+
+- **No-maze, tick-perfect.** A searched attackers-only list with mid-wave buying, a tail rush and four
+  hand-timed drops keeps 7 bites on Twin Burrows and 9 to 10 on Rockery (the sensible maze keeps 18 and
+  16 for far less dew). Played by any bonus policy the same lists lose. First lever to try: a longer
+  `rootingSeconds` (at 4 s all five known scripts lose; calm shopping is not touched by it).
+- **Late dew piles up.** On Twin Burrows the sensible build banks about 120 dew before the last wave; one
+  more attacker keeps every bite. Cheap mazes win, and hoarded bonuses dropped by forecast in the last
+  wave are worth about 300 dew of plants.
+- **Crowds on long mazes.** Rockery's last waves send 70 and 78 insects; a long winning maze holds 58 to
+  68 at once (the gate reads 44 on the registered build). Capping a wave at 45 insects holds by
+  construction.
+- **An hp cliff.** Builds pass at 1.10 x insect hp and collapse at 1.12 x (a Garden Ant goes from three
+  Lancegrass thrusts to four).
 
 ### Phase 2: the full game (`v1.0.0`)
 
