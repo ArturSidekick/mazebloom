@@ -41,7 +41,8 @@ run sets; a release build (`npm run build`) never ships them.
 ```
 src/sim/     deterministic, headless simulation. types.ts is the contract; index.ts is the public API
              and its header comment is the rules specification.
-src/data/    plants, insects, bonuses, levels as plain data in human units (seconds, cells).
+src/data/    plants, insects, bonuses, rules, levels as plain data in human units (seconds, cells).
+             defs.ts bundles them as DEFS, the definitions the shipping game plays by.
 src/bot/     headless bots and balance gates. Runs in Node.
 src/render/  canvas renderer. camera.ts (grid <-> screen), palette.ts (every colour), art/ (sprites).
 src/audio/   synthesized sound.
@@ -64,8 +65,19 @@ Hard rules:
 4. **All drawing goes through the camera.** The board is transposed on portrait screens; never multiply
    by the cell size yourself.
 5. **All colours come from `render/palette.ts`** (CSS variables in `src/ui` mirror it).
-6. **Data changes must pass the balance gates** (`npm run balance`): on every level a sensible build wins,
-   and no-plant, wall-only and lazy builds lose.
+6. **Data changes must pass the balance gates** (`npm run balance`). On every level: the strongest build
+   that never bends the trail loses or barely survives (the maze must matter), a sensible maze wins with
+   bites to spare but not untouched, a late or slightly weaker player still wins, no-plant, wall-only and
+   lazy builds lose, and one plant kind alone does not match a mixed build. Adversary builds found by
+   search or by an exploit hunt are registered in `src/bot/builds.ts` and judged from then on.
+7. **Worlds play by injected definitions.** A `World` carries `defs` (plants, insects, bonuses, rules) and
+   the sim and the shell read numbers from `world.defs`, never from `src/data` or a constant.
+   `createWorld` defaults to the shipping `DEFS`.
+8. **Tests do not pin shipping numbers.** Rule tests and mechanic tests (unit and browser) run on the
+   frozen `src/sim/fixtures.ts` (`TEST_DEFS`, `TEST_LEVELS`); in the browser a fixture level is started
+   through `window.__game.startLevel(levelDef, { defs })`. Tests about the campaign itself derive every
+   expectation from `LEVELS` and `DEFS`. Only the balance gates and the soak test may depend on the
+   data. A retune must never cost a round of test repair.
 
 ## Game design (decided)
 
@@ -88,6 +100,10 @@ Hard rules:
 - **Feel budget:** inputs answer within 100 ms; a placed plant pops (0.7 -> 1.15 -> 1.0 in 180 ms); a bite
   shakes the screen and takes a visible chunk; pitch climbs along a streak. Honour
   `prefers-reduced-motion`.
+- **Reading a fight:** insects walk in stable lanes across the trail (render only; the sim position is the
+  cell centre line), small species draw on top, and a health bar shows only for a moment after a blow. An
+  attack animation strikes on the frame the damage lands. Status effects never paint over an insect's body.
+  Screen shake moves by whole device pixels and never while paused.
 
 ## Roadmap
 
