@@ -7,11 +7,12 @@
  * Presentation reads, commands write: nothing here changes a world except by queueing a Command.
  */
 import type { AudioEngine } from '../audio/types.ts'
+import { DEFS } from '../data/defs.ts'
 import { LEVELS, levelById } from '../data/levels.ts'
 import { cellCentreToScreen, gridToScreen, type Camera } from '../render/camera.ts'
 import type { Renderer, ViewState } from '../render/types.ts'
 import { plantById } from '../sim/index.ts'
-import type { Command } from '../sim/types.ts'
+import type { Command, GameDefs, LevelDef } from '../sim/types.ts'
 import { nextSpeed, SPEEDS } from '../ui/format.ts'
 import type { Hud, HudHandlers, Screen } from '../ui/types.ts'
 import { fitField } from './fit.ts'
@@ -66,6 +67,8 @@ export function createApp(parts: AppParts): App {
   audio.setMuted(save.muted)
 
   let session: Session | null = null
+  /** What the level in play was started from, kept for Replay and Restart. */
+  let started: { level: string | LevelDef; defs: GameDefs | undefined; practice: boolean } | null = null
   /** The tutorial choice the level was started with (undefined: decided by the save), kept for Replay. */
   let askedTutorial: boolean | undefined
   let resultMeta: ResultMeta | null = null
@@ -95,13 +98,21 @@ export function createApp(parts: AppParts): App {
     if (!session || session.outcome || session.clock.paused === paused) return
     session.clock.paused = paused
     input.reset()
-    if (paused) audio.suspend()
-    else audio.resume()
+    if (paused) {
+      audio.suspend()
+      return
+    }
+    audio.resume()
+    // The paused sheet focused its Resume button and is hidden only on the next frame: let go of it now,
+    // or a Space pressed in between belongs to that button and the wave is not called.
+    const focused = doc.activeElement as HTMLElement | null
+    if (focused && parts.uiRoot.contains(focused) && typeof focused.blur === 'function') focused.blur()
   }
 
-  function onOutcome(level: string, outcome: Outcome): void {
+  function onOutcome(level: string, practice: boolean, outcome: Outcome): void {
     const index = LEVEL_IDS.indexOf(level)
-    if (!outcome.won) {
+    // practice counts for nothing: its id may be a campaign level's, its numbers are not
+    if (!outcome.won || practice) {
       resultMeta = { newBest: false, nextLevelId: null }
       return
     }
@@ -112,21 +123,24 @@ export function createApp(parts: AppParts): App {
     resultMeta = { newBest: recorded.newBest, nextLevelId: LEVEL_IDS[index + 1] ?? null }
   }
 
-  function startLevel(id: string, options: StartOptions = {}): boolean {
-    const level = levelById(id)
+  function startLevel(from: string | LevelDef, options: StartOptions = {}): boolean {
+    const level = typeof from === 'string' ? levelById(from) : from
     if (!level) return false
-    askedTutorial = options.tutorial
-    const tutorial = options.tutorial ?? (id === TUTORIAL_LEVEL && !save.tutorialDone)
+    const practice = typeof from !== 'string' || options.defs !== undefined
+    const tutorial = options.tutorial ?? (!practice && level.id === TUTORIAL_LEVEL && !save.tutorialDone)
     const seed = options.seed ?? 1 + Math.floor(Math.random() * 0x7fffffff)
+    // made before anything else changes: a level that does not load (it throws) leaves the game as it was
+    session = createSession(
+      level,
+      { seed, tutorial, speed, defs: options.defs ?? DEFS },
+      { renderer, audio, onOutcome: (outcome) => onOutcome(level.id, practice, outcome) },
+    )
+    started = { level: from, defs: options.defs, practice }
+    askedTutorial = options.tutorial
     resultMeta = null
     attempts += 1
     // a blur from before the level (on the menu, or in the last one) is not this level's business
     blurredAt = null
-    session = createSession(
-      level,
-      { seed, tutorial, speed },
-      { renderer, audio, onOutcome: (outcome) => onOutcome(id, outcome) },
-    )
     input.reset()
     audio.resume()
     // Lay the HUD out now: the field rectangle (and so the camera) must be right before the first
@@ -137,6 +151,7 @@ export function createApp(parts: AppParts): App {
 
   function toMenu(): void {
     session = null
+    started = null
     resultMeta = null
     blurredAt = null
     input.reset()
@@ -199,7 +214,9 @@ export function createApp(parts: AppParts): App {
       audio.play('tap')
     },
     restart() {
-      if (session) startLevel(session.level.id, { seed: session.seed, tutorial: askedTutorial })
+      if (session && started) {
+        startLevel(started.level, { seed: session.seed, tutorial: askedTutorial, defs: started.defs })
+      }
     },
     toMenu() {
       toMenu()
@@ -211,7 +228,7 @@ export function createApp(parts: AppParts): App {
       session?.skipTutorial()
       // skipping is a clear "I know this": do not bring it back on the next attempt
       if (askedTutorial) askedTutorial = false
-      if (!save.tutorialDone) {
+      if (!save.tutorialDone && !started?.practice) {
         save = { ...save, tutorialDone: true }
         persist()
       }
@@ -350,6 +367,7 @@ export function createApp(parts: AppParts): App {
       return {
         screen: screen.screen,
         level: null,
+        practice: false,
         seed: null,
         phase: null,
         tick: 0,
@@ -383,6 +401,7 @@ export function createApp(parts: AppParts): App {
     return {
       screen: screen.screen,
       level: s.level.id,
+      practice: started?.practice ?? false,
       seed: s.seed,
       phase: world.phase,
       tick: world.tick,

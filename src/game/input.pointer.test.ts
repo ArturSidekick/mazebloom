@@ -4,13 +4,13 @@
  * rules: nothing is committed on the way down, a release over the HUD cancels, one press plants once.
  */
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
 import { fitCamera } from '../render/camera.ts'
 import type { Armed } from '../render/types.ts'
 import { TICK_DT } from '../sim/constants.ts'
 import { plantAtCell } from '../sim/index.ts'
 import { createInput, type Input } from './input.ts'
 import { createSession, type Session } from './session.ts'
+import { FIRST, TEST_DEFS } from './testkit.ts'
 
 const CELL = 60
 /** The field is 9 x 9 cells from the top left; everything below it is "the tray". */
@@ -38,9 +38,10 @@ function rig(): Rig {
   const keys: string[] = []
   const live = { on: true }
   const focus: Rig['focus'] = { element: null, blurred: 0, inUi: true }
+  // the fixture First Furrow on the fixture definitions: the dew below is theirs
   const session = createSession(
-    LEVELS[0]!,
-    { seed: 1, tutorial: false },
+    FIRST,
+    { seed: 1, tutorial: false, defs: TEST_DEFS },
     {
       renderer: { reset: () => {}, onEvents: () => {}, takeHitStop: () => 0 },
       audio: { onEvents: () => {}, play: () => {} },

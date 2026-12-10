@@ -1,10 +1,10 @@
+/**
+ * What the HUD is told, on the frozen fixture levels and definitions (testkit.ts): every literal here
+ * pins a fixture number. The menu built from the shipping campaign is tested in campaign.test.ts.
+ */
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
-import { PLANTS } from '../data/plants.ts'
-import { RUSH_BONUS } from '../sim/constants.ts'
-import { createWorld, hashWorld, plantAtCell, step } from '../sim/index.ts'
+import { hashWorld, plantAtCell, step } from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
-import { BUILDS } from '../bot/builds.ts'
 import { growNote, reasonText, SELL_NOTE_FULL, SELL_NOTE_WAVE } from './reasons.ts'
 import { defaultSave, recordWin } from './save.ts'
 import {
@@ -16,10 +16,10 @@ import {
   resultInfo,
   type UiState,
 } from './screen.ts'
+import { createWorld, FIRST, ONE_ANT, ROCKERY, TEST_DEFS, TEST_LEVELS, TEST_RULES, TWIN } from './testkit.ts'
 
-const FIRST = LEVELS[0]!
-const TWIN = LEVELS[1]!
-const IDS = LEVELS.map((l) => l.id)
+const PLANTS = TEST_DEFS.plants
+const IDS = TEST_LEVELS.map((l) => l.id)
 
 function ui(patch: Partial<UiState> = {}): UiState {
   return {
@@ -72,7 +72,7 @@ describe('playingHud', () => {
   })
 
   it('lists the tray in level order with hotkeys, prices and what is in hand', () => {
-    const world = createWorld(LEVELS[2]!, 1)
+    const world = createWorld(ROCKERY, 1)
     const hud = playingHud(world, ui({ armed: { kind: 'plant', plant: 'coilvine' } }))
     expect(hud.plants.map((p) => [p.plant, p.hotkey, p.cost, p.armed])).toEqual([
       ['bramblet', '1', 10, false],
@@ -135,7 +135,7 @@ describe('playingHud', () => {
     until(world, () => world.spawningDone)
     expect(world.phase).toBe('wave')
     const hud = playingHud(world, ui())
-    expect(hud.call).toEqual({ kind: 'rush', enabled: true, bonus: RUSH_BONUS })
+    expect(hud.call).toEqual({ kind: 'rush', enabled: true, bonus: TEST_RULES.rushBonus })
     expect(hud.nextWave).toEqual([
       { insect: 'ant', name: 'Garden Ant', count: 8, entrance: 2 },
       { insect: 'rove', name: 'Rove Beetle', count: 4, entrance: 1 },
@@ -243,7 +243,7 @@ describe('the selection', () => {
   })
 
   it('offers every attacker of the level, and nothing for an attacker', () => {
-    const world = createWorld(LEVELS[2]!, 1)
+    const world = createWorld(ROCKERY, 1)
     act(world, [
       { type: 'place', plant: 'bramblet', x: 5, y: 5 },
       { type: 'place', plant: 'coilvine', x: 6, y: 5 },
@@ -289,7 +289,7 @@ describe('the end of a level', () => {
 
   it('a lost level says where it was lost and offers no next level', () => {
     const world = lost()
-    const info = resultInfo(world, { newBest: true, nextLevelId: 'twin-burrows' })
+    const info = resultInfo(world, { newBest: true, nextLevelId: 'next' })
     expect(info).toEqual({
       won: false,
       levelName: 'First Furrow',
@@ -307,13 +307,12 @@ describe('the end of a level', () => {
   })
 
   it('a won level shows the big button as over too, never as a call with no waves', () => {
-    const world = createWorld(FIRST, 1)
-    const calms = BUILDS[FIRST.id]!.reasonable.script.calms
-    for (let wave = 0; wave < 50 && world.phase !== 'won' && world.phase !== 'lost'; wave++) {
-      act(world, [...(calms[world.wave] ?? []), { type: 'call' }])
-      until(world, () => world.phase !== 'wave')
-    }
+    // one ant, no plants: it takes its bite and the level is won
+    const world = createWorld(ONE_ANT, 1)
+    act(world, [{ type: 'call' }])
+    until(world, () => world.phase !== 'wave')
     expect(world.phase).toBe('won')
+    expect(world.bites).toBe(19)
     const hud = playingHud(world, ui())
     expect(hud.call).toEqual({ kind: 'over', enabled: false, bonus: 0 })
     expect(hud.phase).toBe('won')
@@ -334,9 +333,11 @@ describe('the end of a level', () => {
 
 describe('the menu', () => {
   it('a new player sees the first level open and the rest locked', () => {
-    const screen = menuScreen(LEVELS, defaultSave())
+    const screen = menuScreen(TEST_LEVELS, defaultSave())
     expect(screen.screen).toBe('menu')
-    expect(levelCards(LEVELS, defaultSave()).map((c) => [c.id, c.number, c.unlocked, c.bestBites])).toEqual([
+    expect(
+      levelCards(TEST_LEVELS, defaultSave()).map((c) => [c.id, c.number, c.unlocked, c.bestBites]),
+    ).toEqual([
       ['first-furrow', 1, true, null],
       ['twin-burrows', 2, false, null],
       ['rockery', 3, false, null],
@@ -345,7 +346,7 @@ describe('the menu', () => {
 
   it('shows wins, what they unlocked, and the sound setting', () => {
     const save = { ...recordWin(defaultSave(), IDS, 'first-furrow', 17).save, muted: true }
-    const screen = menuScreen(LEVELS, save)
+    const screen = menuScreen(TEST_LEVELS, save)
     if (screen.screen !== 'menu') throw new Error('not a menu')
     expect(screen.muted).toBe(true)
     expect(screen.levels.map((c) => [c.unlocked, c.bestBites, c.maxBites])).toEqual([
@@ -353,6 +354,6 @@ describe('the menu', () => {
       [true, null, 20],
       [false, null, 20],
     ])
-    expect(screen.levels[0]).toMatchObject({ name: 'First Furrow', blurb: LEVELS[0]!.blurb })
+    expect(screen.levels[0]).toMatchObject({ name: 'First Furrow', blurb: FIRST.blurb })
   })
 })

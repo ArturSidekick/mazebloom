@@ -28,6 +28,23 @@ export function purchase(text: string): Purchase {
   throw new Error(`bad purchase "${text}"`)
 }
 
+const CODES: Record<PlantId, string> = { bramblet: 'B', lancegrass: 'L', coilvine: 'C', gumweed: 'G' }
+
+/** A script back in the notation of script(): one string per calm. */
+export function notation(build: BuildScript): string[] {
+  return build.calms.map((calm) =>
+    calm
+      .map((p) =>
+        p.type === 'place'
+          ? `${CODES[p.plant]}${p.x},${p.y}`
+          : p.type === 'grow'
+            ? `${p.x},${p.y}>${CODES[p.into]}`
+            : `-${p.x},${p.y}`,
+      )
+      .join(' '),
+  )
+}
+
 /** A script from one string per calm, purchases separated by spaces ('' buys nothing). */
 export function script(name: string, calms: string[]): BuildScript {
   return {
@@ -90,15 +107,15 @@ export interface LevelBuilds {
   /** The longest Bramblet maze I could draw; played with 150 % of the level's total dew up front. */
   wallsOnly: Build
   /**
-   * Attackers only, never on the default trail, never changing a route length. Hand-authored; on
-   * Rockery it is the reasonable build's own attackers, bought in the same calms.
+   * Attackers only, never on the default trail, never changing a route length. Hand-authored: what a
+   * player who refuses to build a maze would plant.
    */
   noMaze: Build
   /**
-   * The strongest no-maze build the search found (a Coilvine cluster where the trails end, tuned to
-   * the greedy bonuses). Played and shown next to noMaze, not gated: see the notes of gates.ts.
+   * The strongest no-maze build the search found. Gate G1 judges it next to noMaze, and it has to be
+   * searched again after every data change: the command is in the header of gates.ts.
    */
-  noMazeFound?: Build
+  noMazeFound: Build
   /** A sensible mixed build a thoughtful first-time player could find from the level blurb. */
   reasonable: Build
   /** The best Lancegrass + Bramblet build found (levels with a Coilvine only). */
@@ -130,6 +147,12 @@ export const BUILDS: Record<string, LevelBuilds> = {
       ]),
     },
     noMaze: { kind: 'noMaze', routes: [8], script: script('noMaze', ['L1,3 L2,5', 'L3,3', 'L5,5']) },
+    // Every one of 20 searches ends within four bites of this one: there is nothing to find here.
+    noMazeFound: {
+      kind: 'noMaze',
+      routes: [8],
+      script: script('noMaze (search)', ['L3,6', 'L3,2', '', 'L1,8', 'L7,7', 'L7,3']),
+    },
     reasonable: {
       kind: 'reasonable',
       routes: [14],
@@ -157,46 +180,66 @@ export const BUILDS: Record<string, LevelBuilds> = {
         '...B....B.#',
       ]),
     },
+    // Lancegrass in the middle rows, where one plant reaches both trails, and Coilvines inside the two
+    // corners by the apple. The purse opens with two Lancegrass, not three.
     noMaze: {
       kind: 'noMaze',
       routes: [13, 13],
-      script: script('noMaze', ['C2,0 C2,6', '', 'L7,3', 'C9,4', 'L4,4', 'C3,2', 'L2,8 L8,6']),
+      script: script('noMaze', ['L2,4 L8,4', 'L4,4', 'C9,2', 'C9,6', 'L7,4', 'C9,3', 'L3,4 C9,5']),
     },
+    // The plateau of 20 searches and two more rounds from the best (the second found nothing):
+    // Lancegrass on the pond rows, where one plant reaches both trails, then Coilvines late.
     noMazeFound: {
       kind: 'noMaze',
       routes: [13, 13],
-      script: script('noMaze (search)', ['C2,0 C2,6', '', 'L8,3', 'C9,5', 'L4,4', 'C3,2', 'L7,4 L7,6']),
+      script: script('noMaze (search)', ['L7,4 L9,5', 'L8,6', '', 'L7,3', 'L3,4 L5,0', 'C9,2', 'C1,6 C1,2']),
     },
+    // "Bring the trails together": a hedge from the top edge to the pond sends the north trail round
+    // the pond's foot, a Lancegrass on the south trail lifts it onto the same row, and both walk into a
+    // pocket east of the pond: a Lancegrass looking down every straight, Coilvines inside the last turn.
     reasonable: {
       kind: 'reasonable',
-      routes: [21, 15],
+      routes: [19, 15],
       script: script('reasonable', [
-        'B5,0 B5,1 B5,2 L7,6 C7,7 B9,8',
+        'B5,0 L5,1 B5,2 L4,7 B8,6',
         '',
-        '9,8>L',
-        'L8,3',
-        'C9,5',
-        'L4,7',
-        'C9,7',
+        'C8,5',
+        '8,6>L B8,7 B8,8',
+        'C8,4',
+        'L7,2',
+        'C3,5',
       ]),
     },
+    // The strongest Lancegrass + Bramblet build found (the search is in the header of gates.ts; two
+    // rounds from the best, the second found nothing): a long maze made of Lancegrass. It spends every
+    // drop the moment it has it, and still cannot stop the Shield Bugs of waves 4 and 5.
     lanceOnly: {
       kind: 'lanceOnly',
       routes: [27, 31],
       script: script('lanceOnly', [
-        'L8,6 B10,3 L9,4',
-        'L4,7 B7,7',
-        'B3,8',
-        'L4,6 B7,2',
-        'L8,5',
-        'B3,1 L8,0',
-        'L6,0 L0,4',
+        'B8,8 L8,1 L10,3',
+        '',
+        'L7,7 B2,4 B8,5',
+        'L9,4',
+        'L7,2 B6,6 B9,6',
+        'L3,0 L4,5',
+        'L1,1 L6,0',
       ]),
     },
+    // The mirror idea with a shorter pocket: the hedge runs from the pond to the bottom edge, the south
+    // trail climbs round the pond's head, and Coilvines stand inside both turns of the last corner.
     alternative: {
       kind: 'alternative',
-      routes: [13, 13],
-      script: script('alternative', ['L10,7 L10,1', 'C8,2', '', 'C8,4', 'C8,6', 'L9,2', 'L9,8 L7,1']),
+      routes: [13, 17],
+      script: script('alternative', [
+        'B5,6 B5,7 B5,8 L4,1 L9,2',
+        '',
+        'C7,3',
+        'L8,5',
+        'C9,3',
+        'C3,3',
+        'L10,3 C7,1',
+      ]),
     },
   },
   rockery: {
@@ -210,86 +253,93 @@ export const BUILDS: Record<string, LevelBuilds> = {
         '.............',
         '.B###BBB###BB',
         '.............',
-        '.............',
-        'BBBBB###BBBB.',
+        'BBBBBBBBBBBB.',
         '.............',
         '.BBBBBBBBBBBB',
+        '.....###.....',
         '.............',
       ]),
     },
-    // The reasonable build's attackers (3 Coilvine, 6 Lancegrass, 2 Gumweed) in the calms it buys them,
-    // beside the default trails: Coilvines where both trails end, Lancegrass across the trails (off the
-    // trail a Lancegrass can never look down a straight), Gumweed under the Coilvines. The 50 dew of
-    // walls stay in the bank.
+    // Coilvines inside the two bottom corners, Lancegrass where an arm crosses a trail twice (down the
+    // edge column and along the bottom row), Gumweed under the Coilvines.
     noMaze: {
       kind: 'noMaze',
       routes: [15, 15],
       script: script('noMaze', [
-        'C6,8 L3,7',
-        'L9,7',
+        'C1,8 C11,8 L3,6',
         '',
-        'G5,8 L2,5',
-        'C7,8',
-        'L10,5 C4,8',
-        'G8,8 L9,6',
-        'L1,5',
+        'L9,6',
+        'C1,5',
+        'C11,5',
+        'L4,7',
+        'L8,7',
+        'G2,8 G10,8',
       ]),
     },
+    // The plateau of 20 searches and two more rounds from the best (the second found nothing): a
+    // Coilvine in each bottom corner, Lancegrass across the upper lanes, one Gumweed.
     noMazeFound: {
       kind: 'noMaze',
       routes: [15, 15],
       script: script('noMaze (search)', [
-        'C6,8 C5,8 C7,8',
+        'L2,5 C11,8 L4,7',
         '',
-        'L3,7',
-        '',
-        'C4,8 C11,3',
-        'L10,7 L1,5',
-        'L9,6 L4,4',
-        'G2,8 L10,5',
+        'L8,6',
+        'L9,7',
+        'C11,0 L3,4',
+        'G3,8 L10,5',
+        'C1,8 L10,4',
+        'C1,0 C4,8',
       ]),
     },
-    reasonable: {
-      kind: 'reasonable',
-      routes: [19, 23],
-      script: script('reasonable', [
-        'B0,3 B1,3 B11,3 B12,3 B7,3 C6,4 L5,1',
-        'L4,5',
-        '',
-        'G6,3 L8,4',
-        'C7,8',
-        'L8,8 C9,6',
-        'G9,7 L5,7',
-        'L6,2',
-      ]),
-    },
-    // Found by search from Lancegrass and Bramblets only: one long shared fold on the west side.
+    // The strongest Lancegrass + Bramblet build found (two rounds from the best, the second found
+    // nothing). Lancegrass scratches a Shield Bug for 3 a thrust, so those of waves 4 and 5 walk in.
     lanceOnly: {
       kind: 'lanceOnly',
-      routes: [17, 27],
+      routes: [23, 25],
       script: script('lanceOnly', [
-        'L7,9 L3,5 L0,7 B5,7 B3,4 B6,8',
+        'L1,3 L5,5 B1,2 L7,9 B12,1 B0,2 B7,5',
         '',
-        'L4,6',
-        'L2,9',
-        'L1,8',
-        'L0,1 L1,3',
-        'L4,0',
+        'L1,9',
+        'L2,7',
+        'B4,8 B0,6 L3,8',
+        'L6,1 L0,4 B6,3',
+        'L1,0 L4,2',
+        'L12,9 L5,6 B9,9 L9,6',
       ]),
     },
-    // Two flanks: a Lancegrass on each edge column turns its trail inward along row 4, round a Coilvine
-    // hook at (1,3) and (11,3); the centre gap is walled so neither trail can be pulled through it.
+    // The same funnel folded the other way: the Bramblet stands east of the apple, so the lane runs
+    // round the lower bar's west end. The waves are not mirrored, so this is a different fight.
     alternative: {
       kind: 'alternative',
-      routes: [15, 15],
+      routes: [19, 21],
       script: script('alternative', [
-        'L0,5 L12,5 C1,3',
+        'B0,3 B1,3 B11,3 B12,3 B7,9 L6,2 C4,8',
+        'L2,7',
         '',
-        'L5,4',
-        'C7,8 B5,3 B6,3',
-        'B7,3 C5,8',
-        'L8,4 C11,3',
-        'L6,7 L4,2',
+        'G4,6',
+        'C6,4',
+        'L8,7 C6,6',
+        'L3,6 C2,8',
+        'L2,9',
+      ]),
+    },
+    // "Funnel both trails into one fold": four Bramblets close the outer gaps of the upper bars, so both
+    // trails come in through the middle, and one more beside the apple sends them all round the lower
+    // bar's east end. A Coilvine stands inside that last U-turn with a Gumweed over it, a Lancegrass
+    // looks down each straight, and more Coilvines stand between the two lanes.
+    reasonable: {
+      kind: 'reasonable',
+      routes: [21, 19],
+      script: script('reasonable', [
+        'B0,3 B1,3 B11,3 B12,3 B5,9 L6,2 C8,8',
+        'L10,7',
+        '',
+        'G8,6',
+        'C6,4',
+        'L4,7 C6,6',
+        'L9,6 C10,8',
+        'L10,9',
       ]),
     },
   },

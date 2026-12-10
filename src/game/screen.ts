@@ -1,12 +1,13 @@
 /**
  * Builds what the HUD shows (a `Screen`) from the world and the shell's own UI state. Pure: no DOM, no
  * clock, nothing remembered between calls, so it is built afresh every frame and tested in Node.
+ *
+ * Every number comes from the world: unit numbers from world.defs, rule numbers from world.defs.rules,
+ * never from src/data or the rule aliases of constants.ts, so a level played on other definitions (a
+ * test fixture, a practice level) shows its own.
  */
-import { BONUSES } from '../data/bonuses.ts'
-import { INSECTS } from '../data/insects.ts'
-import { PLANTS } from '../data/plants.ts'
 import type { Armed } from '../render/types.ts'
-import { BONUS_COOLDOWN_SECONDS, JAR_FULL, secondsToTicks } from '../sim/constants.ts'
+import { secondsToTicks } from '../sim/constants.ts'
 import { checkCall, checkGrow, checkSell, nextWavePreview, plantById } from '../sim/index.ts'
 import type { LevelDef, World } from '../sim/types.ts'
 import type {
@@ -52,7 +53,7 @@ export const BONUS_HOTKEYS = ['Q', 'W'] as const
 
 function trayPlants(world: World, armed: Armed | null): TrayPlant[] {
   return world.level.plants.map((id, i) => {
-    const def = PLANTS[id]
+    const def = world.defs.plants[id]
     return {
       plant: id,
       name: def.name,
@@ -67,9 +68,9 @@ function trayPlants(world: World, armed: Armed | null): TrayPlant[] {
 }
 
 function trayBonuses(world: World, armed: Armed | null): TrayBonus[] {
-  const cooldownTicks = secondsToTicks(BONUS_COOLDOWN_SECONDS)
+  const cooldownTicks = secondsToTicks(world.defs.rules.bonusCooldownSeconds)
   return world.level.bonuses.map((offered, i) => {
-    const def = BONUSES[offered.id]
+    const def = world.defs.bonuses[offered.id]
     const charges = world.charges[offered.id] ?? 0
     return {
       bonus: offered.id,
@@ -90,7 +91,7 @@ function waveChips(world: World): WaveChip[] | null {
   if (!groups) return null
   return groups.map((group) => ({
     insect: group.insect,
-    name: INSECTS[group.insect].name,
+    name: world.defs.insects[group.insect].name,
     count: group.count,
     entrance: group.entrance + 1,
   }))
@@ -111,7 +112,8 @@ function callButton(world: World): PlayingHud['call'] {
 function selectionInfo(world: World, ui: UiState): SelectionInfo | null {
   const plant = ui.selected < 0 ? null : plantById(world, ui.selected)
   if (!plant || !ui.selectionAnchor) return null
-  const def = PLANTS[plant.kind]
+  const plants = world.defs.plants
+  const def = plants[plant.kind]
   const sell = checkSell(world, plant.x, plant.y)
   let note = ''
   if (sell.reason === 'wave') note = SELL_NOTE_WAVE
@@ -119,13 +121,13 @@ function selectionInfo(world: World, ui: UiState): SelectionInfo | null {
   const grow = !def.wall
     ? []
     : world.level.plants
-        .filter((id) => !PLANTS[id].wall)
+        .filter((id) => !plants[id].wall)
         .map((into) => {
           const check = checkGrow(world, plant.x, plant.y, into)
-          const cost = check.ok || check.reason === 'dew' ? check.cost : PLANTS[into].cost - def.cost
+          const cost = check.ok || check.reason === 'dew' ? check.cost : plants[into].cost - def.cost
           return {
             into,
-            name: PLANTS[into].name,
+            name: plants[into].name,
             cost,
             enabled: check.ok,
             note: growNote(check.reason, Math.max(0, cost - world.dew)),
@@ -169,7 +171,7 @@ export function playingHud(world: World, ui: UiState): PlayingHud {
     bugsLeft: bugsLeft(world),
     plants: trayPlants(world, ui.armed),
     bonuses: trayBonuses(world, ui.armed),
-    jar: Math.max(0, Math.min(1, world.jar / JAR_FULL)),
+    jar: Math.max(0, Math.min(1, world.jar / world.defs.rules.jarFull)),
     call: callButton(world),
     nextWave: waveChips(world),
     selection: selectionInfo(world, ui),

@@ -1,43 +1,47 @@
 import type { Page } from '@playwright/test'
-import { BUILDS } from '../src/bot/builds.ts'
 import type { GameState } from '../src/game/hook.ts'
 import type { SaveData } from '../src/game/save.ts'
-import type { Command } from '../src/sim/types.ts'
+import type { Command, GameDefs, LevelDef } from '../src/sim/types.ts'
+import { FIRST, LONE_ANTS, ODD_DEFS, ODD_FIRST, ONE_ANT, TEST_DEFS, TWIN } from './fixtures.ts'
 import {
   advance,
   boot,
-  bootLevel,
+  bootPractice,
   cellPoint,
   centreOf,
   drag,
   expect,
+  practice,
   press,
   pressCell,
   send,
-  start,
   state,
   test,
 } from './helpers.ts'
 
 /**
- * The flow of a game: waves, pause, speed, restart, winning and losing, the tutorial, saved progress and
- * the keyboard.
+ * The flow of a game: waves, pause, speed, restart, the result sheet, the tutorial engine, practice
+ * levels and the keyboard. MECHANIC spec: every level here is a fixture started as practice, so the
+ * numbers it pins never move with the balance. The shipping campaign (menu, unlocks, saves, its
+ * tutorial) is in campaign.spec.ts, and a win on it in soak.spec.ts.
  */
 
-const SAVE_KEY = 'mazebloom.save.v1'
 const FRESH: SaveData = { version: 1, best: {}, unlocked: [], muted: false, tutorialDone: false }
-
-/** The balance bots' sensible build for First Furrow, calm by calm: it wins. */
-const WINNING: Command[][] = BUILDS['first-furrow']!.reasonable.script.calms
 
 const save = (page: Page): Promise<SaveData> => page.evaluate(() => window.__game.save())
 
-/** Runs the level to its end: each calm buys what `calms` says, then the wave is fought out. */
-function playOut(page: Page, level: string, calms: Command[][], tutorial = false): Promise<GameState> {
+/** Runs a practice level to its end: each calm buys what `calms` says, then the wave is fought out. */
+function playOut(
+  page: Page,
+  level: LevelDef,
+  calms: Command[][],
+  tutorial = false,
+  defs: GameDefs = TEST_DEFS,
+): Promise<GameState> {
   return page.evaluate(
-    ([id, script, withTutorial]) => {
+    ([from, script, withTutorial, with_]) => {
       const game = window.__game
-      game.startLevel(id, { seed: 1, tutorial: withTutorial })
+      game.startLevel(from, { seed: 1, tutorial: withTutorial, defs: with_ })
       for (let wave = 0; wave < game.state().waveCount && game.state().result === null; wave++) {
         for (const purchase of script[wave] ?? []) game.command(purchase)
         game.command({ type: 'call' })
@@ -46,7 +50,7 @@ function playOut(page: Page, level: string, calms: Command[][], tutorial = false
       }
       return game.state()
     },
-    [level, calms, tutorial] as const,
+    [level, calms, tutorial, defs] as const,
   )
 }
 
@@ -73,7 +77,7 @@ test.describe('waves', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     const call = page.locator('.mb-call')
     await expect(call).toHaveAttribute('data-kind', 'call')
     await expect(call.locator('.mb-call__title')).toHaveText('Call wave 1')
@@ -105,16 +109,15 @@ test.describe('waves', () => {
   })
 
   test('the jar turns into a charge when it is full and a bonus has room', async ({ page }) => {
-    await boot(page)
-    const seen = await page.evaluate((script) => {
+    await bootPractice(page, LONE_ANTS)
+    // a lone ant a wave and no plants: every wave is cleared all the same
+    const seen = await page.evaluate(() => {
       const game = window.__game
-      game.startLevel('first-furrow', { seed: 1, tutorial: false })
       // paused, so only advance() moves time
       game.setPaused(true)
       const jars: number[] = []
       const charges: number[] = []
       for (let wave = 0; wave < 3; wave++) {
-        for (const purchase of script[wave] ?? []) game.command(purchase)
         game.command({ type: 'call' })
         game.advance(60)
         // one spray in wave 1, so that there is room for the charge the jar will give
@@ -124,7 +127,7 @@ test.describe('waves', () => {
         charges.push(game.state().charges.spray ?? -1)
       }
       return { jars, charges, toast: game.state().toast }
-    }, WINNING)
+    })
     // 40 a wave; the third clear fills it to the brim (100), and it pours into one spray charge
     expect(seen).toEqual({ jars: [40, 80, 0], charges: [1, 1, 2], toast: 'Jar full: Bug Spray +1' })
     await expect(page.locator('.mb-toast')).toHaveAttribute('data-tone', 'info')
@@ -132,7 +135,7 @@ test.describe('waves', () => {
   })
 
   test('Rush appears once the wave has finished spawning, and pays its bonus', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'twin-burrows')
+    await bootPractice(page, TWIN)
     const call = page.locator('.mb-call')
     await send(page, { type: 'call' })
     let s = await advance(page, 120)
@@ -161,7 +164,7 @@ test.describe('waves', () => {
 
 test.describe('pause, speed, restart', () => {
   test('pause stops the tick and Resume continues it', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await send(page, { type: 'call' })
     await expect.poll(async () => (await state(page)).insects).toBeGreaterThan(0)
 
@@ -196,7 +199,7 @@ test.describe('pause, speed, restart', () => {
   })
 
   test('the selection panel is put away while the game is paused', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await send(page, { type: 'place', plant: 'bramblet', x: 4, y: 4 })
     await pressCell(page, 4, 4, hasTouch)
     await expect(page.locator('.mb-sel')).toBeVisible()
@@ -213,7 +216,7 @@ test.describe('pause, speed, restart', () => {
     // Fake time: the frame loop is driven by Playwright's clock, so a fake second of frames is exactly
     // one second however busy the machine is, and the rates can be checked to the tick.
     await page.clock.install()
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.clock.pauseAt(Date.now() + 1000)
     /** Ticks per second over two fake seconds of 60 Hz frames (the clock runs in calm too). */
     const rate = async (): Promise<number> => {
@@ -252,7 +255,7 @@ test.describe('pause, speed, restart', () => {
     // Found in a playthrough: a fast double click landed on 2x, because the button stepped from the
     // speed the last frame showed. With the clock paused no frame runs between the presses.
     await page.clock.install()
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.clock.pauseAt(Date.now() + 1000)
     await page.clock.runFor(50)
     await press(page, '.mb-speed', hasTouch)
@@ -263,15 +266,15 @@ test.describe('pause, speed, restart', () => {
   })
 
   test('the speed is kept across a restart and the next level', async ({ page }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.evaluate(() => window.__game.setSpeed(3))
-    await start(page, 'twin-burrows')
+    await practice(page, TWIN)
     expect((await state(page)).speed).toBe(3)
     await expect(page.locator('.mb-speed')).toHaveText('3×')
   })
 
   test('hiding the page pauses the game', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await send(page, { type: 'call' })
     const setHidden = (hidden: boolean): Promise<void> =>
       page.evaluate((value) => {
@@ -298,7 +301,7 @@ test.describe('pause, speed, restart', () => {
   })
 
   test('a window out of focus for a while pauses too', async ({ page }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.evaluate(() => window.dispatchEvent(new Event('blur')))
     await page.waitForTimeout(300)
     expect((await state(page)).paused).toBe(false)
@@ -323,7 +326,7 @@ test.describe('pause, speed, restart', () => {
     // far longer than the pause delay, and no focus event comes back
     await page.clock.runFor(5000)
     expect(await state(page)).toMatchObject({ screen: 'menu', paused: false })
-    await start(page, 'first-furrow')
+    await practice(page, FIRST)
     await page.clock.runFor(3000)
     const s = await state(page)
     expect(s).toMatchObject({ screen: 'playing', paused: false })
@@ -337,42 +340,45 @@ test.describe('pause, speed, restart', () => {
   })
 
   test('after Restart the counters show the fresh level at once, without counting', async ({ page }) => {
-    await bootLevel(page, 'first-furrow')
-    const seen = await page.evaluate(async () => {
-      const game = window.__game
-      const text = (): string => document.querySelector('.mb-stat--dew .mb-num')!.textContent ?? ''
-      const frames = (n: number): Promise<void> =>
-        new Promise((done) => {
-          const next = (left: number): void => {
-            if (left === 0) done()
-            else requestAnimationFrame(() => next(left - 1))
-          }
-          next(n)
-        })
-      // spend some dew and let the counter finish rolling down to what is left
-      game.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
-      game.advance(1)
-      const spent = game.state().dew
-      await new Promise((done) => setTimeout(done, 600))
-      await frames(2)
-      const before = text()
-      // the same level again (what Restart and Replay do): the counter is right on its first frame
-      game.startLevel('first-furrow', { seed: 1, tutorial: false })
-      const fresh = game.state().dew
-      const shown: string[] = [text()]
-      for (let i = 0; i < 4; i++) {
-        await frames(1)
-        shown.push(text())
-      }
-      return { spent, before, fresh, shown }
-    })
+    await bootPractice(page, FIRST)
+    const seen = await page.evaluate(
+      async ([level, defs]) => {
+        const game = window.__game
+        const text = (): string => document.querySelector('.mb-stat--dew .mb-num')!.textContent ?? ''
+        const frames = (n: number): Promise<void> =>
+          new Promise((done) => {
+            const next = (left: number): void => {
+              if (left === 0) done()
+              else requestAnimationFrame(() => next(left - 1))
+            }
+            next(n)
+          })
+        // spend some dew and let the counter finish rolling down to what is left
+        game.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+        game.advance(1)
+        const spent = game.state().dew
+        await new Promise((done) => setTimeout(done, 600))
+        await frames(2)
+        const before = text()
+        // the same level again (what Restart and Replay do): the counter is right on its first frame
+        game.startLevel(level, { seed: 1, tutorial: false, defs })
+        const fresh = game.state().dew
+        const shown: string[] = [text()]
+        for (let i = 0; i < 4; i++) {
+          await frames(1)
+          shown.push(text())
+        }
+        return { spent, before, fresh, shown }
+      },
+      [FIRST, TEST_DEFS] as const,
+    )
     expect(seen.fresh).toBeGreaterThan(seen.spent)
     expect(seen.before).toBe(String(seen.spent))
     expect(seen.shown).toEqual(Array(5).fill(String(seen.fresh)))
   })
 
   test('Restart from the paused sheet resets the level', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow', { seed: 7 })
+    await bootPractice(page, FIRST, { seed: 7 })
     await send(
       page,
       { type: 'place', plant: 'bramblet', x: 4, y: 4 },
@@ -391,7 +397,8 @@ test.describe('pause, speed, restart', () => {
     const s = await state(page)
     expect(s).toMatchObject({
       screen: 'playing',
-      level: 'first-furrow',
+      level: FIRST.id,
+      practice: true,
       seed: 7,
       phase: 'calm',
       wave: 0,
@@ -413,112 +420,31 @@ test.describe('pause, speed, restart', () => {
   })
 
   test('Menu from the paused sheet leaves the level', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await press(page, '.mb-pause', hasTouch)
     await press(page, '.mb-paused .mb-btn:has-text("Menu")', hasTouch)
     await expect(page.locator('.mb-title')).toBeVisible()
     expect(await state(page)).toMatchObject({ screen: 'menu', level: null, paused: false })
-    // and a level started afterwards is not paused
-    await press(page, '[data-level="first-furrow"]', hasTouch)
-    await expect.poll(async () => (await state(page)).level).toBe('first-furrow')
+    // and a level started afterwards from the menu (its first card) is not paused
+    const card = page.locator('.mb-level').first()
+    const id = await card.getAttribute('data-level')
+    await press(page, `[data-level="${id}"]`, hasTouch)
+    await expect.poll(async () => (await state(page)).level).toBe(id)
+    expect((await state(page)).paused).toBe(false)
     const first = (await state(page)).tick
     await expect.poll(async () => (await state(page)).tick).toBeGreaterThan(first)
   })
 })
 
 test.describe('winning and losing', () => {
-  test('a win shows the result, unlocks level 2, survives a reload, and Next level starts it', async ({
-    page,
-    hasTouch,
-  }) => {
-    await boot(page)
-    const end = await playOut(page, 'first-furrow', WINNING)
-    expect(end).toMatchObject({ phase: 'won', screen: 'result', toast: null, armed: null })
-    expect(end.result).toMatchObject({ won: true, newBest: true, nextLevelId: 'twin-burrows' })
-    const sheet = page.locator('.mb-result[data-outcome="won"]')
-    await expect(sheet.locator('.mb-sheet__title')).toHaveText('The apple is safe')
-    await expect(sheet.locator('.mb-ribbon')).toBeVisible()
-    await expect(sheet.locator('.mb-result__num')).toHaveText(String(end.bites))
-    expect(await save(page)).toEqual({
-      version: 1,
-      best: { 'first-furrow': end.bites },
-      unlocked: ['first-furrow', 'twin-burrows'],
-      muted: false,
-      tutorialDone: true,
-    })
-
-    // the level under the sheet is dead: no input reaches it and Pause does nothing
-    await page.keyboard.press('p')
-    expect((await state(page)).screen).toBe('result')
-
-    await page.reload()
-    await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
-    expect((await save(page)).best).toEqual({ 'first-furrow': end.bites })
-    await expect(page.locator('[data-level="twin-burrows"]')).not.toHaveAttribute('aria-disabled', 'true')
-    await expect(page.locator('[data-level="rockery"]')).toHaveAttribute('aria-disabled', 'true')
-    await expect(page.locator('[data-level="first-furrow"]')).toContainText(`${end.bites} / 20`)
-
-    // win again with the same result: no new best this time, and Next level goes on
-    const again = await playOut(page, 'first-furrow', WINNING)
-    expect(again.result).toMatchObject({ won: true, newBest: false, nextLevelId: 'twin-burrows' })
-    await expect(sheet.locator('.mb-ribbon')).toBeHidden()
-    await press(page, '.mb-result .mb-btn:has-text("Next level")', hasTouch)
-    await expect.poll(async () => (await state(page)).level).toBe('twin-burrows')
-    const s = await state(page)
-    expect(s).toMatchObject({ screen: 'playing', phase: 'calm', wave: 0, dew: 180, plants: [], result: null })
-    await expect(page.locator('.mb-result')).toBeHidden()
-    await expect(page.locator('.mb-top__name')).toHaveText('Twin Burrows')
-  })
-
-  test('with no plants the apple is lost, nothing is unlocked, and Replay starts over', async ({
-    page,
-    hasTouch,
-  }) => {
-    await boot(page)
-    const end = await playOut(page, 'first-furrow', [])
-    expect(end).toMatchObject({ phase: 'lost', screen: 'result', bites: 0 })
-    expect(end.result).toEqual({ won: false, bitesLeft: 0, newBest: false, nextLevelId: null })
-    const sheet = page.locator('.mb-result[data-outcome="lost"]')
-    await expect(sheet.locator('.mb-sheet__title')).toHaveText('The apple is gone')
-    await expect(sheet.locator('.mb-btn:has-text("Next level")')).toBeHidden()
-    await expect(sheet.locator('.mb-ribbon')).toBeHidden()
-    expect(await save(page)).toEqual(FRESH)
-
-    await press(page, '.mb-result .mb-btn:has-text("Replay")', hasTouch)
-    await expect.poll(async () => (await state(page)).phase).toBe('calm')
-    const s = await state(page)
-    expect(s).toMatchObject({
-      screen: 'playing',
-      level: 'first-furrow',
-      seed: 1,
-      wave: 0,
-      bites: 20,
-      dew: 110,
-      plants: [],
-      result: null,
-    })
-    await expect(page.locator('.mb-result')).toBeHidden()
-    // the replayed level takes input again
-    await press(page, '[data-plant="bramblet"]', hasTouch)
-    await pressCell(page, 4, 4, hasTouch)
-    await expect.poll(async () => (await state(page)).plants.length).toBe(1)
-
-    // back on the menu the second level is still locked
-    await page.evaluate(() => window.__game.toMenu())
-    await expect(page.locator('.mb-title')).toBeVisible()
-    await expect(page.locator('[data-level="twin-burrows"]')).toHaveAttribute('aria-disabled', 'true')
-    if (hasTouch) await page.locator('[data-level="twin-burrows"]').tap({ force: true })
-    else await page.locator('[data-level="twin-burrows"]').click({ force: true })
-    expect((await state(page)).screen).toBe('menu')
-  })
-
   test('under the result sheet the level reads as over and takes no input', async ({ page, hasTouch }) => {
     await boot(page)
-    for (const [calms, title] of [
-      [WINNING, 'Level won'],
-      [[], 'Level lost'],
+    // one ant on a bare bed is a win with a bite to spare; the fixture First Furrow, bare, is lost
+    for (const [level, title] of [
+      [ONE_ANT, 'Level won'],
+      [FIRST, 'Level lost'],
     ] as const) {
-      const end = await playOut(page, 'first-furrow', calms as Command[][])
+      const end = await playOut(page, level, [])
       expect(end.screen, title).toBe('result')
       const call = page.locator('.mb-call')
       await expect(call, title).toHaveAttribute('data-kind', 'over')
@@ -539,9 +465,9 @@ test.describe('winning and losing', () => {
   test('the result sheet waits a moment in real time, so the last bite is seen', async ({ page }) => {
     await boot(page)
     // stop one tick-batch short of the end, then let the frame loop finish the level
+    await practice(page, FIRST)
     const near = await page.evaluate(() => {
       const game = window.__game
-      game.startLevel('first-furrow', { seed: 1, tutorial: false })
       game.setSpeed(3)
       for (let wave = 0; wave < 6; wave++) {
         game.command({ type: 'call' })
@@ -590,8 +516,9 @@ test.describe('winning and losing', () => {
 
 test.describe('tutorial', () => {
   test('its steps follow the player through First Furrow', async ({ page, hasTouch }) => {
-    // a known seed, so the crowd of wave 2 is the same every run (the menu would pick one at random)
-    await bootLevel(page, 'first-furrow', { tutorial: true })
+    // the fixture First Furrow (the tutorial is keyed to its id), with a known seed, so the crowd of
+    // wave 2 is the same every run (the menu would pick one at random)
+    await bootPractice(page, FIRST, { tutorial: true })
     const caption = page.locator('.mb-bubble__text')
     const captionNow = async (): Promise<string | null> => (await state(page)).caption
 
@@ -651,160 +578,110 @@ test.describe('tutorial', () => {
     await expect.poll(captionNow).toBeNull()
     await expect(page.locator('.mb-caption')).toBeHidden()
   })
+})
 
-  test('Skip hides it for good', async ({ page, hasTouch }) => {
-    await boot(page)
-    await press(page, '[data-level="first-furrow"]', hasTouch)
-    await expect(page.locator('.mb-bubble__text')).toBeVisible()
-    await press(page, '.mb-skip', hasTouch)
-    await expect(page.locator('.mb-caption')).toBeHidden()
-    let s = await state(page)
-    expect(s).toMatchObject({ caption: null, hints: [], plants: [], phase: 'calm' })
-    expect((await save(page)).tutorialDone).toBe(true)
-    await expect(page.locator('.is-pointed')).toHaveCount(0)
-
-    // not on a restart, and not after coming back another day
-    await press(page, '.mb-pause', hasTouch)
-    await press(page, '.mb-paused .mb-btn:has-text("Restart")', hasTouch)
-    await expect.poll(async () => (await state(page)).paused).toBe(false)
-    expect((await state(page)).caption).toBeNull()
-    await page.reload()
-    await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
-    await press(page, '[data-level="first-furrow"]', hasTouch)
-    await expect.poll(async () => (await state(page)).level).toBe('first-furrow')
-    s = await state(page)
-    expect(s.caption).toBeNull()
-    await expect(page.locator('.mb-caption')).toBeHidden()
-  })
-
-  test('it does not come back once the level has been won, and other levels have none', async ({
+test.describe('practice levels (the test hook)', () => {
+  test('plays its own level and numbers, records nothing, offers no Next level; Restart and Replay bring it back', async ({
     page,
     hasTouch,
   }) => {
-    await boot(page)
-    const end = await playOut(page, 'first-furrow', WINNING, true)
-    expect(end.phase).toBe('won')
-    expect(end.caption).toBeNull()
-    await press(page, '.mb-result .mb-btn:has-text("Menu")', hasTouch)
-    await press(page, '[data-level="first-furrow"]', hasTouch)
-    await expect.poll(async () => (await state(page)).level).toBe('first-furrow')
-    expect((await state(page)).caption).toBeNull()
-    await expect(page.locator('.mb-caption')).toBeHidden()
-
-    await page.evaluate(() => window.__game.toMenu())
-    await press(page, '[data-level="twin-burrows"]', hasTouch)
-    await expect.poll(async () => (await state(page)).level).toBe('twin-burrows')
-    expect((await state(page)).caption).toBeNull()
-  })
-
-  test('a lost first game keeps the tutorial for the replay', async ({ page, hasTouch }) => {
-    await boot(page)
-    await press(page, '[data-level="first-furrow"]', hasTouch)
-    await expect(page.locator('.mb-bubble__text')).toBeVisible()
-    const end = await page.evaluate(() => {
-      const game = window.__game
-      while (game.state().result === null) {
-        game.command({ type: 'call' })
-        game.advance(600)
-      }
-      return game.state()
-    })
-    expect(end).toMatchObject({ phase: 'lost', caption: null })
-    await expect(page.locator('.mb-caption')).toBeHidden()
-    await press(page, '.mb-result .mb-btn:has-text("Replay")', hasTouch)
-    await expect(page.locator('.mb-bubble__text')).toHaveText('Bugs take the shortest way. Block it.')
-  })
-})
-
-test.describe('saves', () => {
-  for (const [name, stored] of [
-    ['text that is not JSON', '{not json'],
-    ['an empty string', ''],
-    ['JSON of the wrong shape', '[1,2,3]'],
-    ['null', 'null'],
-    [
-      'fields of the wrong type',
-      '{"version":"x","best":"lots","unlocked":7,"muted":"yes","tutorialDone":[]}',
-    ],
-    ['levels that do not exist', '{"best":{"moon":3,"first-furrow":-4},"unlocked":["moon",null]}'],
-  ] as const) {
-    test(`a corrupted save does not break boot: ${name}`, async ({ page, hasTouch }) => {
-      await page.addInitScript(
-        ([key, value]) => {
-          // once: the reload further down must find what the game itself wrote
-          if (sessionStorage.getItem('seeded')) return
-          sessionStorage.setItem('seeded', '1')
-          localStorage.setItem(key, value)
-        },
-        [SAVE_KEY, stored] as const,
-      )
-      await boot(page)
-      await expect(page.locator('.mb-title')).toBeVisible()
-      expect(await save(page)).toEqual(FRESH)
-      await expect(page.locator('[data-level="twin-burrows"]')).toHaveAttribute('aria-disabled', 'true')
-      // and the game is playable and saves over the rubbish
-      await press(page, '[data-level="first-furrow"]', hasTouch)
-      await expect.poll(async () => (await state(page)).level).toBe('first-furrow')
-      await press(page, '.mb-skip', hasTouch)
-      await page.reload()
-      await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
-      expect(await save(page)).toEqual({ ...FRESH, tutorialDone: true })
-    })
-  }
-
-  test('a good save is read: wins, unlocked levels, mute', async ({ page }) => {
-    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [
-      SAVE_KEY,
-      JSON.stringify({
-        version: 1,
-        best: { 'first-furrow': 17 },
-        unlocked: [],
-        muted: true,
-        tutorialDone: true,
-      }),
-    ] as const)
-    await boot(page)
-    expect(await save(page)).toEqual({
-      version: 1,
-      best: { 'first-furrow': 17 },
-      unlocked: ['first-furrow', 'twin-burrows'],
-      muted: true,
-      tutorialDone: true,
-    })
-    await expect(page.locator('[data-level="first-furrow"]')).toContainText('17 / 20')
-    await expect(page.locator('[data-level="twin-burrows"]')).not.toHaveAttribute('aria-disabled', 'true')
-    await expect(page.locator('.mb-menu .mb-sound')).toHaveAttribute('aria-pressed', 'true')
-    expect((await state(page)).muted).toBe(true)
-  })
-
-  test('storage that throws does not break the game', async ({ page, hasTouch }) => {
-    await page.addInitScript(() => {
-      const refuse = (): never => {
-        throw new DOMException('denied', 'SecurityError')
-      }
-      Storage.prototype.getItem = refuse
-      Storage.prototype.setItem = refuse
-      Storage.prototype.removeItem = refuse
-    })
+    // ODD_FIRST wears the campaign's first id; every number seen below can only be its own
     await boot(page)
     expect(await save(page)).toEqual(FRESH)
-    await press(page, '[data-level="first-furrow"]', hasTouch)
+    await practice(page, ODD_FIRST, { defs: ODD_DEFS, tutorial: true })
+    expect(await state(page)).toMatchObject({
+      level: ODD_FIRST.id,
+      practice: true,
+      dew: 333,
+      maxBites: 7,
+      bites: 7,
+      waveCount: 1,
+      charges: { spray: 5 },
+    })
+    await expect(page.locator('.mb-top__name')).toHaveText('Odd Furrow')
+    // the tutorial is keyed to the id; skipping it in practice writes nothing
+    await expect(page.locator('.mb-bubble__text')).toBeVisible()
     await press(page, '.mb-skip', hasTouch)
-    await press(page, '.mb-top .mb-sound', hasTouch)
-    await expect.poll(async () => (await state(page)).muted).toBe(true)
-    expect((await state(page)).caption).toBeNull()
-  })
+    await expect(page.locator('.mb-caption')).toBeHidden()
+    expect(await save(page)).toEqual(FRESH)
+    // its own definitions: a Bramblet for 7
+    expect((await send(page, { type: 'place', plant: 'bramblet', x: 4, y: 4 })).dew).toBe(326)
 
-  test('mute is saved and survives a reload', async ({ page, hasTouch }) => {
-    await boot(page)
-    await press(page, '.mb-menu .mb-sound', hasTouch)
-    await expect.poll(async () => (await save(page)).muted).toBe(true)
+    // Restart from the paused sheet: the same level on the same definitions
+    await press(page, '.mb-pause', hasTouch)
+    await press(page, '.mb-paused .mb-btn:has-text("Restart")', hasTouch)
+    await expect.poll(async () => (await state(page)).plants.length).toBe(0)
+    expect(await state(page)).toMatchObject({ practice: true, dew: 333, maxBites: 7, charges: { spray: 5 } })
+    expect((await send(page, { type: 'place', plant: 'bramblet', x: 4, y: 4 })).dew).toBe(326)
+
+    // won (one ant, one bite): no best, no unlock, no Next level
+    const end = await page.evaluate(() => {
+      const game = window.__game
+      game.command({ type: 'call' })
+      while (game.state().result === null) game.advance(600)
+      return game.state()
+    })
+    expect(end).toMatchObject({ phase: 'won', practice: true })
+    expect(end.result).toEqual({ won: true, bitesLeft: 6, newBest: false, nextLevelId: null })
+    await expect(page.locator('.mb-result[data-outcome="won"] .mb-sheet')).toBeVisible()
+    await expect(page.locator('.mb-result .mb-btn:has-text("Next level")')).toBeHidden()
+    expect(await save(page)).toEqual(FRESH)
+
+    // Replay: the same level on the same definitions again
+    await press(page, '.mb-result .mb-btn:has-text("Replay")', hasTouch)
+    await expect.poll(async () => (await state(page)).result).toBeNull()
+    expect(await state(page)).toMatchObject({
+      level: ODD_FIRST.id,
+      practice: true,
+      phase: 'calm',
+      dew: 333,
+      maxBites: 7,
+      charges: { spray: 5 },
+      plants: [],
+    })
+    await expect(page.locator('.mb-top__name')).toHaveText('Odd Furrow')
+    expect((await send(page, { type: 'place', plant: 'bramblet', x: 4, y: 4 })).dew).toBe(326)
+
+    // nothing was written: a reload finds the campaign as a new player left it
     await page.reload()
     await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
-    expect((await state(page)).muted).toBe(true)
-    await expect(page.locator('.mb-menu .mb-sound')).toHaveAttribute('aria-pressed', 'true')
-    await press(page, '.mb-menu .mb-sound', hasTouch)
-    await expect.poll(async () => (await save(page)).muted).toBe(false)
+    expect(await save(page)).toEqual(FRESH)
+  })
+
+  test('a campaign id on other definitions is practice too', async ({ page }) => {
+    await boot(page)
+    const seen = await page.evaluate(
+      ([id, defs]) => {
+        const game = window.__game
+        game.startLevel(id, { seed: 1, tutorial: false, defs })
+        const start = game.state()
+        game.command({ type: 'place', plant: 'bramblet', x: 4, y: 4 })
+        game.advance(1)
+        return { practice: start.practice, level: start.level, spent: start.dew - game.state().dew }
+      },
+      [ODD_FIRST.id, ODD_DEFS] as const,
+    )
+    expect(seen).toEqual({ practice: true, level: ODD_FIRST.id, spent: 7 })
+  })
+
+  test('an unknown id starts nothing; an unsound level throws and leaves the game as it was', async ({
+    page,
+  }) => {
+    await bootPractice(page, FIRST)
+    const seen = await page.evaluate((level) => {
+      const game = window.__game
+      const unknown = game.startLevel('no-such-level')
+      let error = ''
+      try {
+        game.startLevel({ ...level, id: 'unsound', apple: { x: 99, y: 99 } })
+      } catch (e) {
+        error = String(e)
+      }
+      return { unknown, error, state: game.state() }
+    }, FIRST)
+    expect(seen.unknown).toBe(false)
+    expect(seen.error).toContain('not sound')
+    expect(seen.state).toMatchObject({ level: FIRST.id, practice: true, screen: 'playing', phase: 'calm' })
   })
 })
 
@@ -816,7 +693,7 @@ test.describe('keyboard', () => {
   test('1 and 2 arm plants, Q arms the spray, Space calls, P pauses, F changes speed, M mutes', async ({
     page,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     const armed = async (): Promise<string | null> => (await state(page)).armed
 
     await page.keyboard.press('1')
@@ -875,7 +752,7 @@ test.describe('keyboard', () => {
   test('Escape resumes a paused game; Space after a clicked button still calls the wave', async ({
     page,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.keyboard.press('p')
     await expect.poll(async () => (await state(page)).paused).toBe(true)
     await page.keyboard.press('Escape')
@@ -892,11 +769,37 @@ test.describe('keyboard', () => {
     expect(s.armed).toBe('bramblet')
   })
 
+  test('Space straight after P or Escape resumes calls the wave, before the paused sheet is gone', async ({
+    page,
+  }) => {
+    // Regression: the paused sheet focuses its Resume button and is hidden on the next frame. A Space in
+    // between went to that button and was lost (about one run in sixty of the keyboard test above). The
+    // keys go in one evaluate, so no frame can run between them.
+    for (const resume of ['p', 'Escape']) {
+      await bootPractice(page, FIRST)
+      await page.keyboard.press('p')
+      await expect(page.locator('.mb-paused .mb-sheet')).toBeVisible()
+      await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe('BUTTON')
+      const after = await page.evaluate((key) => {
+        const press = (k: string): void => {
+          const at = document.activeElement ?? document.body
+          at.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }))
+        }
+        press(key)
+        const paused = window.__game.state().paused
+        press(' ')
+        window.__game.advance(1)
+        return { paused, phase: window.__game.state().phase }
+      }, resume)
+      expect(after, `resumed with ${resume}`).toEqual({ paused: false, phase: 'wave' })
+    }
+  })
+
   test('on the menu and on the result sheet the game keys do nothing', async ({ page }) => {
     await boot(page)
     for (const key of ['1', 'q', 'Space', 'p', 'f', 'Escape']) await page.keyboard.press(key)
     expect(await state(page)).toMatchObject({ screen: 'menu', level: null, speed: 1 })
-    await playOut(page, 'first-furrow', [])
+    await playOut(page, FIRST, [])
     for (const key of ['1', 'q', 'p', 'f', 'Escape']) await page.keyboard.press(key)
     expect(await state(page)).toMatchObject({ screen: 'result', phase: 'lost', armed: null, paused: false })
   })

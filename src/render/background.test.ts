@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { LEVELS } from '../data/levels.ts'
-import { createWorld } from '../sim/index.ts'
+import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
+import { createWorld as createWorldWith } from '../sim/index.ts'
+import type { LevelDef, World } from '../sim/types.ts'
 import { createBackground, paintBackground, terrainCells } from './background.ts'
 import { fitCamera } from './camera.ts'
 import { fakeCanvas, recorder } from './recording.ts'
 
 const area = { x: 0, y: 0, width: 800, height: 600 }
 
+// The frozen fixture beds (src/sim/fixtures.ts) for the rocks, the pond and its ripples, so that moving a
+// shipping rock or resizing a shipping pond breaks nothing here. Every shipping level is painted below.
+const [FIRST, TWIN] = TEST_LEVELS as [LevelDef, LevelDef]
+const createWorld = (level: LevelDef): World => createWorldWith(level, 1, TEST_DEFS)
+
 describe('terrainCells', () => {
   it('sorts rocks from water', () => {
-    const twin = createWorld(LEVELS[1]!)
+    const twin = createWorld(TWIN)
     const { rocks, water } = terrainCells(twin)
     expect(rocks).toEqual([10, 8 * 11 + 10])
     expect(water).toHaveLength(6)
-    expect(terrainCells(createWorld(LEVELS[0]!)).water).toEqual([])
+    expect(terrainCells(createWorld(FIRST)).water).toEqual([])
   })
 })
 
@@ -21,7 +28,7 @@ describe('paintBackground', () => {
   it('paints every level, upright and transposed, with palette colours only', () => {
     for (const level of LEVELS) {
       for (const transpose of [false, true]) {
-        const world = createWorld(level)
+        const world = createWorldWith(level)
         const rec = recorder()
         paintBackground(rec.ctx, world, fitCamera(world.cols, world.rows, area, { transpose }), 800, 600)
         expect(rec.problems).toEqual([])
@@ -33,7 +40,7 @@ describe('paintBackground', () => {
   })
 
   it('draws a pond as one rounded shape, not a square per water cell', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TWIN)
     const rec = recorder()
     paintBackground(rec.ctx, world, fitCamera(world.cols, world.rows, area), 800, 600)
     const waterFills = rec.calls.filter((c, i) => c.name === 'fill' && lastFill(rec.calls, i) === '#6FB7C9')
@@ -52,7 +59,7 @@ function lastFill(calls: { name: string; args: unknown[] }[], index: number): st
 
 describe('the background cache', () => {
   it('paints once and then only blits', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TWIN)
     const fake = fakeCanvas()
     const bg = createBackground(() => fake.canvas.ownerDocument.createElement('canvas'))
     const cam = fitCamera(world.cols, world.rows, area)
@@ -65,7 +72,7 @@ describe('the background cache', () => {
   })
 
   it('repaints when the camera, the size, the pixel ratio or the level changes, and not for an equal camera', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TWIN)
     const fake = fakeCanvas()
     const bg = createBackground(() => fake.canvas.ownerDocument.createElement('canvas'))
     const cam = fitCamera(world.cols, world.rows, area)
@@ -80,7 +87,7 @@ describe('the background cache', () => {
     expect(bg.paints()).toBe(4)
     bg.draw(fake.rec.ctx, world, fitCamera(world.cols, world.rows, area, { transpose: true }), 820, 600, 2)
     expect(bg.paints()).toBe(5)
-    const other = createWorld(LEVELS[1]!)
+    const other = createWorld(TWIN)
     bg.draw(fake.rec.ctx, other, fitCamera(world.cols, world.rows, area, { transpose: true }), 820, 600, 2)
     expect(bg.paints()).toBe(5)
     bg.invalidate()
@@ -89,7 +96,7 @@ describe('the background cache', () => {
   })
 
   it('sizes the cache in whole device pixels', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const fake = fakeCanvas()
     let made: HTMLCanvasElement | null = null
     const bg = createBackground(() => (made = fake.canvas.ownerDocument.createElement('canvas')))
@@ -99,7 +106,7 @@ describe('the background cache', () => {
   })
 
   it('paints straight onto the canvas when no offscreen canvas can be made', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const rec = recorder()
     const bg = createBackground(() => null)
     bg.draw(rec.ctx, world, fitCamera(world.cols, world.rows, area), 800, 600, 1)
@@ -109,8 +116,8 @@ describe('the background cache', () => {
   })
 
   it('ripples only where there is water, and holds still for a constant time', () => {
-    const dry = createWorld(LEVELS[0]!)
-    const wet = createWorld(LEVELS[1]!)
+    const dry = createWorld(FIRST)
+    const wet = createWorld(TWIN)
     const bg = createBackground(() => null)
     const none = recorder()
     bg.drawLive(none.ctx, dry, fitCamera(dry.cols, dry.rows, area), 1)

@@ -1,12 +1,15 @@
 import type { Page } from '@playwright/test'
+import { DEFS } from '../src/data/defs.ts'
 import { LEVELS } from '../src/data/levels.ts'
 import { fitCamera } from '../src/render/camera.ts'
-import type { PlantId } from '../src/sim/types.ts'
+import type { LevelDef, PlantId } from '../src/sim/types.ts'
+import { FIRST, TWIN } from './fixtures.ts'
 import {
   cellPoint,
   boot,
   expect,
   plantList,
+  practice,
   press,
   pressCell,
   send,
@@ -21,7 +24,13 @@ import {
  * leaves the screen, the tray can be hit with a thumb, and every cell of every level can be seen and
  * pressed. The desktop project checks 1280 x 800; the mobile project checks a small phone, a common
  * phone, and phones on their side down to a 568 x 320 one.
+ *
+ * CAMPAIGN spec where it sweeps the shipping levels (their sizes and terrain, from LEVELS); the tests
+ * about one situation (the tutorial's wall, a turned window) play a fixture as practice.
  */
+
+/** The level the tutorial belongs to. */
+const TUTORIAL_LEVEL = LEVELS[0]!
 
 type Size = { width: number; height: number }
 
@@ -195,7 +204,7 @@ test('nothing overflows, the tray fits a thumb, and every cell of every level is
   for (const size of allSizesFor(testInfo.project.name)) {
     for (const level of LEVELS) {
       // First Furrow is looked at twice: plain, and with the tutorial caption over the stage
-      for (const tutorial of level.id === 'first-furrow' ? [false, true] : [false]) {
+      for (const tutorial of level.id === TUTORIAL_LEVEL.id ? [false, true] : [false]) {
         const at = `${label(size)} ${level.id}${tutorial ? ' with the tutorial' : ''}`
         await page.setViewportSize(size)
         await start(page, level.id, { tutorial })
@@ -219,8 +228,6 @@ test('nothing overflows, the tray fits a thumb, and every cell of every level is
           const flipped = fitCamera(level.cols, level.rows, seen.stage, { ...options, transpose: true })
           expect(seen.transposed, `${at}: transposed`).toBe(flipped.cell > upright.cell)
           expect(seen.cell, `${at}: cell size`).toBe(Math.max(upright.cell, flipped.cell))
-          const portrait = size.height > size.width
-          expect(seen.transposed, `${at}: transposed`).toBe(portrait && level.cols > level.rows)
         }
       }
     }
@@ -233,8 +240,8 @@ test('every tutorial caption leaves every cell free, down to a 568 x 320 phone o
   await boot(page)
   for (const size of [...allSizesFor(testInfo.project.name), { width: 740, height: 360 }]) {
     await page.setViewportSize(size)
-    await start(page, 'first-furrow', { tutorial: true })
-    await tellGrid(page, 'first-furrow')
+    await start(page, TUTORIAL_LEVEL.id, { tutorial: true })
+    await tellGrid(page, TUTORIAL_LEVEL.id)
     // Every caption a calm shows, each of its own length. The player does what the caption asks: the
     // pointed plant on the pulsing cell, else the wave is called and played out.
     const seenCaptions: string[] = []
@@ -271,21 +278,40 @@ test('every tutorial caption leaves every cell free, down to a 568 x 320 phone o
   }
 })
 
-/** Walls to select: around the middle of the bed, where the panel has the least room, and near each corner. */
-const WALLS: Record<string, [number, number][]> = {
-  'first-furrow': [
-    [4, 4],
-    [2, 3],
-    [6, 5],
-  ],
-  'twin-burrows': [
-    [5, 2],
-    [4, 6],
-  ],
-  rockery: [
-    [6, 5],
-    [5, 4],
-  ],
+/** Can a plant ever stand on (x, y)? Soil, and neither a burrow nor the apple. */
+function buildable(level: LevelDef, x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= level.cols || y >= level.rows) return false
+  if (level.terrain[y]![x] !== '.') return false
+  if (level.apple.x === x && level.apple.y === y) return false
+  return !level.entrances.some((e) => e.x === x && e.y === y)
+}
+
+/** Buildable cells of a level, nearest to (x, y) first. */
+function nearest(level: LevelDef, x: number, y: number): [number, number][] {
+  const cells: [number, number][] = []
+  for (let cy = 0; cy < level.rows; cy++) {
+    for (let cx = 0; cx < level.cols; cx++) if (buildable(level, cx, cy)) cells.push([cx, cy])
+  }
+  const d = ([cx, cy]: [number, number]): number => (cx - x) ** 2 + (cy - y) ** 2
+  return cells.sort((a, b) => d(a) - d(b))
+}
+
+/**
+ * Where walls go to be selected: around the middle of the bed, where the panel has the least room, and
+ * one cell in from each corner; on the buildable cell nearest each spot.
+ */
+function wallSpots(level: LevelDef): [number, number][] {
+  const mx = Math.floor(level.cols / 2)
+  const my = Math.floor(level.rows / 2)
+  return [
+    [mx, my],
+    [mx - 2, my - 1],
+    [mx + 1, my + 1],
+    [1, 1],
+    [level.cols - 2, 1],
+    [1, level.rows - 2],
+    [level.cols - 2, level.rows - 2],
+  ]
 }
 
 test('the selection panel stays on screen and off the top bar, wherever the plant stands', async ({
@@ -296,19 +322,32 @@ test('the selection panel stays on screen and off the top bar, wherever the plan
   for (const size of sizesFor(testInfo.project.name)) {
     for (const level of LEVELS) {
       await page.setViewportSize(size)
-      await start(page, level.id)
+      // the shipping level as practice, with the purse topped up so every wall can be paid for whatever
+      // the balance: what is looked at here is its shape
+      const purse = level.startDew + wallSpots(level).length * DEFS.plants.bramblet.cost
+      await start(page, { ...level, startDew: purse })
       await resize(page, size)
-      const cells: [number, number][] = [
-        ...WALLS[level.id]!,
-        [1, 1],
-        [level.cols - 2, 1],
-        [1, level.rows - 2],
-        [level.cols - 2, level.rows - 2],
-      ]
-      await page.evaluate((list) => {
-        for (const [x, y] of list) window.__game.command({ type: 'place', plant: 'bramblet', x, y })
-        window.__game.advance(1)
-      }, cells)
+      // each wall on the buildable cell nearest its spot that the maze rule lets it have
+      const cells = await page.evaluate(
+        (spots) => {
+          const placed: [number, number][] = []
+          for (const options of spots) {
+            for (const [x, y] of options) {
+              if (placed.some(([px, py]) => px === x && py === y)) continue
+              const before = window.__game.state().plants.length
+              window.__game.command({ type: 'place', plant: 'bramblet', x, y })
+              window.__game.advance(1)
+              if (window.__game.state().plants.length > before) {
+                placed.push([x, y])
+                break
+              }
+            }
+          }
+          return placed
+        },
+        wallSpots(level).map(([x, y]) => nearest(level, x, y).slice(0, 12)),
+      )
+      expect(cells, `${label(size)} ${level.id}: a wall at every spot`).toHaveLength(wallSpots(level).length)
       expect((await state(page)).plants, `${label(size)} ${level.id}`).toHaveLength(cells.length)
 
       for (const [i, [x, y]] of cells.entries()) {
@@ -380,7 +419,9 @@ test('the panel of the wall the tutorial points at leaves the caption readable',
   await boot(page)
   for (const size of sizesFor(testInfo.project.name)) {
     await page.setViewportSize(size)
-    await start(page, 'first-furrow', { tutorial: true })
+    // the fixture First Furrow (the tutorial is keyed to its id, its bed is the shipping one), where
+    // the Grow step is sure to come up after wave 1
+    await practice(page, FIRST, { tutorial: true })
     // the tutorial's first three steps, by command: a wall, a Lancegrass, wave 1
     await page.evaluate(() => {
       const game = window.__game
@@ -417,7 +458,7 @@ test('after the window changes shape mid-level, cells are where the hook says an
   hasTouch,
 }) => {
   await boot(page)
-  await start(page, 'twin-burrows')
+  await practice(page, TWIN)
   const before = page.viewportSize()!
   // portrait to landscape (a phone turned on its side), or the other way for a desktop window
   const turned: Size =

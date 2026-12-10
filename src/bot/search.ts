@@ -7,7 +7,7 @@
  * priorities and the economy fixes the timing.
  */
 import { PLANTS } from '../data/plants.ts'
-import { checkPlace, createWorld, step } from '../sim/index.ts'
+import { checkPlace, createWorld, plantCoverage, step } from '../sim/index.ts'
 import { createRng, nextInt, type Rng } from '../sim/rng.ts'
 import { TERRAIN_BUILD, type LevelDef, type PlantId, type World } from '../sim/types.ts'
 import { play, type BonusPolicy, type BuildScript, type Outcome, type Purchase } from './play.ts'
@@ -19,11 +19,19 @@ export interface SearchOptions {
   plants?: PlantId[]
   /** Only attackers, never on a cell of the default routes and never changing a route length. */
   noMaze?: boolean
+  /** The bonus policy every candidate is played with. Default 'none'. */
   bonuses?: BonusPolicy
   /** A win with at least this many bites left counts as good enough; below it, bites come first. */
   minBites?: number
   /** Shopping list to start from. Default: empty. */
   start?: Purchase[]
+  /**
+   * Threshold accepting: early on a candidate may be up to this many bites worse than the list it came
+   * from and still be taken, shrinking to none by the last iteration. The best list seen is what counts.
+   * Default 0, a plain hill climb. A few bites of slack get the climb out of the pits a tight economy
+   * digs (one purchase a wave late is a cliff).
+   */
+  slack?: number
 }
 
 export interface SearchResult {
@@ -44,13 +52,32 @@ function scoreOf(outcome: Outcome, minBites: number): number {
   return 100_000_000 - outcome.dewSpent + outcome.bitesLeft
 }
 
-function buildable(level: LevelDef): { x: number; y: number }[] {
+type Cell = { x: number; y: number }
+
+function buildable(level: LevelDef): Cell[] {
   const world = createWorld(level)
-  const cells: { x: number; y: number }[] = []
+  const cells: Cell[] = []
   for (let c = 0; c < world.cols * world.rows; c++) {
     if (world.terrain[c]! & TERRAIN_BUILD) cells.push({ x: c % world.cols, y: Math.floor(c / world.cols) })
   }
   return cells
+}
+
+/**
+ * Per plant, the cells where it can do anything for a no-maze build: off the default trails, with a
+ * trail cell in its coverage. Everywhere else it would stand idle, so the search does not look there.
+ */
+function besideTheTrail(level: LevelDef, kinds: PlantId[], trail: Set<number>): Map<PlantId, Cell[]> {
+  const world = createWorld(level)
+  const cells = buildable(level).filter((cell) => !trail.has(cell.y * level.cols + cell.x))
+  const useful = new Map<PlantId, Cell[]>()
+  for (const kind of kinds) {
+    useful.set(
+      kind,
+      cells.filter((cell) => plantCoverage(world, kind, cell.x, cell.y).some((c) => trail.has(c))),
+    )
+  }
+  return useful
 }
 
 /** Cells of the level's default routes, as a set of cell indices. */
@@ -60,17 +87,14 @@ export function defaultRouteCells(level: LevelDef): Set<number> {
   return cells
 }
 
-function mutate(
-  rng: Rng,
-  list: Placement[],
-  cells: { x: number; y: number }[],
-  kinds: PlantId[],
-): Placement[] {
+function mutate(rng: Rng, list: Placement[], cells: Map<PlantId, Cell[]>, kinds: PlantId[]): Placement[] {
   const next = list.slice()
-  const roll = next.length === 0 ? 0 : nextInt(rng, 6)
+  const roll = next.length === 0 ? 0 : nextInt(rng, 7)
   const randomPlacement = (): Placement => {
-    const cell = cells[nextInt(rng, cells.length)]!
-    return { type: 'place', plant: kinds[nextInt(rng, kinds.length)]!, x: cell.x, y: cell.y }
+    const plant = kinds[nextInt(rng, kinds.length)]!
+    const where = cells.get(plant)!
+    const cell = where[nextInt(rng, where.length)]!
+    return { type: 'place', plant, x: cell.x, y: cell.y }
   }
   if (roll === 0 || roll === 1) {
     // Add: a new plant anywhere in the order.
@@ -86,6 +110,12 @@ function mutate(
     // Change what stands there.
     const i = nextInt(rng, next.length)
     next[i] = { ...next[i]!, plant: kinds[nextInt(rng, kinds.length)]! }
+  } else if (roll === 5) {
+    // Move it anywhere, keeping its place in the order.
+    const i = nextInt(rng, next.length)
+    const where = cells.get(next[i]!.plant)!
+    const cell = where[nextInt(rng, where.length)]!
+    next[i] = { ...next[i]!, x: cell.x, y: cell.y }
   } else {
     // Nudge it one cell over.
     const i = nextInt(rng, next.length)
@@ -105,9 +135,14 @@ export function search(level: LevelDef, options: SearchOptions): SearchResult {
   const rng = createRng(options.seed ?? 1)
   const minBites = options.minBites ?? 1
   const offered = options.plants ?? level.plants
-  const kinds = options.noMaze ? offered.filter((id) => !PLANTS[id].wall) : offered
   const trail = options.noMaze ? defaultRouteCells(level) : new Set<number>()
-  const cells = buildable(level).filter((cell) => !trail.has(cell.y * level.cols + cell.x))
+  const everywhere = buildable(level)
+  const beside = options.noMaze ? besideTheTrail(level, offered, trail) : new Map<PlantId, Cell[]>()
+  // A plant with no useful cell at all (a level whose trails hug rock and water) is left out.
+  const kinds = options.noMaze
+    ? offered.filter((id) => !PLANTS[id].wall && beside.get(id)!.length > 0)
+    : offered
+  const cells = new Map<PlantId, Cell[]>(kinds.map((id) => [id, beside.get(id) ?? everywhere]))
   const routeLengths = (list: Placement[]): string => {
     const world = createWorld({ ...level, startDew: 1_000_000 })
     return JSON.stringify(routesAfter(world, list))
@@ -135,14 +170,22 @@ export function search(level: LevelDef, options: SearchOptions): SearchResult {
   let bestOutcome = tryPlay(best)
   if (!bestOutcome) throw new Error('the starting list is not legal')
   let bestScore = scoreOf(bestOutcome, minBites)
+  let current = best
+  let currentScore = bestScore
   let games = 1
   for (let i = 0; i < options.iterations; i++) {
-    const candidate = mutate(rng, best, cells, kinds)
+    const candidate = mutate(rng, current, cells, kinds)
     const outcome = tryPlay(candidate)
     if (!outcome) continue
     games += 1
     const score = scoreOf(outcome, minBites)
-    // Sideways moves are accepted too: they let the climb drift off plateaus.
+    // Sideways moves are accepted too: they let the climb drift off plateaus. scoreOf counts a bite
+    // as 1000, which is what turns the slack into a score.
+    const allowed = (options.slack ?? 0) * 1000 * (1 - i / options.iterations)
+    if (score >= currentScore - allowed) {
+      current = candidate
+      currentScore = score
+    }
     if (score >= bestScore) {
       best = candidate
       bestOutcome = outcome
@@ -154,6 +197,21 @@ export function search(level: LevelDef, options: SearchOptions): SearchResult {
   const trimmed = best.filter((p) => !unbought.has(p))
   const finalOutcome = trimmed.length === best.length ? bestOutcome : (tryPlay(trimmed) ?? bestOutcome)
   return { script: asScript(trimmed), outcome: finalOutcome, score: bestScore, games }
+}
+
+/**
+ * A searched shopping list as a script with one entry per calm: every purchase in the calm the bot
+ * could first pay for it. This is the form builds.ts registers.
+ */
+export function asCalms(level: LevelDef, found: SearchResult): BuildScript {
+  const calms: Purchase[][] = level.waves.map(() => [])
+  const waited = new Map(found.outcome.retries.map((r) => [r.purchase, r.bought]))
+  for (const p of found.script.calms[0] ?? []) {
+    const calm = waited.get(p) ?? 0
+    if (calm >= 0) calms[calm]!.push(p)
+  }
+  while (calms.length > 0 && calms[calms.length - 1]!.length === 0) calms.pop()
+  return { name: found.script.name, calms }
 }
 
 /** Route step counts after placing the whole list on a world with dew to spare. Throws on an illegal one. */

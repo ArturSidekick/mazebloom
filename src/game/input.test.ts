@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
-import { createWorld, step } from '../sim/index.ts'
+import { step } from '../sim/index.ts'
 import type { World } from '../sim/types.ts'
 import { commandFor, ghostFor, itemForKey, sameItem, wouldGrow } from './input.ts'
+import { createWorld, TEST_LEVELS } from './testkit.ts'
 
+/** A fixture level (0 First Furrow, 1 Twin Burrows, 2 Rockery) on the fixture definitions. */
 function world(level = 0): World {
-  return createWorld(LEVELS[level]!, 1)
+  return createWorld(TEST_LEVELS[level]!, 1)
 }
 
 describe('what is in hand', () => {

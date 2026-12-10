@@ -7,7 +7,7 @@
  */
 import { BONUSES } from '../data/bonuses.ts'
 import { INSECTS } from '../data/insects.ts'
-import { WAVE_CLEAR_BASE, WAVE_CLEAR_PER_WAVE, secondsToTicks } from '../sim/constants.ts'
+import { WAVE_CLEAR_BASE, WAVE_CLEAR_PER_WAVE } from '../sim/constants.ts'
 import {
   checkBonus,
   checkCall,
@@ -19,6 +19,7 @@ import {
   step,
 } from '../sim/index.ts'
 import type { Command, InsectId, LevelDef, PlantId, World } from '../sim/types.ts'
+import { SMART_EVERY, createSmartBonus } from './smart.ts'
 
 export type Purchase =
   | { type: 'place'; plant: PlantId; x: number; y: number }
@@ -31,7 +32,8 @@ export interface BuildScript {
   calms: Purchase[][]
 }
 
-export type BonusPolicy = 'none' | 'greedy'
+/** 'smart' is the forecasting policy of smart.ts: what builds that should lose are also judged with. */
+export type BonusPolicy = 'none' | 'greedy' | 'smart'
 
 export interface PlayOptions {
   bonuses?: BonusPolicy
@@ -51,11 +53,10 @@ export interface WaveReport {
   ticks: number
   kills: number
   leaks: number
-  /**
-   * False when the wave "trickled": at the tick its latest-starting group began, nothing was alive and
-   * no earlier group was still spawning. True for waves whose groups all start together.
-   */
-  overlapped: boolean
+  /** Bites its insects took out of the apple (a leaked Shield Bug takes three). */
+  bites: number
+  /** Longest stretch (ticks) with an empty field while spawns of this fight were still due. */
+  deadAirTicks: number
 }
 
 export interface Retry {
@@ -80,6 +81,10 @@ export interface Outcome {
   kills: number
   leaks: number
   bonusesUsed: number
+  /** Most insects on the field at once. */
+  peakInsects: number
+  /** Longest stretch (ticks) of any fight with an empty field while spawns were still due. */
+  deadAirTicks: number
   /** Purchases that could not be afforded in the calm the script meant them for. */
   retries: Retry[]
   /** hashWorld of the final world: two runs of one script must agree on it. */
@@ -220,38 +225,6 @@ interface Queued {
   intended: number
 }
 
-interface WaveTrack {
-  callTick: number
-  /** Tick on which the latest-starting group begins, or -1 when every group starts together. */
-  lastGroupTick: number
-  /** Tick of the last spawn among the groups that start before the latest one. */
-  earlierSpawnsUntil: number
-  kills: number
-  leaks: number
-}
-
-function trackWave(level: LevelDef, wave: number, callTick: number): WaveTrack {
-  const groups = level.waves[wave]!.groups
-  let lastDelay = 0
-  for (const g of groups) lastDelay = Math.max(lastDelay, g.delay)
-  let firstDelay = lastDelay
-  for (const g of groups) firstDelay = Math.min(firstDelay, g.delay)
-  let earlierSpawnsUntil = -1
-  for (const g of groups) {
-    if (g.delay === lastDelay) continue
-    const delay = g.delay > 0 ? secondsToTicks(g.delay) : 0
-    const spacing = g.spacing > 0 ? secondsToTicks(g.spacing) : 0
-    earlierSpawnsUntil = Math.max(earlierSpawnsUntil, callTick + delay + (g.count - 1) * spacing)
-  }
-  return {
-    callTick,
-    lastGroupTick: lastDelay > firstDelay ? callTick + secondsToTicks(lastDelay) : -1,
-    earlierSpawnsUntil,
-    kills: 0,
-    leaks: 0,
-  }
-}
-
 /** Plays `level` with `script` to the end. Throws when the script asks for something illegal. */
 export function play(level: LevelDef, script: BuildScript, options: PlayOptions = {}): Outcome {
   const hpScale = options.hpScale ?? 1
@@ -271,17 +244,21 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
   const played = options.startDew === undefined ? level : { ...level, startDew: options.startDew }
   const world = createWorld(played, options.seed ?? 1)
   const greedy = options.bonuses === 'greedy'
+  const smart = options.bonuses === 'smart' ? createSmartBonus() : null
   const rush = options.rush === true
 
   const queue: Queued[] = []
   const retries: Retry[] = []
-  const tracks: (WaveTrack | undefined)[] = []
+  const callTicks: number[] = []
   const waves: WaveReport[] = []
   const insectWave = new Map<number, number>()
   let fightTicks = 0
   let wavesCleared = 0
   let lostInWave = -1
   let shopped = -1
+  let peakInsects = 0
+  let deadAir = 0
+  let deadAirTicks = 0
 
   const shop = (calm: number) => {
     for (const purchase of script.calms[calm] ?? []) queue.push({ purchase, intended: calm })
@@ -305,8 +282,15 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
   }
 
   const startWave = (wave: number) => {
-    tracks[wave] = trackWave(level, wave, world.tick)
-    waves[wave] = { dewBanked: world.dew, ticks: 0, kills: 0, leaks: 0, overlapped: true }
+    callTicks[wave] = world.tick
+    waves[wave] = {
+      dewBanked: world.dew,
+      ticks: 0,
+      kills: 0,
+      leaks: 0,
+      bites: 0,
+      deadAirTicks: 0,
+    }
   }
 
   while (world.phase !== 'won' && world.phase !== 'lost') {
@@ -329,19 +313,22 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
         const drop = greedyBonus(world)
         if (drop) commands.push(drop)
       }
-      // The trickle check, taken just before the latest group's first insect appears.
-      for (let w = 0; w < tracks.length; w++) {
-        const track = tracks[w]
-        if (!track || track.lastGroupTick !== world.tick) continue
-        let alive = 0
-        for (const insect of world.insects) if (insect.wave === w) alive += 1
-        waves[w]!.overlapped = alive > 0 || track.earlierSpawnsUntil >= world.tick
+      if (smart && world.tick % SMART_EVERY === 0) {
+        const drop = smart(world)
+        if (drop) commands.push(drop)
       }
     }
 
     // Every pass of this loop is a battle tick: a call from calm already fights its first tick.
     step(world, commands)
     fightTicks += 1
+    if (world.insects.length > peakInsects) peakInsects = world.insects.length
+    // Dead air: nothing to watch, yet the wave is not over. Counted per fight, booked to its latest wave.
+    deadAir =
+      world.phase === 'wave' && world.insects.length === 0 && world.pending.length > 0 ? deadAir + 1 : 0
+    if (deadAir > deadAirTicks) deadAirTicks = deadAir
+    const fought = waves[Math.min(world.wave, waves.length - 1)]
+    if (fought && deadAir > fought.deadAirTicks) fought.deadAirTicks = deadAir
     for (const event of world.events) {
       if (event.type === 'spawned') {
         // Remember its wave for the per-wave tallies (with rushes, two waves share the field).
@@ -351,10 +338,13 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
         const report = waves[insectWave.get(event.insect) ?? world.wave]
         if (report) {
           if (event.type === 'died') report.kills += 1
-          else report.leaks += 1
+          else {
+            report.leaks += 1
+            report.bites += event.bites
+          }
         }
       } else if (event.type === 'waveCleared') {
-        waves[event.wave]!.ticks = world.tick - tracks[event.wave]!.callTick
+        waves[event.wave]!.ticks = world.tick - callTicks[event.wave]!
         wavesCleared += 1
       } else if (event.type === 'lost') {
         lostInWave = event.wave
@@ -377,6 +367,8 @@ function playGame(level: LevelDef, script: BuildScript, options: PlayOptions): O
     kills: world.stats.kills,
     leaks: world.stats.leaks,
     bonusesUsed: world.stats.bonusesUsed,
+    peakInsects,
+    deadAirTicks,
     retries,
     hash: hashWorld(world),
   }

@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { LEVELS } from '../src/data/levels.ts'
 import { reasonText } from '../src/game/reasons.ts'
 import type { LogEntry, StateId } from '../src/ui/fixtures.ts'
 import { expect, test } from './helpers.ts'
@@ -366,18 +367,22 @@ test('rush shows the bonus in its own style and calls', async ({ page }) => {
 test('the menu starts unlocked levels only', async ({ page }) => {
   await open(page, 'menu')
   await expect(page.locator('.mb-hook')).toHaveText('Your plants are your walls.')
-  await expect(page.locator('.mb-level')).toHaveCount(3)
-  await expect(page.locator('.mb-level[data-level="first-furrow"] .mb-level__best')).toHaveText('17 / 20')
-  const locked = page.locator('.mb-level[data-level="rockery"]')
+  // the review page's menu is the campaign's (src/ui/fixtures.ts): the first two open, a best of 17 on
+  // the first
+  await expect(page.locator('.mb-level')).toHaveCount(LEVELS.length)
+  await expect(page.locator(`.mb-level[data-level="${LEVELS[0]!.id}"] .mb-level__best`)).toHaveText(
+    `17 / ${LEVELS[0]!.appleBites}`,
+  )
+  const locked = page.locator(`.mb-level[data-level="${LEVELS[2]!.id}"]`)
   await expect(locked).toHaveClass(/is-locked/)
   await expect(locked).toHaveAttribute('aria-disabled', 'true')
   // a locked card is aria-disabled (still focusable, so its reason can be read) and does nothing
   await locked.click({ force: true })
   expect(await names(page)).toEqual([])
-  await page.locator('.mb-level[data-level="twin-burrows"]').click()
+  await page.locator(`.mb-level[data-level="${LEVELS[1]!.id}"]`).click()
   await page.getByRole('button', { name: 'Mute sound' }).click()
   expect(await log(page)).toEqual([
-    { name: 'startLevel', args: ['twin-burrows'] },
+    { name: 'startLevel', args: [LEVELS[1]!.id] },
     { name: 'toggleMute', args: [] },
   ])
 })

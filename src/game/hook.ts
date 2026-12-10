@@ -8,21 +8,32 @@
  * only fixed when command() and advance() are called inside ONE page.evaluate, or after setPaused(true)
  * (advance() ignores the pause). In calm that makes no difference to the outcome; during a wave it does.
  */
-import type { BonusId, Command, Phase, PlantId } from '../sim/types.ts'
+import type { BonusId, Command, GameDefs, LevelDef, Phase, PlantId } from '../sim/types.ts'
 import type { Screen } from '../ui/types.ts'
 import type { SaveData } from './save.ts'
 
 export interface StartOptions {
   /** World seed. The menu picks one at random; pass one for a repeatable game. */
   seed?: number
-  /** Force the tutorial on or off. Default: on for the first level until it has been won or skipped. */
+  /**
+   * Force the tutorial on or off. Default: on for the campaign's first level until it has been won or
+   * skipped; off for a practice level. A practice level whose id is the tutorial level's gets the
+   * tutorial when it is asked for.
+   */
   tutorial?: boolean
+  /**
+   * Play by these definitions instead of the shipping DEFS. Giving them makes the level practice (see
+   * GameHook.startLevel).
+   */
+  defs?: GameDefs
 }
 
 export interface GameState {
   screen: Screen['screen']
   /** Level id, or null on the menu. Every field below describes the level in play. */
   level: string | null
+  /** The level in play is practice: started from a whole LevelDef or on other definitions. */
+  practice: boolean
   seed: number | null
   phase: Phase | null
   tick: number
@@ -63,8 +74,16 @@ export interface GameState {
 
 export interface GameHook {
   state(): GameState
-  /** Starts (or restarts) a level, whatever is unlocked. False when there is no such level. */
-  startLevel(id: string, options?: StartOptions): boolean
+  /**
+   * Starts (or restarts) a level, whatever is unlocked: a campaign level by id, or any level given whole.
+   * False when there is no campaign level of that id; throws when a level given whole is not sound.
+   *
+   * A level given whole, or started with `defs`, is PRACTICE (tests use it to play fixtures, and both
+   * arguments are plain JSON so Playwright can pass them): it never writes progress to the save (no
+   * best, no unlock, no tutorialDone), offers no Next level, and Replay or Restart start the same level
+   * on the same definitions again.
+   */
+  startLevel(level: string | LevelDef, options?: StartOptions): boolean
   toMenu(): void
   /** Queues a sim command for the next tick, exactly as input does. */
   command(command: Command): void

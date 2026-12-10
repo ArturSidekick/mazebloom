@@ -1,6 +1,7 @@
+import { FIRST, TWIN } from './fixtures.ts'
 import {
   advance,
-  bootLevel,
+  bootPractice,
   cellPoint,
   centreOf,
   drag,
@@ -18,7 +19,8 @@ import {
 
 /**
  * Placing, the maze rule, roots hold, the economy and the bonuses, with real input: a mouse on the
- * desktop project, a finger on the mobile one.
+ * desktop project, a finger on the mobile one. MECHANIC spec: the levels are fixtures started as
+ * practice (fixtures.ts), so every number below is a fixture's and no retune moves it.
  */
 
 const BRAMBLET = '[data-plant="bramblet"]'
@@ -31,7 +33,7 @@ test.describe('placing', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await press(page, BRAMBLET, hasTouch)
     await expect.poll(async () => (await state(page)).armed).toBe('bramblet')
     await expect(page.locator(BRAMBLET)).toHaveAttribute('aria-pressed', 'true')
@@ -57,7 +59,7 @@ test.describe('placing', () => {
   })
 
   test('a drag from the tray plants on release, not on press', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     const hand = await pointer(page, hasTouch)
     const tray = await centreOf(page, BRAMBLET)
 
@@ -95,7 +97,7 @@ test.describe('placing', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     const hand = await pointer(page, hasTouch)
     const tray = await centreOf(page, LANCEGRASS)
     const bar = await centreOf(page, '.mb-top__name')
@@ -139,7 +141,7 @@ test.describe('placing', () => {
   })
 
   test('pressing the item in hand again puts it down', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await press(page, BRAMBLET, hasTouch)
     await expect.poll(async () => (await state(page)).armed).toBe('bramblet')
     await press(page, BRAMBLET, hasTouch)
@@ -159,7 +161,7 @@ test.describe('placing', () => {
 
   test('Escape and a right click put the item down (mouse)', async ({ page, hasTouch }) => {
     test.skip(hasTouch, 'keyboard and right click are desktop input')
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.locator(BRAMBLET).click()
     await expect.poll(async () => (await state(page)).armed).toBe('bramblet')
     await page.keyboard.press('Escape')
@@ -197,7 +199,7 @@ test.describe('placing', () => {
 
   test('the ghost follows a hovering mouse and shows the verdict (mouse)', async ({ page, hasTouch }) => {
     test.skip(hasTouch, 'a finger does not hover')
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await page.locator(BRAMBLET).click()
     for (const [x, y, ok, reason] of [
       [4, 4, true, null],
@@ -218,7 +220,7 @@ test.describe('placing', () => {
 
 test.describe('the maze rule', () => {
   test('two plugs bend the trail, the third is refused with a toast', async ({ page, hasTouch }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     expect((await state(page)).routes).toEqual([8])
     await press(page, BRAMBLET, hasTouch)
 
@@ -243,7 +245,7 @@ test.describe('roots hold', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     // one wall on the trail, then the wave: the ants now go round through the gap at (4, 1)
     await send(page, { type: 'place', plant: 'bramblet', x: 4, y: 4 }, { type: 'call' })
     let s = await advance(page, 30)
@@ -289,7 +291,7 @@ test.describe('economy', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await press(page, BRAMBLET, hasTouch)
     await pressCell(page, 4, 4, hasTouch)
     await expect.poll(async () => (await state(page)).dew).toBe(100)
@@ -352,7 +354,7 @@ test.describe('economy', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     await send(
       page,
       { type: 'place', plant: 'bramblet', x: 4, y: 4 },
@@ -378,7 +380,7 @@ test.describe('bonuses', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     const tray = await centreOf(page, SPRAY)
     const trail = await cellPoint(page, 1, 4)
 
@@ -414,7 +416,7 @@ test.describe('bonuses', () => {
   })
 
   test('the cooldown lasts two seconds of game time', async ({ page }) => {
-    await bootLevel(page, 'first-furrow')
+    await bootPractice(page, FIRST)
     const seen = await page.evaluate(() => {
       const game = window.__game
       // paused, so only advance() moves time
@@ -452,7 +454,7 @@ test.describe('bonuses', () => {
     page,
     hasTouch,
   }) => {
-    await bootLevel(page, 'twin-burrows')
+    await bootPractice(page, TWIN)
     expect((await state(page)).charges).toEqual({ spray: 2, fire: 1 })
     await send(page, { type: 'call' })
     await advance(page, 90)

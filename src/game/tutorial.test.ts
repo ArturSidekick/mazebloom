@@ -1,7 +1,12 @@
+/**
+ * The tutorial engine, walked on the frozen fixture First Furrow (testkit.ts): its terrain is the
+ * shipping level's, its numbers never change. That the shipping level still suits the tutorial is
+ * checked in campaign.test.ts.
+ */
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
-import { checkGrow, createWorld, step } from '../sim/index.ts'
+import { checkGrow, step } from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
+import { createWorld, FIRST } from './testkit.ts'
 import {
   activeStep,
   countWords,
@@ -16,7 +21,7 @@ import {
   type TutorialStep,
 } from './tutorial.ts'
 
-const LEVEL = LEVELS[0]!
+const LEVEL = FIRST
 
 function fresh(): { world: World; state: TutorialState } {
   const world = createWorld(LEVEL, 1)

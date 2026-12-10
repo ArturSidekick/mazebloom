@@ -1,10 +1,11 @@
+/**
+ * The session on the frozen fixture levels and definitions (testkit.ts). The shipping levels are
+ * replayed through a session in campaign.test.ts.
+ */
 import { describe, expect, it } from 'vitest'
-import { BUILDS } from '../bot/builds.ts'
-import { play } from '../bot/play.ts'
-import { LEVELS } from '../data/levels.ts'
 import { TICK_DT } from '../sim/constants.ts'
-import { plantAtCell } from '../sim/index.ts'
-import type { LevelDef, SimEvent } from '../sim/types.ts'
+import { plantAtCell, step } from '../sim/index.ts'
+import type { Command, LevelDef, SimEvent } from '../sim/types.ts'
 import { resultInfo, waveNumber } from './screen.ts'
 import {
   createSession,
@@ -15,8 +16,8 @@ import {
   type Session,
   type SessionDeps,
 } from './session.ts'
+import { FIRST, LONE_ANTS, TEST_DEFS, TWIN } from './testkit.ts'
 
-const FIRST = LEVELS[0]!
 const FRAME = TICK_DT
 
 interface Rig {
@@ -65,7 +66,7 @@ function rig(level: LevelDef = FIRST, tutorial = false, seed = 1): Rig {
       outcomes.push(outcome)
     },
   }
-  const session = createSession(level, { seed, tutorial }, deps)
+  const session = createSession(level, { seed, tutorial, defs: TEST_DEFS }, deps)
   return {
     session,
     drawn,
@@ -85,11 +86,7 @@ function frames(session: Session, count: number, reduced = false): void {
 }
 
 /** Plays a build script through command() and advance(), the way the end-to-end spec does. */
-function playScript(
-  session: Session,
-  level: LevelDef,
-  calms: (typeof BUILDS)[string]['reasonable']['script']['calms'],
-): void {
+function playScript(session: Session, level: LevelDef, calms: Command[][]): void {
   for (let wave = 0; wave < level.waves.length && !session.outcome; wave++) {
     for (const purchase of calms[wave] ?? []) session.command(purchase)
     session.command({ type: 'call' })
@@ -281,11 +278,10 @@ describe('a session', () => {
   })
 
   it('announces a full jar', () => {
-    const { session } = rig()
-    const calms = BUILDS[FIRST.id]!.reasonable.script.calms
+    // a lone ant a wave: every wave is cleared, so the jar fills without a build
+    const { session } = rig(LONE_ANTS)
     const seen = new Set<string>()
     for (let wave = 0; wave < 3 && !session.outcome; wave++) {
-      for (const purchase of calms[wave] ?? []) session.command(purchase)
       session.command({ type: 'call' })
       session.frame(FRAME, true)
       // a charge has to be missing for the jar to have somewhere to pour
@@ -354,31 +350,57 @@ describe('advance()', () => {
     expect(r.outcomes).toHaveLength(1)
   })
 
-  for (const level of LEVELS) {
-    it(`the reasonable build wins ${level.name} through command() and advance(), like the bot`, () => {
-      const build = BUILDS[level.id]!.reasonable
-      const r = rig(level, false, 1)
-      playScript(r.session, level, build.script.calms)
-      const bot = play(level, build.script, { seed: 1 })
-      expect(bot.won).toBe(true)
-      expect(r.session.world.phase).toBe('won')
-      expect(r.session.outcome).toEqual({ won: true, bitesLeft: bot.bitesLeft })
-      expect(r.outcomes).toEqual([{ won: true, bitesLeft: bot.bitesLeft }])
-      expect(r.session.world.stats.kills).toBe(bot.kills)
-      expect(r.session.resultShown).toBe(true)
-      // the sim leaves wave = waves.length behind; the screen never shows a wave past the last
-      expect(r.session.world.wave).toBe(level.waves.length)
-      expect(waveNumber(r.session.world)).toBe(level.waves.length)
-      expect(resultInfo(r.session.world, { newBest: true, nextLevelId: 'next' })).toMatchObject({
-        won: true,
-        bitesLeft: bot.bitesLeft,
-        waveNumber: level.waves.length,
-        waveCount: level.waves.length,
-        newBest: true,
-        nextLevelId: 'next',
-      })
+  it('a won level through command() and advance(): reported once, shown at once, never past the last wave', () => {
+    const r = rig(LONE_ANTS)
+    playScript(r.session, LONE_ANTS, [])
+    expect(r.session.world.phase).toBe('won')
+    // four lone ants, a bite each
+    expect(r.session.outcome).toEqual({ won: true, bitesLeft: 16 })
+    expect(r.outcomes).toEqual([{ won: true, bitesLeft: 16 }])
+    expect(r.session.world.stats.kills).toBe(0)
+    expect(r.session.resultShown).toBe(true)
+    // the sim leaves wave = waves.length behind; the screen never shows a wave past the last
+    expect(r.session.world.wave).toBe(4)
+    expect(waveNumber(r.session.world)).toBe(4)
+    expect(resultInfo(r.session.world, { newBest: true, nextLevelId: 'next' })).toMatchObject({
+      won: true,
+      bitesLeft: 16,
+      waveNumber: 4,
+      waveCount: 4,
+      newBest: true,
+      nextLevelId: 'next',
     })
-  }
+  })
+
+  it('a build played through command() and advance() ends as the bare world does', () => {
+    const calms: Command[][] = [
+      [
+        { type: 'place', plant: 'bramblet', x: 4, y: 4 },
+        { type: 'place', plant: 'lancegrass', x: 3, y: 5 },
+      ],
+      [{ type: 'grow', x: 4, y: 4, into: 'lancegrass' }],
+      [{ type: 'place', plant: 'bramblet', x: 4, y: 1 }],
+    ]
+    const r = rig(FIRST, false, 3)
+    playScript(r.session, FIRST, calms)
+    const bare = rig(FIRST, false, 3).session.world
+    for (let wave = 0; wave < FIRST.waves.length && bare.phase !== 'won' && bare.phase !== 'lost'; wave++) {
+      step(bare, [...(calms[wave] ?? []), { type: 'call' }])
+      while (bare.phase === 'wave') step(bare, [])
+    }
+    expect(r.session.world.phase).toBe(bare.phase)
+    expect(r.session.outcome).toEqual({ won: bare.phase === 'won', bitesLeft: bare.bites })
+    expect(r.session.world.stats).toEqual(bare.stats)
+    // (advance() runs on into the calm after a wave, where nothing moves: ticks differ, nothing else)
+    const sum = (w: typeof bare) => ({
+      wave: w.wave,
+      dew: w.dew,
+      bites: w.bites,
+      plants: w.plants.map((p) => `${p.kind}@${p.x},${p.y}`),
+    })
+    expect(sum(r.session.world)).toEqual(sum(bare))
+    expect(bare.stats.kills).toBeGreaterThan(0)
+  })
 })
 
 describe('the end of a level in real time', () => {
@@ -406,8 +428,8 @@ describe('the end of a level in real time', () => {
 describe('the tutorial in a session', () => {
   it('is there only when asked for, and only on the level that has one', () => {
     expect(rig(FIRST, false).session.caption()).toBeNull()
-    expect(rig(LEVELS[1]!, true).session.caption()).toBeNull()
-    expect(rig(LEVELS[1]!, true).session.hasTutorial).toBe(false)
+    expect(rig(TWIN, true).session.caption()).toBeNull()
+    expect(rig(TWIN, true).session.hasTutorial).toBe(false)
     const { session } = rig(FIRST, true)
     expect(session.hasTutorial).toBe(true)
     expect(session.caption()).toEqual({

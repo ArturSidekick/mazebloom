@@ -1,6 +1,7 @@
 import { expect, test as base, type CDPSession, type Page } from '@playwright/test'
 import type { GameState, StartOptions } from '../src/game/hook.ts'
-import type { Command } from '../src/sim/types.ts'
+import type { Command, LevelDef } from '../src/sim/types.ts'
+import { TEST_DEFS } from './fixtures.ts'
 
 /**
  * Shared by the game specs. The `test` exported here fails any test whose page logged a console error
@@ -41,19 +42,42 @@ export function state(page: Page): Promise<GameState> {
   return page.evaluate(() => window.__game.state())
 }
 
-/** Starts a level through the hook: seed 1 and no tutorial unless asked, so runs repeat exactly. */
-export async function start(page: Page, level: string, options: StartOptions = {}): Promise<void> {
-  const ok = await page.evaluate(([id, opts]) => window.__game.startLevel(id, opts), [
+/**
+ * Starts a level through the hook: seed 1 and no tutorial unless asked, so runs repeat exactly.
+ * `level` is a campaign id (the shipping level) or a whole LevelDef (practice). CAMPAIGN specs only:
+ * mechanic specs use practice(), which never plays on the shipping numbers.
+ */
+export async function start(page: Page, level: string | LevelDef, options: StartOptions = {}): Promise<void> {
+  const ok = await page.evaluate(([from, opts]) => window.__game.startLevel(from, opts), [
     level,
     { seed: 1, tutorial: false, ...options },
   ] as const)
-  expect(ok, `level ${level} exists`).toBe(true)
+  expect(ok, `level ${typeof level === 'string' ? level : level.id} exists`).toBe(true)
 }
 
-/** Boots the page and starts a level in one go. */
-export async function bootLevel(page: Page, level: string, options: StartOptions = {}): Promise<void> {
+/** Boots the page and starts a level in one go (campaign specs). */
+export async function bootLevel(
+  page: Page,
+  level: string | LevelDef,
+  options: StartOptions = {},
+): Promise<void> {
   await boot(page)
   await start(page, level, options)
+}
+
+/**
+ * Starts a fixture level as practice, on the frozen TEST_DEFS unless other defs are given: the way every
+ * MECHANIC spec starts a level, so the numbers it pins are the fixture's and no retune can move them.
+ */
+export async function practice(page: Page, level: LevelDef, options: StartOptions = {}): Promise<void> {
+  await start(page, level, { defs: TEST_DEFS, ...options })
+  expect((await state(page)).practice, 'a practice level').toBe(true)
+}
+
+/** Boots the page and starts a fixture level as practice in one go. */
+export async function bootPractice(page: Page, level: LevelDef, options: StartOptions = {}): Promise<void> {
+  await boot(page)
+  await practice(page, level, options)
 }
 
 /** Queues commands and runs one tick for each, all inside one task, so no frame slips in between. */

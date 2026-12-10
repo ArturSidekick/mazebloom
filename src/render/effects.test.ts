@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
+import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
 import { createWorld } from '../sim/index.ts'
 import type { SimEvent } from '../sim/types.ts'
 import type { Camera } from './camera.ts'
@@ -15,7 +15,8 @@ import {
 import { recorder } from './recording.ts'
 import type { ViewState } from './types.ts'
 
-const world = createWorld(LEVELS[1]!)
+// Twin Burrows of the frozen fixtures (src/sim/fixtures.ts): a retune moves nothing here.
+const world = createWorld(TEST_LEVELS[1]!, 1, TEST_DEFS)
 const camera: Camera = {
   cell: 40,
   originX: 20,

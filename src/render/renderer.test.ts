@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS, wave } from '../data/levels.ts'
-import { checkBonus, checkGrow, checkPlace, createWorld, plantCoverage, step } from '../sim/index.ts'
-import type { Command, PlantId, SimEvent, World } from '../sim/types.ts'
+import { LEVELS } from '../data/levels.ts'
+import { TEST_DEFS, TEST_LEVELS, wave } from '../sim/fixtures.ts'
+import {
+  checkBonus,
+  checkGrow,
+  checkPlace,
+  createWorld as createWorldWith,
+  plantCoverage,
+  step,
+} from '../sim/index.ts'
+import type { Command, LevelDef, PlantId, SimEvent, World } from '../sim/types.ts'
 import { fitCamera } from './camera.ts'
 import type { Camera } from './camera.ts'
 import { fakeCanvas, type FakeCanvas } from './recording.ts'
@@ -10,6 +18,11 @@ import type { Ghost, Renderer, ViewState } from './types.ts'
 
 const WIDTH = 800
 const HEIGHT = 600
+
+// The frozen fixture beds and definitions (src/sim/fixtures.ts): a retune of the shipping levels moves
+// none of the situations below. Every shipping level is drawn where a test says "every level".
+const [FIRST, TWIN, ROCKERY] = TEST_LEVELS as [LevelDef, LevelDef, LevelDef]
+const createWorld = (level: LevelDef): World => createWorldWith(level, 1, TEST_DEFS)
 
 function camera(world: World, transpose: boolean): Camera {
   return fitCamera(world.cols, world.rows, { x: 0, y: 40, width: WIDTH, height: HEIGHT - 80 }, { transpose })
@@ -44,7 +57,7 @@ function tick(world: World, renderer: Renderer, commands: Command[] = []): SimEv
 /** A fight on Twin Burrows with every species, walls, both attackers and room for both bonuses. */
 function fight(): World {
   const level = {
-    ...LEVELS[1]!,
+    ...TWIN,
     startDew: 600,
     waves: [wave('1S/E1', '6A@0.5/E2', '8P@0.2+1/E1', '4R@0.5+1/E2'), wave('4A@1/E1')],
   }
@@ -107,7 +120,7 @@ describe('createRenderer', () => {
   it('draws a calm field of every level in both orientations', () => {
     for (const level of LEVELS) {
       for (const transpose of [false, true]) {
-        const world = createWorld(level)
+        const world = createWorldWith(level)
         const fake = fakeCanvas()
         const renderer = createRenderer(fake.canvas)
         renderer.resize(WIDTH, HEIGHT, 2)
@@ -180,7 +193,7 @@ describe('createRenderer', () => {
 
   it('reports a hit-stop after a bite, once, and never with reduced motion', () => {
     for (const reducedMotion of [false, true]) {
-      const world = createWorld(LEVELS[0]!)
+      const world = createWorld(FIRST)
       const fake = fakeCanvas()
       const renderer = createRenderer(fake.canvas)
       renderer.resize(WIDTH, HEIGHT, 1)
@@ -206,7 +219,7 @@ describe('createRenderer', () => {
 
   it('shakes by whole device pixels, fills only the uncovered slivers, and stands straight in a pause', () => {
     const dpr = 3
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const fake = fakeCanvas()
     const renderer = createRenderer(fake.canvas)
     renderer.resize(WIDTH, HEIGHT, dpr)
@@ -249,18 +262,18 @@ describe('createRenderer', () => {
   })
 
   it('reset forgets the old world: no particles carry over', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const fake = fakeCanvas()
     const renderer = createRenderer(fake.canvas)
     renderer.resize(WIDTH, HEIGHT, 1)
     renderer.reset(world)
     renderer.onEvents([{ type: 'bite', insect: 0, kind: 'ant', bites: 1, bitesLeft: 19 }], world)
-    renderer.reset(createWorld(LEVELS[0]!))
+    renderer.reset(createWorld(FIRST))
     expect(renderer.takeHitStop()).toBe(0)
   })
 
   it('costs the same number of calls frame after frame on an idle field: nothing piles up', () => {
-    const world = createWorld(LEVELS[2]!)
+    const world = createWorld(ROCKERY)
     const fake = fakeCanvas()
     const renderer = createRenderer(fake.canvas)
     renderer.resize(WIDTH, HEIGHT, 1)

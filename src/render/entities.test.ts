@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { INSECTS, INSECT_IDS } from '../data/insects.ts'
-import { LEVELS, wave } from '../data/levels.ts'
-import { createWorld, step } from '../sim/index.ts'
-import type { World } from '../sim/types.ts'
+import { TEST_DEFS, TEST_LEVELS, wave } from '../sim/fixtures.ts'
+import { createWorld as createWorldWith, step } from '../sim/index.ts'
+import type { LevelDef, World } from '../sim/types.ts'
 import { INSECT_HALF_SPAN } from './art/index.ts'
 import { fitCamera, gridToScreen } from './camera.ts'
 import { createEntities } from './entities.ts'
@@ -11,9 +11,14 @@ import { fakeCanvas } from './recording.ts'
 
 const area = { x: 0, y: 0, width: 800, height: 600 }
 
+// The frozen fixture beds and definitions (src/sim/fixtures.ts): the situations below (a trail, a wall,
+// a burrow's heading, a plant that can be paid for) stay put whatever the shipping balance becomes.
+const [FIRST, TWIN, ROCKERY] = TEST_LEVELS as [LevelDef, LevelDef, LevelDef]
+const createWorld = (level: LevelDef): World => createWorldWith(level, 1, TEST_DEFS)
+
 /** First Furrow with one Lancegrass by the trail and a wave of the given insects. */
 function fight(group: string): World {
-  const world = createWorld({ ...LEVELS[0]!, waves: [wave(group)] })
+  const world = createWorld({ ...FIRST, waves: [wave(group)] })
   step(world, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])
   step(world, [{ type: 'call' }])
   world.events.length = 0
@@ -109,7 +114,7 @@ describe('insects', () => {
       ['1A', false],
       ['1S', true],
     ] as const) {
-      const world = createWorld({ ...LEVELS[0]!, waves: [wave(group)] })
+      const world = createWorld({ ...FIRST, waves: [wave(group)] })
       step(world, [{ type: 'call' }])
       const sprayed = createEntities(() => null)
       for (let i = 0; i < 90; i++) step(world)
@@ -125,7 +130,7 @@ describe('insects', () => {
   })
 
   it('draw broad species first and small ones on top, whatever order they came in', () => {
-    const world = createWorld({ ...LEVELS[0]!, waves: [wave('3P@0.3', '1S+0.4', '2A@0.3+0.6', '1R+1.3')] })
+    const world = createWorld({ ...FIRST, waves: [wave('3P@0.3', '1S+0.4', '2A@0.3+0.6', '1R+1.3')] })
     step(world, [{ type: 'call' }])
     for (let i = 0; i < 120; i++) step(world)
     expect(new Set(world.insects.map((i) => i.kind)).size).toBe(4)
@@ -139,8 +144,9 @@ describe('insects', () => {
       .map((c) => c.args[0] as number)
     expect(drawn).toHaveLength(world.insects.length)
     expect(drawn).toEqual([...drawn].sort((a, b) => b - a))
-    expect(drawn[0]).toBe(INSECTS.shield.size)
-    expect(drawn[drawn.length - 1]).toBe(INSECTS.aphid.size)
+    // every species is on the field, so the broadest of the roster comes first and the smallest last
+    expect(drawn[0]).toBe(Math.max(...sizes))
+    expect(drawn[drawn.length - 1]).toBe(Math.min(...sizes))
   })
 
   it('walk in lanes: a pack is spread across the trail and nobody leaves it', () => {
@@ -181,8 +187,8 @@ describe('insects', () => {
   })
 
   it('face the way they walk at first sight, then turn smoothly rather than snap', () => {
-    const world = createWorld(LEVELS[2]!)
     // Rockery's first burrow opens south; a wall two cells down turns the trail east.
+    const world = createWorld({ ...ROCKERY, waves: [wave('1A/E1')] })
     step(world, [{ type: 'place', plant: 'bramblet', x: 0, y: 3 }])
     step(world, [{ type: 'call' }])
     const cam = fitCamera(world.cols, world.rows, area)
@@ -209,7 +215,7 @@ describe('insects', () => {
 
 describe('plants', () => {
   it('draw settled walls from the frame strip and everything else live', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TWIN)
     step(world, [
       { type: 'place', plant: 'bramblet', x: 3, y: 1 },
       { type: 'place', plant: 'bramblet', x: 3, y: 2 },

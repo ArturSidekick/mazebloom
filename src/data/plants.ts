@@ -30,7 +30,7 @@ export const PLANTS: Record<PlantId, PlantDef> = {
     blurb: 'One heavy lash at the toughest bug in the eight cells around it. Loves a U-turn.',
     cost: 75,
     wall: false,
-    attack: { kind: 'ring', damage: 28, interval: 1.4, targets: 1 },
+    attack: { kind: 'ring', damage: 26, interval: 1.4, targets: 1 },
   },
   gumweed: {
     id: 'gumweed',

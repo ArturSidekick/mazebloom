@@ -7,7 +7,6 @@
  * never when it goes down. Released over the HUD or off the field, the placement is dropped and the item
  * stays in hand.
  */
-import { PLANTS } from '../data/plants.ts'
 import { screenToCell, type Camera } from '../render/camera.ts'
 import type { Armed, Ghost } from '../render/types.ts'
 import { checkBonus, checkGrow, checkPlace, plantAtCell, plantCoverage } from '../sim/index.ts'
@@ -24,9 +23,10 @@ export function sameItem(a: Armed | null, b: Armed | null): boolean {
 
 /** True when `item` dropped on (x, y) would grow the wall standing there instead of planting. */
 export function wouldGrow(world: World, item: Armed, x: number, y: number): boolean {
-  if (item.kind !== 'plant' || PLANTS[item.plant].wall) return false
+  const plants = world.defs.plants
+  if (item.kind !== 'plant' || plants[item.plant].wall) return false
   const standing = plantAtCell(world, x, y)
-  return standing !== null && PLANTS[standing.kind].wall
+  return standing !== null && plants[standing.kind].wall
 }
 
 /** The command that dropping `item` on cell (x, y) sends. */

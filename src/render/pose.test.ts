@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { INSECTS, INSECT_IDS } from '../data/insects.ts'
-import { LEVELS } from '../data/levels.ts'
 import { PLANTS, PLANT_IDS } from '../data/plants.ts'
 import { TICK_RATE } from '../sim/constants.ts'
+import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
 import { createWorld, step } from '../sim/index.ts'
-import type { Heading, Insect, Plant } from '../sim/types.ts'
+import type { Heading, Insect, InsectId, Plant } from '../sim/types.ts'
 import { INSECT_HALF_SPAN } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import {
@@ -37,6 +37,8 @@ import {
   zoneRaisesBar,
 } from './pose.ts'
 
+// First Furrow of the frozen fixtures (src/sim/fixtures.ts): a retune moves nothing here.
+const FIRST = TEST_LEVELS[0]!
 const upright: Camera = { cell: 40, originX: 0, originY: 0, cols: 9, rows: 9, transposed: false }
 const flipped: Camera = { ...upright, transposed: true }
 
@@ -247,13 +249,19 @@ describe('lanes', () => {
   })
 
   it('leave every species inside a trail one cell wide, the broad ones nearest the middle', () => {
+    const feet = (kind: InsectId): number => INSECT_HALF_SPAN[kind] * INSECTS[kind].size
     for (const kind of INSECT_IDS) {
-      const feet = INSECT_HALF_SPAN[kind] * INSECTS[kind].size
       expect(laneSpread(kind)).toBeGreaterThan(0)
-      expect(laneSpread(kind) + feet).toBeLessThanOrEqual(0.5)
+      expect(laneSpread(kind) + feet(kind)).toBeLessThanOrEqual(0.5)
     }
-    expect(laneSpread('shield')).toBeLessThan(laneSpread('ant'))
-    expect(laneSpread('ant') + INSECT_HALF_SPAN.ant * INSECTS.ant.size).toBeCloseTo(0.5 - LANE_MARGIN)
+    // Ordered by the roster's own sizes, so a resized species needs no edit here: the broader, the nearer
+    // the middle, and the narrowest walks right up to the margin.
+    const byFeet = [...INSECT_IDS].sort((a, b) => feet(a) - feet(b))
+    for (let i = 1; i < byFeet.length; i++) {
+      expect(laneSpread(byFeet[i]!)).toBeLessThanOrEqual(laneSpread(byFeet[i - 1]!))
+    }
+    expect(laneSpread(byFeet.at(-1)!)).toBeLessThan(laneSpread(byFeet[0]!))
+    expect(laneSpread(byFeet[0]!) + feet(byFeet[0]!)).toBeCloseTo(0.5 - LANE_MARGIN)
   })
 
   it('fan out from the burrow over the first cells', () => {
@@ -387,7 +395,7 @@ describe('emergeScale', () => {
 
 describe('the apple', () => {
   it('is calm and looks nowhere on an empty field', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST, 1, TEST_DEFS)
     const pose = fillApplePose(newApplePose(), world, 1, upright, 0)
     expect([pose.lookX, pose.lookY, pose.fear, pose.flinch]).toEqual([0, 0, 0, 0])
     expect(pose.bitesLeft).toBe(world.level.appleBites)
@@ -395,7 +403,7 @@ describe('the apple', () => {
   })
 
   it('looks at the nearest insect and fears it only when it is close', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST, 1, TEST_DEFS)
     step(world, [{ type: 'call' }])
     expect(world.insects.length).toBe(1)
     const pose = fillApplePose(newApplePose(), world, 1, upright, 0)

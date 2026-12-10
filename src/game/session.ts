@@ -5,12 +5,11 @@
  * The session is the only place that calls step(). It has no DOM in it: the renderer and the audio
  * engine are passed in, so the whole thing runs in Node with fakes.
  */
-import { BONUSES } from '../data/bonuses.ts'
 import type { AudioEngine } from '../audio/types.ts'
 import type { Armed, Renderer } from '../render/types.ts'
 import { TICK_DT } from '../sim/constants.ts'
 import { createWorld, plantById, step } from '../sim/index.ts'
-import type { Command, LevelDef, SimEvent, World } from '../sim/types.ts'
+import type { Command, GameDefs, LevelDef, SimEvent, World } from '../sim/types.ts'
 import type { PlayingHud } from '../ui/types.ts'
 import { advanceClock, createClock, type Clock } from './clock.ts'
 import { reasonText } from './reasons.ts'
@@ -45,6 +44,11 @@ export interface SessionDeps {
 
 export interface SessionOptions {
   seed: number
+  /**
+   * The numbers to play by. Required, so that no caller (a test least of all) plays a level on the
+   * shipping DEFS by accident: the shell passes DEFS, tests pass their fixtures.
+   */
+  defs: GameDefs
   /** Show this level's tutorial, if it has one. */
   tutorial: boolean
   speed?: number
@@ -97,7 +101,7 @@ function tutorialFor(level: LevelDef): readonly TutorialStep[] | null {
 }
 
 export function createSession(level: LevelDef, options: SessionOptions, deps: SessionDeps): Session {
-  const world = createWorld(level, options.seed)
+  const world = createWorld(level, options.seed, options.defs)
   const clock = createClock()
   if (options.speed !== undefined && options.speed > 0) clock.speed = options.speed
   const steps = options.tutorial ? tutorialFor(level) : null
@@ -152,7 +156,7 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
         if (armed?.kind === 'bonus' && armed.bonus === e.bonus) armed = null
         break
       case 'chargeGained':
-        say(`Jar full: ${BONUSES[e.bonus].name} +1`, 'info')
+        say(`Jar full: ${world.defs.bonuses[e.bonus].name} +1`, 'info')
         break
       case 'won':
       case 'lost':

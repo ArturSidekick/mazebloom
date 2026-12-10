@@ -24,3 +24,6 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 *.log
+
+# local working notes that must survive a reboot (never committed)
+.work/

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { LEVELS } from '../data/levels.ts'
-import { checkPlace, createWorld, plantCoverage, step } from '../sim/index.ts'
-import type { PlantId, World } from '../sim/types.ts'
+import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
+import { checkPlace, createWorld as createWorldWith, plantCoverage, step } from '../sim/index.ts'
+import type { LevelDef, PlantId, World } from '../sim/types.ts'
 import { fitCamera } from './camera.ts'
 import { recorder } from './recording.ts'
 import {
@@ -13,6 +13,11 @@ import {
   previewRoutes,
 } from './trail.ts'
 import type { Ghost, ViewState } from './types.ts'
+
+// The frozen fixture beds and definitions (src/sim/fixtures.ts): the walls, gaps and step counts below are
+// theirs, so a retune of the shipping levels or prices moves none of them.
+const [FIRST, TWIN, ROCKERY] = TEST_LEVELS as [LevelDef, LevelDef, LevelDef]
+const createWorld = (level: LevelDef): World => createWorldWith(level, 1, TEST_DEFS)
 
 function view(world: World, over: Partial<ViewState> = {}): ViewState {
   return {
@@ -46,7 +51,7 @@ function ghost(world: World, plant: PlantId, x: number, y: number): Extract<Ghos
 
 /** Twin Burrows with column 3 walled except for the cell (3, 4): both trails squeeze through it. */
 function gapWorld(): World {
-  const world = createWorld(LEVELS[1]!)
+  const world = createWorld(TWIN)
   step(
     world,
     [0, 1, 2, 3, 5, 6, 7, 8].map((y) => ({ type: 'place', plant: 'bramblet', x: 3, y })),
@@ -103,7 +108,7 @@ describe('badgeCounts', () => {
 
 describe('previewRoutes', () => {
   it('previews an aimed plant, but not a grow or a bonus', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TWIN)
     const aimed = ghost(world, 'bramblet', 3, 1)
     expect(previewRoutes(view(world, { ghost: aimed }))).toBe(aimed.check.routes)
     expect(previewRoutes(view(world, { ghost: { ...aimed, grow: true } }))).toBeNull()
@@ -115,7 +120,7 @@ describe('previewRoutes', () => {
 
 describe('drawing the trail', () => {
   it('draws only sprout chevrons with an ink edge, balanced and finite', () => {
-    const world = createWorld(LEVELS[2]!)
+    const world = createWorld(ROCKERY)
     const rec = recorder()
     createTrail().draw(rec.ctx, world, view(world))
     expect(rec.problems).toEqual([])
@@ -126,7 +131,7 @@ describe('drawing the trail', () => {
   })
 
   it('steps back while insects walk it, and comes forward again for a placement preview', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const alphas = (over: Partial<ViewState> = {}): unknown[] => {
       const rec = recorder()
       const seen: unknown[] = []
@@ -150,7 +155,7 @@ describe('drawing the trail', () => {
   })
 
   it('marches with the clock and stands still with reduced motion', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const firstMove = (over: Partial<ViewState>): unknown[] => {
       const rec = recorder()
       createTrail().draw(rec.ctx, world, view(world, over))
@@ -164,7 +169,7 @@ describe('drawing the trail', () => {
     const keys = TRAIL_STYLES.map((s) => `${s.spacing}/${s.pair}/${s.solid}`)
     expect(new Set(keys).size).toBe(TRAIL_STYLES.length)
     // A lone burrow: about two chevrons per cell over the 8 steps, less the trimmed ends.
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const rec = recorder()
     createTrail().draw(rec.ctx, world, view(world))
     expect(rec.count('closePath')).toBeGreaterThanOrEqual(13)
@@ -173,7 +178,7 @@ describe('drawing the trail', () => {
 
   it('draws a shared stretch once: the second trail stops where it joins the first', () => {
     const world = gapWorld()
-    const apart = createWorld(LEVELS[1]!)
+    const apart = createWorld(TWIN)
     const count = (w: World): number => {
       const rec = recorder()
       createTrail().draw(rec.ctx, w, view(w))
@@ -185,7 +190,7 @@ describe('drawing the trail', () => {
   })
 
   it('draws the previewed route, not the present one', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const now = recorder()
     const then = recorder()
     createTrail().draw(now.ctx, world, view(world))
@@ -212,7 +217,7 @@ describe('drawing the trail', () => {
   })
 
   it('draws the same in a transposed camera, with directions swapped', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const camera = fitCamera(
       world.cols,
       world.rows,
@@ -238,14 +243,14 @@ describe('burrow badges', () => {
   }
 
   it('number every burrow, and add the step count when the trail shows', () => {
-    const world = createWorld(LEVELS[1]!)
+    const world = createWorld(TWIN)
     expect(texts(world, { showTrail: false })).toEqual(['1', '2'])
     const steps = world.routes.map((r) => String(r.length - 1))
     expect(texts(world, {})).toEqual(['1', steps[0], '2', steps[1]])
   })
 
   it('show before and after counts for an aimed plant', () => {
-    const world = createWorld(LEVELS[0]!)
+    const world = createWorld(FIRST)
     const aimed = ghost(world, 'bramblet', 2, 4)
     const after = String(aimed.check.routes![0]!.length - 1)
     expect(after).not.toBe('8')
@@ -260,7 +265,7 @@ describe('burrow badges', () => {
   })
 
   it('stay inside the canvas even when the burrow is at its very edge', () => {
-    const world = createWorld(LEVELS[2]!)
+    const world = createWorld(ROCKERY)
     const camera = { cell: 40, originX: 0, originY: 0, cols: world.cols, rows: world.rows, transposed: false }
     const rec = recorder()
     createTrail().drawBadges(rec.ctx, world, view(world, { camera }), 520, 400)
