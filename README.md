@@ -6,8 +6,7 @@ insects must walk. Bug spray and fire are there for the moments the maze is not 
 
 Plays with a mouse or with touch. No installs, no accounts, no tracking.
 
-**Play it in your browser: https://artursidekick.github.io/mazebloom/** (the web version is `v0.2.0`;
-version 0.3.0 runs from this repository, see [Run it](#run-it)).
+**Play it in your browser: https://artursidekick.github.io/mazebloom/** (the web version is `v0.3.0`).
 
 > Status: 0.3.0, the second step of the full game. The same three levels, four plants, four insects and
 > two bonuses as the MVP, with three stars per level, an Undo, settings, a Field guide and cards that

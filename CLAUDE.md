@@ -271,8 +271,8 @@ Stages: (A) contract v2, then sim v2, art, sound and the HUD in parallel; (B) re
 (E) multi-lens code review with adversarial verification, fixes, docs.
 
 Publishing: the owner approved a public GitHub Pages site (December 2026). It is deployed by hand from a
-release tag (`gh workflow run pages.yml -f ref=<tag>`, never on a push) and shows `v0.2.0` (moved from
-`v0.1.0-mvp` with the owner's go-ahead, December 2026). Moving it to a newer release, another host and
+release tag (`gh workflow run pages.yml -f ref=<tag>`, never on a push) and shows `v0.3.0` (each move,
+from `v0.1.0-mvp` to `v0.2.0` and then to `v0.3.0`, had the owner's go-ahead, December 2026). Moving it to a newer release, another host and
 any store listing each need the owner's go-ahead.
 
 ## Originality (hard rule)
