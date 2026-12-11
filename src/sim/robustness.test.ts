@@ -37,6 +37,7 @@ import {
   type Cell,
   type Command,
   type Dare,
+  type Insect,
   type LevelDef,
   type PlantId,
   type SimEvent,
@@ -179,6 +180,25 @@ const PLANT_CHOICES: readonly unknown[] = [
   null,
   42,
 ]
+/**
+ * On a level that offers a plant of slice 1 the hostile player buys those too. Only there: on the other
+ * levels the script draws exactly what it always drew.
+ */
+const PLANT_CHOICES_S1: readonly unknown[] = [
+  ...PLANT_CHOICES,
+  'scatterpod',
+  'scatterpod',
+  'hitchburr',
+  'hitchburr',
+  'hitchburr',
+  'arrowleaf',
+  'arrowleaf',
+  'duskbloom',
+  'duskbloom',
+]
+const NEW_PLANTS: readonly PlantId[] = ['scatterpod', 'hitchburr', 'arrowleaf', 'duskbloom']
+const plantChoices = (world: World) =>
+  world.level.plants.some((plant) => NEW_PLANTS.includes(plant)) ? PLANT_CHOICES_S1 : PLANT_CHOICES
 const BONUS_CHOICES: readonly unknown[] = [
   'spray',
   'spray',
@@ -222,7 +242,7 @@ function oneHostile(rng: Rng, world: World): Command {
       x = cell % world.cols
       y = Math.floor(cell / world.cols)
     }
-    return loose({ type: 'place', plant: pick(rng, PLANT_CHOICES), x, y })
+    return loose({ type: 'place', plant: pick(rng, plantChoices(world)), x, y })
   }
   if (kind < 14) {
     const plant = world.plants[nextInt(rng, world.plants.length + 1)]
@@ -233,7 +253,7 @@ function oneHostile(rng: Rng, world: World): Command {
     if (kind < 12) {
       // One grow in three is an upgrade instead. The plant is drawn all the same, so the script draws
       // as many numbers as it did before upgrades existed.
-      const into = pick(rng, PLANT_CHOICES)
+      const into = pick(rng, plantChoices(world))
       return kind === 11 ? loose({ type: 'upgrade', x, y }) : loose({ type: 'grow', x, y, into })
     }
     return loose({ type: 'sell', x, y })
@@ -408,7 +428,7 @@ function audit(world: World): string | null {
     const tier = def.tiers[plant.tier - 1]
     if (!tier) return `a ${plant.kind} of tier ${plant.tier}`
     const attack = tier.attack
-    const interval = attack.kind === 'line' || attack.kind === 'ring' ? secondsToTicks(attack.interval) : 0
+    const interval = 'interval' in attack ? secondsToTicks(attack.interval) : 0
     if (!within(plant.cooldown, 0, interval)) return `cooldown ${plant.cooldown} of a ${plant.kind}`
     if (!within(plant.rooting, 0, ROOT_TICKS)) return `rooting ${plant.rooting}`
     if (plant.rootingTotal !== 0 && plant.rootingTotal !== ROOT_TICKS)
@@ -442,12 +462,16 @@ function audit(world: World): string | null {
     if (!def) return `unknown insect "${insect.kind}"`
     if (!whole(insect.id) || insect.id < 0 || insect.id >= world.stats.spawned)
       return `insect id ${insect.id}`
-    if (insect.deathBy !== null) return `a walking insect with deathBy "${insect.deathBy}"`
+    // The one exception to "the dead leave in step h": a level lost on a tick in which a burr killed an
+    // insect earlier in step c (row 97). It stays listed as it was.
+    const fallen = world.phase === 'lost' && insect.hp <= 0
+    if (insect.deathBy !== null && !fallen) return `a walking insect with deathBy "${insect.deathBy}"`
+    if (fallen && insect.deathBy !== 'burr') return `listed dead by ${insect.deathBy} in a lost world`
     if (i > 0 && insect.id <= world.insects[i - 1]!.id) return 'insects out of id order'
     const scale = level.waves[insect.wave]?.hpScale
     if (insect.maxHp !== (scale === undefined ? def.hp : def.hp * scale) || insect.hp > insect.maxHp)
       return `hp ${insect.hp} of ${insect.maxHp}`
-    if (insect.hp <= 0) return 'a dead insect was left on the field'
+    if (insect.hp <= 0 && !fallen) return 'a dead insect was left on the field'
     if (insect.progress < 0 || insect.progress >= 1) return `progress ${insect.progress}`
     if (!within(insect.from, 0, size - 1) || !within(insect.to, 0, size - 1)) return 'insect off the field'
     if (!within(insect.heading, 0, 3) || neighbour(cols, rows, insect.from, insect.heading) !== insect.to)
@@ -477,7 +501,25 @@ function audit(world: World): string | null {
     if (!within(insect.wave, 0, Math.min(world.wave, level.waves.length - 1))) return `wave ${insect.wave}`
     if (!within(insect.entrance, 0, world.entranceCells.length - 1)) return `entrance ${insect.entrance}`
     if (typeof insect.inSpray !== 'boolean' || typeof insect.inFire !== 'boolean') return 'spray / fire flags'
+    const burrProblem = auditBurr(world, insect)
+    if (burrProblem) return burrProblem
     perWave[insect.wave]! += 1
+  }
+
+  // Shots in the air: in id order, each still to land, fired by a plant of the tray with its numbers.
+  if (world.phase === 'calm' && world.shots.length > 0) return 'shots in the air in calm'
+  for (let i = 0; i < world.shots.length; i++) {
+    const shot = world.shots[i]!
+    if (!whole(shot.id) || shot.id < 0 || shot.id >= world.stats.shotsFired) return `shot id ${shot.id}`
+    if (i > 0 && shot.id <= world.shots[i - 1]!.id) return 'shots out of id order'
+    if (!level.plants.includes(shot.kind)) return `a shot of a ${shot.kind}`
+    if (!within(shot.plant, 0, world.stats.plantsPlaced - 1)) return `a shot of plant ${shot.plant}`
+    const attack = world.defs.plants[shot.kind].tiers[shot.tier - 1]?.attack
+    if (attack?.kind !== 'shot' || attack.travel === undefined) return `a shot of tier ${shot.tier}`
+    if (shot.landTick !== shot.launchTick + secondsToTicks(attack.travel)) return 'a shot off its flight time'
+    if (!within(shot.launchTick, 0, world.tick - 1) || shot.landTick < world.tick)
+      return 'a shot off its ticks'
+    if (shot.splash <= 0 || shot.maxTargets < 0) return 'a shot without its splash'
   }
 
   // Zones.
@@ -526,6 +568,25 @@ function audit(world: World): string | null {
   return null
 }
 
+/** A burr is all there or all gone, and what is there is what a burr plant of the tray sticks. */
+function auditBurr(world: World, insect: Insect): string | null {
+  if (insect.burr === 0) {
+    const { burrHops, burrLeft, burrTotal, burrKind } = insect
+    if (burrHops !== 0 || burrLeft !== 0 || burrTotal !== 0 || burrKind !== null) return 'half a burr'
+    return null
+  }
+  if (!(insect.burr > 0) || insect.burrKind === null) return `burr ${insect.burr}`
+  if (!world.level.plants.includes(insect.burrKind)) return `a burr of a ${insect.burrKind}`
+  const tiers = world.defs.plants[insect.burrKind].tiers
+  const from = tiers.flatMap((tier) => (tier.attack.kind === 'burr' ? [tier.attack] : []))
+  if (!from.some((attack) => attack.perCell === insect.burr)) return `a burr of ${insect.burr} a cell`
+  if (!whole(insect.burrHops) || !from.some((attack) => insect.burrHops <= attack.hops))
+    return `burrHops ${insect.burrHops}`
+  if (insect.burrTotal === -1) return insect.burrLeft === -1 ? null : 'a burr for ever that wears off'
+  if (!(insect.burrLeft > 0 && insect.burrLeft <= insect.burrTotal)) return `burrLeft ${insect.burrLeft}`
+  return null
+}
+
 /** Two sums of real numbers taken in different orders: equal but for the rounding. */
 const about = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * (1 + Math.abs(a) + Math.abs(b))
 
@@ -554,16 +615,20 @@ function auditCounters(world: World): string | null {
     if (stats.bonusUses[i]! < offered.charges - world.charges[offered.id]!) return `bonusUses[${i}]`
   }
 
-  // Damage: what the plants dealt is what the tray's plants dealt between them.
+  // Damage: what the plants dealt, by their hits and their burrs, is what the tray's plants dealt
+  // between them.
   let byPlants = 0
   for (const dealt of stats.damageByPlant) byPlants += dealt
-  if (!about(byPlants, stats.damageBySource.plant)) return `damageByPlant adds up to ${byPlants}`
+  const { plant: hits, burr: burrs } = stats.damageBySource
+  if (!about(byPlants, hits + burrs)) return `damageByPlant adds up to ${byPlants}`
   for (let i = 0; i < level.plants.length; i++) {
-    const attack = world.defs.plants[level.plants[i]!].tiers[0]!.attack
-    const strikes = attack.kind === 'line' || attack.kind === 'ring'
+    const kind = world.defs.plants[level.plants[i]!].tiers[0]!.attack.kind
+    const strikes = kind === 'line' || kind === 'ring' || kind === 'shot' || kind === 'burr'
     if (!strikes && stats.damageByPlant[i] !== 0) return `damage by ${level.plants[i]}, which cannot strike`
   }
-  if (Object.keys(stats.damageBySource).length !== 3) return 'damageBySource has another source'
+  // Every key of DamageSource, always, and no other.
+  const sources = Object.keys(stats.damageBySource).sort().join()
+  if (sources !== 'burr,fire,plant,spray') return `damageBySource has the sources ${sources}`
 
   // Waves.
   if (stats.wavesCleared > world.wave || stats.wavesCleared > level.waves.length) return 'wavesCleared'
@@ -716,11 +781,27 @@ function book(ledger: Ledger, world: World, events: readonly SimEvent[]): string
       struck.add(event.insect)
     } else if (event.type === 'attack') {
       if (!ledger.plants.has(event.plant)) return `an attack by unknown plant ${event.plant}`
-      if (event.targets.length === 0) return 'an attack on nobody'
+      // A pod put in the air has hit nobody yet; every other attack hits or burrs someone.
+      if (event.targets.length === 0 && event.shot < 0) return 'an attack on nobody'
+      if (event.targets.length > 0 && event.shot >= 0) return 'a pod in the air that hit someone'
       if (new Set(event.targets).size !== event.targets.length) return 'an attack hit one insect twice'
       for (const id of event.targets) {
         if (!ledger.insects.has(id) || ledger.gone.has(id)) return `an attack on insect ${id}, which is gone`
       }
+    } else if (event.type === 'burst') {
+      if (!ledger.plants.has(event.plant)) return `a burst of unknown plant ${event.plant}`
+      if (new Set(event.targets).size !== event.targets.length) return 'a burst hit one insect twice'
+      for (const id of event.targets) {
+        if (!ledger.insects.has(id) || ledger.gone.has(id)) return `a burst on insect ${id}, which is gone`
+      }
+    } else if (event.type === 'burred' || event.type === 'burrDropped') {
+      if (!ledger.insects.has(event.insect) || ledger.gone.has(event.insect))
+        return `a burr on insect ${event.insect}, which is not on the field`
+      if (event.type === 'burred' && !ledger.plants.has(event.plant)) return `a burr of plant ${event.plant}`
+    } else if (event.type === 'burrHopped') {
+      // From an insect that has just died to one still on the field.
+      if (!ledger.gone.has(event.from)) return `a hop from insect ${event.from}, which is not dead`
+      if (!ledger.insects.has(event.to) || ledger.gone.has(event.to)) return `a hop to insect ${event.to}`
     }
   }
   // spawned = kills + leaks + alive, on every tick and so at the end.
@@ -741,11 +822,13 @@ function book(ledger: Ledger, world: World, events: readonly SimEvent[]): string
   // The Damage rule: every hp that left a burrow was taken by a source, carried into the apple, or is
   // still walking. Overkill is in none of them.
   let walking = 0
-  for (const insect of world.insects) walking += insect.hp
-  const { plant, spray, fire } = stats.damageBySource
+  // A lost world may list the dead (a burr kill before the losing bite): they hold no hp any more.
+  for (const insect of world.insects) walking += Math.max(0, insect.hp)
+  const { plant, spray, fire, burr } = stats.damageBySource
+  const dealt = plant + spray + fire + burr
   const out = hpSpawned(world, ledger.started)
-  if (!about(out, plant + spray + fire + stats.hpLeaked + walking))
-    return `hp: ${out} came out, ${plant + spray + fire} was dealt, ${stats.hpLeaked} leaked, ${walking} walks`
+  if (!about(out, dealt + stats.hpLeaked + walking))
+    return `hp: ${out} came out, ${dealt} was dealt, ${stats.hpLeaked} leaked, ${walking} walks`
   // No counter is ever lowered (a sale, an undo and a refusal leave them be), and a broken Dare stays broken.
   if (then) {
     const lowered = wentDown(stats, then)
@@ -1010,6 +1093,41 @@ describe('fuzz: hostile command streams', () => {
         dare: { kind: 'maxPlants', count: 6 },
       }),
     ],
+    [
+      // Every plant of slice 1 in the tray, and crowds for pods and burrs to work on. A walk of 22 steps:
+      // longer than a burr lasts.
+      'eight plants, rock and water, crowds of every kind',
+      field(
+        [
+          'E..................',
+          '...................',
+          '.....#.......~.....',
+          '...~.......#.......',
+          '..................A',
+        ],
+        {
+          plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed', ...NEW_PLANTS],
+          appleBites: 1_000_000,
+          startDew: 1500,
+          waves: [
+            wave('8A@0.3', '6S@1+1'),
+            wave('20P@0.1', '3S@0.8'),
+            wave('12A@0.2', '6R@0.3+2'),
+            wave('30P@0.05', '4S@0.5+1'),
+          ],
+          dare: { kind: 'neverSell' },
+        },
+      ),
+    ],
+    [
+      'eight plants on a tight bed, a crowd that falls on the apple',
+      field(['E.#....', '..#.~..', '.....#A'], {
+        plants: ['bramblet', ...NEW_PLANTS],
+        appleBites: 12,
+        waves: [wave('10A@0.2'), wave('6S@0.5', '20P@0.05+1')],
+        dare: { kind: 'maxDew', amount: 600 },
+      }),
+    ],
   ]
 
   it.each(ODD)(
@@ -1038,6 +1156,7 @@ describe('fuzz: hostile command streams', () => {
       'rejected:tray rejected:bounds rejected:terrain rejected:occupied rejected:insect rejected:blocks',
       'rejected:reroutes rejected:dew rejected:empty rejected:notWall rejected:notAttacker rejected:wave',
       'rejected:calm rejected:charges rejected:cooldown rejected:fighting rejected:top rejected:cap',
+      'burst burred burrDropped burrHopped',
     ]
       .join(' ')
       .split(' ')
@@ -1320,6 +1439,8 @@ describe('determinism', () => {
       ['stats.leaks', (w) => (w.stats.leaks += 1)],
       ['stats.bonusesUsed', (w) => (w.stats.bonusesUsed += 1)],
       ['stats.spawned', (w) => (w.stats.spawned += 1)],
+      ['stats.shotsFired', (w) => (w.stats.shotsFired += 1)],
+      ['stats.shotsWasted', (w) => (w.stats.shotsWasted += 1)],
       ['stats.upgrades', (w) => (w.stats.upgrades += 1)],
       ['stats.rushes', (w) => (w.stats.rushes += 1)],
       ['stats.wavesCleared', (w) => (w.stats.wavesCleared += 1)],
@@ -1333,6 +1454,7 @@ describe('determinism', () => {
       ['stats.damageBySource.plant by a hair', (w) => (w.stats.damageBySource.plant += 1e-9)],
       ['stats.damageBySource.spray by a hair', (w) => (w.stats.damageBySource.spray += 1e-9)],
       ['stats.damageBySource.fire by a hair', (w) => (w.stats.damageBySource.fire += 1e-9)],
+      ['stats.damageBySource.burr by a hair', (w) => (w.stats.damageBySource.burr += 1e-9)],
       ['stats.damageByPlant of the first plant', (w) => (w.stats.damageByPlant[0]! += 1e-9)],
       ['stats.damageByPlant of the last', (w) => (w.stats.damageByPlant[3]! += 1e-9)],
       ['stats.damageByPlant moved between plants', (w) => w.stats.damageByPlant.reverse()],
@@ -1379,6 +1501,30 @@ describe('determinism', () => {
       ['insect.entrance', (w) => (w.insects[2]!.entrance += 1)],
       ['insect.lane', (w) => (w.insects[2]!.lane += 1e-9)],
       ['insect.walked', (w) => (w.insects[2]!.walked += 1e-9)],
+      ['insect.burr', (w) => (w.insects[2]!.burr += 1)],
+      ['insect.burrHops', (w) => (w.insects[2]!.burrHops += 1)],
+      ['insect.burrLeft', (w) => (w.insects[2]!.burrLeft -= 1)],
+      ['insect.burrKind', (w) => (w.insects[2]!.burrKind = 'hitchburr')],
+      [
+        'a shot in the air',
+        (w) =>
+          w.shots.push({
+            id: 0,
+            plant: 0,
+            kind: 'scatterpod',
+            tier: 1,
+            x0: 0.5,
+            y0: 0.5,
+            x: 2.5,
+            y: 0.5,
+            launchTick: 0,
+            landTick: 36,
+            damage: 22,
+            splash: 1,
+            maxTargets: 4,
+            limp: 1,
+          }),
+      ],
       ['one zone fewer', (w) => w.zones.pop()],
       ['zone.id', (w) => (w.zones[0]!.id += 1)],
       ['zone.bonus', (w) => (w.zones[0]!.bonus = w.zones[0]!.bonus === 'spray' ? 'fire' : 'spray')],
@@ -1410,6 +1556,7 @@ describe('determinism', () => {
         ['insect.inSpray', (w) => (w.insects[2]!.inSpray = !w.insects[2]!.inSpray)],
         ['insect.inFire', (w) => (w.insects[2]!.inFire = !w.insects[2]!.inFire)],
         ['insect.deathBy', (w) => (w.insects[2]!.deathBy = 'spray')],
+        ['insect.burrTotal', (w) => (w.insects[2]!.burrTotal += 16)],
       ]
       const seen = left.filter(([, edit]) => {
         const copy = cloneWorld(base)

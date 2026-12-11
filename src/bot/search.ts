@@ -29,7 +29,7 @@ import {
 export interface SearchOptions {
   iterations: number
   seed?: number
-  /** Plants the search may use. Default: everything the level offers. */
+  /** Plants the search may use, any of the tray's (another throws). Default: everything the level offers. */
   plants?: PlantId[]
   /** Only attackers, never on a cell of the default routes and never changing a route length. */
   noMaze?: boolean
@@ -288,6 +288,14 @@ export function search(level: LevelDef, options: SearchOptions): SearchResult {
   const rng = createRng(options.seed ?? 1)
   const minBites = options.minBites ?? 1
   const offered = options.plants ?? level.plants
+  // Any plant of the tray may be listed, and only those: the sim refuses the rest, so a search told to
+  // use one would play nothing but refusals and report the empty list as its best.
+  const outside = offered.filter((id) => !level.plants.includes(id))
+  if (outside.length > 0) {
+    throw new Error(
+      `search: ${outside.join(', ')} not in the tray of ${level.id} (${level.plants.join(', ')})`,
+    )
+  }
   const { defs } = options
   const plain = createWorld(level, 1, defs)
   const trail = options.noMaze ? defaultRouteCells(level, defs) : new Set<number>()

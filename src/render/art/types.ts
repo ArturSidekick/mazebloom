@@ -30,6 +30,11 @@ export interface PlantPose {
    * the tier are not part of the sprite (drawTierPips): they keep their size while the plant pops.
    */
   tier: number
+  /**
+   * 0..1: how far its cooldown has run (1 = ready to strike again). Slow, heavy plants draw back by it, so
+   * their rhythm is read before the blow: the Arrowleaf's leaves cock back as its next dart comes due.
+   */
+  ready: number
 }
 
 export interface InsectPose {
@@ -43,6 +48,13 @@ export interface InsectPose {
   slowed: boolean
   burning: boolean
   sprayed: boolean
+  /** Its hp is under the limp share (sim isLimping): an uneven gait and a notched shell. */
+  limping: boolean
+  /**
+   * 0 = no burr; otherwise the share of its burr's wear still left, 1 -> 0 (1 for a burr that never wears
+   * off). Drawn as a burr on its back that loses hooks one by one: a count, not a tint.
+   */
+  burr: number
 }
 
 export interface ApplePose {

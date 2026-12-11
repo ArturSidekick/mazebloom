@@ -31,6 +31,12 @@ export type SoundId =
   | 'star' // NEW. a star lands on the result sheet (pitch rises per star)
   | 'arrival' // NEW. an arrival card opens
   | 'areaOpen' // NEW. an area unlocks
+  | 'pod' // NEW. Scatterpod's fling
+  | 'podBurst' // NEW. a pod bursts
+  | 'dart' // NEW. Arrowleaf's shot
+  | 'sting' // NEW. Duskbloom's hit
+  | 'burr' // NEW. a burr sticks
+  | 'burrHop' // NEW. a burr jumps to a neighbour
 
 export interface PlayOptions {
   /** Playback pitch multiplier (1 = as designed). */

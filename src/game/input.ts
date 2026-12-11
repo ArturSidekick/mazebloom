@@ -15,12 +15,15 @@ import {
   checkPlace,
   plantAtCell,
   plantCoverage,
+  sightLost,
   wouldBreakDare,
 } from '../sim/index.ts'
-import type { Command, World } from '../sim/types.ts'
+import type { Command, PlaceCheck, World } from '../sim/types.ts'
 import type { SoundId } from '../audio/types.ts'
 import { BONUS_HOTKEYS, PLANT_HOTKEYS } from './screen.ts'
 import type { Session } from './session.ts'
+
+type PlantGhost = Extract<Ghost, { kind: 'plant' }>
 
 export function sameItem(a: Armed | null, b: Armed | null): boolean {
   if (!a || !b) return a === b
@@ -70,11 +73,37 @@ export function ghostFor(world: World, item: Armed, x: number, y: number, dare =
     coverage: plantCoverage(world, item.plant, x, y, 1),
     grow,
     growOk,
+    blinds: blindsFor(world, check, x, y),
     breaksDare: dare && lets && wouldBreakDare(world, command),
   }
 }
 
-/** The tray item a key picks up on this level, or null. Plants are 1-4 in tray order, bonuses Q and W. */
+/**
+ * The refusals that say no plant can stand on the cell at all: the level is over, the plant is not on
+ * offer, or the cell is off the field, not soil, or taken (a grow included: it is aimed at a wall, which
+ * already blocks the view). Every other refusal (a bug on the cell, a cut or bent trail, a short purse) is
+ * about the moment or the maze, not the cell.
+ */
+const NOWHERE_TO_STAND: ReadonlySet<PlaceCheck['reason']> = new Set([
+  'over',
+  'tray',
+  'bounds',
+  'terrain',
+  'occupied',
+])
+
+/**
+ * What a placement on (x, y) would cost the plants that need a clear line (Ghost.blinds). Shown for any
+ * plant that could stand there, also while it is refused for now: mid-wave a bug walking over the cell
+ * would otherwise make the crosses blink on and off under the finger. None where no plant can ever
+ * stand: a burrow does not block a line, so sightLost counts it, yet nothing is ever planted on it.
+ */
+function blindsFor(world: World, check: PlaceCheck, x: number, y: number): PlantGhost['blinds'] {
+  if (NOWHERE_TO_STAND.has(check.reason)) return []
+  return sightLost(world, x, y)
+}
+
+/** The tray item a key picks up on this level, or null. Plants are 1-8 in tray order, bonuses Q and W. */
 export function itemForKey(world: World, key: string, code: string): Armed | null {
   const digit = /^Digit(\d)$/.exec(code)?.[1] ?? key
   const plantIndex = PLANT_HOTKEYS.indexOf(digit as (typeof PLANT_HOTKEYS)[number])

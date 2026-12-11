@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { createWorld, step } from '../sim/index.ts'
 import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
-import type { LevelDef, SimEvent, World } from '../sim/types.ts'
+import type { LevelDef, PlantId, SimEvent, World } from '../sim/types.ts'
 import {
   AS_FOUND,
   checkBuild,
@@ -16,6 +16,7 @@ import {
   notation,
   playOrder,
   purchase,
+  purchaseNotation,
   script,
   waveNotation,
   withoutSales,
@@ -46,6 +47,11 @@ const TWIN = TEST_LEVELS[1]!
 function rich(level: LevelDef, startDew = 5000): LevelDef {
   return { ...level, startDew }
 }
+
+/** Every plant of the fixtures, in their order: the MVP four, then Scatterpod, Hitchburr, Arrowleaf, Duskbloom. */
+const EIGHT = Object.keys(TEST_DEFS.plants) as PlantId[]
+/** First Furrow with all eight plants in the tray, every tier open and dew to spare. */
+const FURROW8: LevelDef = { ...rich(FURROW), id: 'furrow-eight', plants: EIGHT, maxTier: 3 }
 
 /** The route lengths a script leaves standing, played in order on a world with dew to spare. */
 function routesOf(level: LevelDef, built: BuildScript): number[] {
@@ -80,6 +86,33 @@ describe('the purchase notation', () => {
     expect(() => purchase('^4,4>L')).toThrow()
     const built = script('s', ['B4,4 L3,5 ^3,5', '4,4>L -3,5'])
     expect(notation(built)).toEqual(['B4,4 L3,5 ^3,5', '4,4>L -3,5'])
+  })
+
+  it('every plant kind has its letter, and a place or a grow of each round-trips', () => {
+    const letters: Record<PlantId, string> = {
+      bramblet: 'B',
+      lancegrass: 'L',
+      coilvine: 'C',
+      gumweed: 'G',
+      scatterpod: 'S',
+      hitchburr: 'H',
+      arrowleaf: 'A',
+      duskbloom: 'D',
+    }
+    expect(Object.keys(letters).sort()).toEqual(EIGHT.slice().sort())
+    for (const kind of EIGHT) {
+      const code = letters[kind]
+      expect(purchase(`${code}3,5`)).toEqual({ type: 'place', plant: kind, x: 3, y: 5 })
+      expect(purchaseNotation({ type: 'place', plant: kind, x: 3, y: 5 })).toBe(`${code}3,5`)
+      expect(purchase(`4,4>${code}`)).toEqual({ type: 'grow', x: 4, y: 4, into: kind })
+      expect(purchaseNotation({ type: 'grow', x: 4, y: 4, into: kind })).toBe(`4,4>${code}`)
+    }
+    const built = script('s', ['B1,2 S3,7 H1,3 A7,1 D6,3', '1,2>D ^3,7'])
+    expect(notation(built)).toEqual(['B1,2 S3,7 H1,3 A7,1 D6,3', '1,2>D ^3,7'])
+    expect(script('s', notation(built))).toEqual(built)
+    // The notation reads letters; which kinds a wall may grow into is the sim's to say (checkBuild).
+    expect(() => purchase('X3,5')).toThrow(/bad purchase/)
+    expect(() => purchase('S3,5>A')).toThrow(/bad purchase/)
   })
 
   it('a script may carry wave lists, in the same notation', () => {
@@ -550,6 +583,138 @@ describe('the search with tiers', () => {
     const start = [purchase('^2,4'), purchase('L2,4')]
     expect(() => search(TWIN, { iterations: 0, noMaze: true, minBites: Infinity, defs, start })).toThrow(
       /not legal/,
+    )
+  })
+})
+
+describe('any plant of the tray', () => {
+  // Every kind on First Furrow, off its trail (row 4): a wall, the four MVP attackers and the four of
+  // slice 1, Lancegrass raised a tier and Hitchburr raised to the top one (so its burrs hop from a host
+  // that dies), and in the second calm the wall grown into a Duskbloom.
+  const ALL = ['B1,2 B0,0 C1,5 L2,3 H1,3 G6,5 S3,7 A7,1 D6,3 ^2,3 ^1,3 ^1,3', '1,2>D ^3,7']
+  // First Furrow's trail is shorter than a burr lasts, so no burr wears off there. These walls bend it
+  // into a serpentine of 24 steps: a top-tier Hitchburr by the burrow burrs, the burr wears off on the
+  // way, a second Hitchburr burrs again, and a Lancegrass kills, so burrs also hop. A Scatterpod by the
+  // burrow keeps pods in flight while the smart policy forecasts, so a forecast that shares the real
+  // world's shots changes this game (playsTheSameTwice's replay by hand notices).
+  const SERPENTINE = [
+    'B2,0 B2,1 B2,2 B2,3 B2,4 B2,5 B2,6 B2,7 B4,4 B4,8 B6,1 B6,2 B6,3 B6,4 B6,5 B6,6 B6,7 B6,8 ' +
+      'H0,3 ^0,3 ^0,3 H5,2 L3,0 S0,8',
+  ]
+
+  /**
+   * Plays `built` twice under each bonus policy and demands the same outcome and event log, then
+   * replays each policy's drops as a hand-timed schedule: a game with no forecasts in it must be the
+   * same game, so a forecast that leaks into the real world shows. Returns the first game of each.
+   */
+  function playsTheSameTwice(level: LevelDef, built: BuildScript) {
+    const games = []
+    for (const bonuses of ['none', 'greedy', 'smart'] as const) {
+      const options: PlayOptions = { defs, bonuses }
+      const first = logged(level, built, options)
+      const second = logged(level, built, options)
+      expect(second.outcome, bonuses).toEqual(first.outcome)
+      expect(second.log, bonuses).toEqual(first.log)
+      expect(play(level, built, options).hash, bonuses).toBe(first.outcome.hash)
+      const replay = play(level, built, { defs, drops: first.outcome.drops })
+      expect(replay.dropsMissed, bonuses).toBe(0)
+      expect(replay.hash, `${bonuses}: its drops replayed by hand`).toBe(first.outcome.hash)
+      games.push({ bonuses, ...first })
+    }
+    return games
+  }
+
+  const fired = (log: ReturnType<typeof logged>['log'], type: SimEvent['type']) =>
+    log.some((l) => l.event.type === type)
+
+  it('a script that plants all eight kinds plays the same game twice, under every policy', () => {
+    const built = script('eight', ALL)
+    expect(notation(built)).toEqual(ALL)
+    expect(
+      new Set(playOrder(built).flatMap(({ purchase: p }) => (p.type === 'place' ? [p.plant] : []))),
+    ).toEqual(new Set(EIGHT))
+    for (const { bonuses, outcome, log } of playsTheSameTwice(FURROW8, built)) {
+      // Not an empty proof: pods and darts fly, burrs bite and hop, and every kind that deals damage
+      // dealt some.
+      const { stats } = outcome
+      expect(stats.shotsFired, bonuses).toBeGreaterThan(0)
+      expect(stats.damageBySource.burr, bonuses).toBeGreaterThan(0)
+      expect(fired(log, 'burst'), bonuses).toBe(true)
+      expect(fired(log, 'burrHopped'), bonuses).toBe(true)
+      for (const kind of EIGHT.filter((k) => defs.plants[k].tiers[0]!.attack.kind !== 'none')) {
+        if (defs.plants[kind].tiers[0]!.attack.kind === 'slow') continue
+        expect(stats.damageByPlant[EIGHT.indexOf(kind)], `${kind}, ${bonuses}`).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('a burr that wears off, hops and is stuck again plays the same game twice, under every policy', () => {
+    const built = script('serpentine', SERPENTINE)
+    expect(routesOf(FURROW8, built)).toEqual([24])
+    const games = playsTheSameTwice(FURROW8, built)
+    // The replay by hand proves nothing about forecasts unless the smart policy dropped something.
+    expect(games.find((g) => g.bonuses === 'smart')!.outcome.drops).not.toEqual([])
+    for (const { bonuses, outcome, log } of games) {
+      expect(fired(log, 'burrDropped'), bonuses).toBe(true)
+      expect(fired(log, 'burrHopped'), bonuses).toBe(true)
+      // Burred again: some insect takes a new burr after its first one wore off.
+      const wornOff = new Set<number>()
+      let again = false
+      for (const { event } of log) {
+        if (event.type === 'burrDropped') wornOff.add(event.insect)
+        else if (event.type === 'burred' && wornOff.has(event.insect)) again = true
+      }
+      expect(again, bonuses).toBe(true)
+      expect(outcome.stats.damageBySource.burr, bonuses).toBeGreaterThan(0)
+    }
+  })
+
+  it('checkBuild accepts each kind the tray offers and names the one it does not', () => {
+    const built = script('eight', ALL)
+    const routes = routesOf(FURROW8, built)
+    expect(checkBuild(FURROW8, { kind: 'reasonable', routes, script: built }, 'reasonable', defs)).toEqual([])
+    // First Furrow itself offers Bramblet and Lancegrass only.
+    const dart = script('dart', ['A7,1'])
+    expect(
+      checkBuild(FURROW, { kind: 'reasonable', routes: routes, script: dart }, 'reasonable', defs).join(),
+    ).toMatch(/cannot place arrowleaf at \(7, 1\) before wave 1: tray/)
+    // A wall may not be grown into a wall: the notation reads it, the sim refuses it.
+    const wallToWall = script('w', ['B1,2 1,2>B'])
+    expect(
+      checkBuild(FURROW8, { kind: 'reasonable', routes, script: wallToWall }, 'reasonable', defs).join(),
+    ).toMatch(/cannot grow \(1, 2\) into bramblet before wave 1/)
+  })
+
+  it('a oneKind entry of a new kind holds walls and that kind only', () => {
+    const burrs = script('h', ['B1,2 H1,3 H2,5 ^1,3'])
+    const build: Build = { kind: 'oneKind', routes: routesOf(FURROW8, burrs), script: burrs }
+    expect(checkBuild(FURROW8, build, 'oneKind.hitchburr', defs)).toEqual([])
+    const mixed = script('ha', ['H1,3 A7,1'])
+    const both: Build = { kind: 'oneKind', routes: routesOf(FURROW8, mixed), script: mixed }
+    expect(checkBuild(FURROW8, both, 'oneKind.hitchburr', defs).join()).toMatch(
+      /neither Hitchburr nor a wall/,
+    )
+    expect(checkBuild(FURROW8, both, 'oneKind.arrowleaf', defs).join()).toMatch(
+      /neither Arrowleaf nor a wall/,
+    )
+  })
+
+  it('a no-maze search on a tray of eight lists the new kinds; the result replays and passes checkBuild', () => {
+    // A seed whose climb keeps a new kind: the fixtures and the Rng are frozen, so it always does.
+    const options = { iterations: 80, seed: 1, noMaze: true, minBites: Infinity, slack: 3, defs }
+    const found = search(FURROW8, options)
+    const kinds = new Set(found.script.calms[0]!.flatMap((p) => (p.type === 'place' ? [p.plant] : [])))
+    expect([...kinds].filter((k) => EIGHT.indexOf(k) >= 4)).not.toEqual([])
+    expect(search(FURROW8, options).outcome.hash).toBe(found.outcome.hash)
+    const routes = routesOf(FURROW8, script('none', []))
+    const build: Build = { kind: 'noMaze', routes, script: found.script }
+    expect(checkBuild(FURROW8, build, 'noMaze', defs)).toEqual([])
+    expect(play(FURROW8, found.script, { defs, ...found.tactics }).hash).toBe(found.outcome.hash)
+  })
+
+  it('a search told to use a plant the tray does not offer refuses to start, naming it', () => {
+    expect(() => search(FURROW, { iterations: 1, plants: ['bramblet', 'arrowleaf'], defs })).toThrow(
+      /arrowleaf not in the tray of first-furrow/,
     )
   })
 })

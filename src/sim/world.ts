@@ -254,6 +254,7 @@ export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): W
     plants: [],
     insects: [],
     zones: [],
+    shots: [],
     pending: [],
     waveRemaining: level.waves.map(() => 0),
     charges,
@@ -269,6 +270,7 @@ export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): W
       plantsSold: 0,
       bonusesUsed: 0,
       spawned: 0,
+      shotsFired: 0,
       upgrades: 0,
       rushes: 0,
       wavesCleared: 0,
@@ -278,9 +280,11 @@ export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): W
       dewCommitted: 0,
       // One entry per offered bonus and per offered plant, in tray order.
       bonusUses: level.bonuses.map(() => 0),
-      damageBySource: { plant: 0, spray: 0, fire: 0 },
+      // Every key of DamageSource, always.
+      damageBySource: { plant: 0, spray: 0, fire: 0, burr: 0 },
       damageByPlant: level.plants.map(() => 0),
       hpLeaked: 0,
+      shotsWasted: 0,
       peakInsects: 0,
     },
   }
@@ -389,6 +393,7 @@ export function cloneWorld(world: World): World {
     plants: world.plants.map((p) => ({ ...p })),
     insects: world.insects.map((i) => ({ ...i })),
     zones: world.zones.map((z) => ({ ...z, cells: z.cells.slice() })),
+    shots: world.shots.map((s) => ({ ...s })),
     pending: world.pending.map((p) => ({ ...p })),
     waveRemaining: world.waveRemaining.slice(),
     charges: { ...world.charges },
@@ -406,7 +411,7 @@ export function cloneWorld(world: World): World {
 }
 
 function cloneEvent(event: SimEvent): SimEvent {
-  if (event.type === 'attack') return { ...event, targets: event.targets.slice() }
+  if (event.type === 'attack' || event.type === 'burst') return { ...event, targets: event.targets.slice() }
   if (event.type === 'bonusUsed') return { ...event, cells: event.cells.slice() }
   return { ...event }
 }
@@ -414,7 +419,18 @@ function cloneEvent(event: SimEvent): SimEvent {
 // --- hashWorld ---------------------------------------------------------------------------------------
 
 const PHASES: readonly Phase[] = ['calm', 'wave', 'won', 'lost']
-const PLANT_ORDER: readonly PlantId[] = ['bramblet', 'lancegrass', 'coilvine', 'gumweed']
+// New kinds go at the end, so each older kind keeps the index it is hashed as. That keeps no hash: every
+// field hashWorld adds (slice 1 added the shots, the burrs and their counters) moves every world's hash.
+const PLANT_ORDER: readonly PlantId[] = [
+  'bramblet',
+  'lancegrass',
+  'coilvine',
+  'gumweed',
+  'scatterpod',
+  'hitchburr',
+  'arrowleaf',
+  'duskbloom',
+]
 const INSECT_ORDER: readonly InsectId[] = ['ant', 'rove', 'shield', 'aphid']
 const BONUS_ORDER: readonly BonusId[] = ['spray', 'fire']
 
@@ -439,12 +455,14 @@ function mixFloat(n: number): void {
 }
 
 /**
- * A 32-bit hash of all gameplay state of one level, the grid the insects walk on included. Left out:
- * the level itself (terrain, apple, entrances, seed), the defs, routes (they follow from flow), events,
- * the insect fields nothing reads across a tick (inSpray, inFire, and deathBy, which is null on every
- * insect between ticks) and the three money and sale tallies of stats (dewEarned, dewSpent, plantsSold).
- * Two worlds on the same level that hash alike on every tick have played the same game, earn the same
- * stars and report the same tuning totals; this is how determinism is proven.
+ * A 32-bit hash of all gameplay state of one level, the grid the insects walk on included: the shots in
+ * the air and every burr an insect carries too. Left out: the level itself (terrain, apple, entrances,
+ * seed), the defs, routes (they follow from flow), events, the insect fields nothing reads across a tick
+ * (inSpray, inFire, and deathBy, which is null between ticks on every insect but the dead of a lost
+ * world), burrTotal (drawing only), and the three money and sale tallies of stats (dewEarned, dewSpent,
+ * plantsSold). The sight memo of shots.ts is not world state at all. Two worlds on the same level that
+ * hash alike on every tick have played the same game, earn the same stars and report the same tuning
+ * totals; this is how determinism is proven.
  */
 export function hashWorld(world: World): number {
   acc = 0x811c9dc5
@@ -466,6 +484,7 @@ export function hashWorld(world: World): number {
   mixInt(stats.leaks)
   mixInt(stats.bonusesUsed)
   mixInt(stats.spawned)
+  mixInt(stats.shotsFired)
   mixInt(stats.upgrades)
   // What the stars and a score read, so that two runs with one hash earn the same stars.
   mixInt(stats.rushes)
@@ -481,8 +500,10 @@ export function hashWorld(world: World): number {
   mixFloat(stats.damageBySource.plant)
   mixFloat(stats.damageBySource.spray)
   mixFloat(stats.damageBySource.fire)
+  mixFloat(stats.damageBySource.burr)
   for (const n of stats.damageByPlant) mixFloat(n)
   mixFloat(stats.hpLeaked)
+  mixInt(stats.shotsWasted)
   mixInt(stats.peakInsects)
   for (const b of world.level.bonuses) mixInt(world.charges[b.id] ?? 0)
   for (const n of world.waveRemaining) mixInt(n)
@@ -527,6 +548,29 @@ export function hashWorld(world: World): number {
     mixInt(i.entrance)
     mixFloat(i.lane)
     mixFloat(i.walked)
+    // Its burr: what it costs a cell, its hops, the wear left (-1 = for ever) and whose it is.
+    mixFloat(i.burr)
+    mixInt(i.burrHops)
+    mixFloat(i.burrLeft)
+    mixInt(i.burrKind === null ? -1 : PLANT_ORDER.indexOf(i.burrKind))
+  }
+
+  mixInt(world.shots.length)
+  for (const s of world.shots) {
+    mixInt(s.id)
+    mixInt(s.plant)
+    mixInt(PLANT_ORDER.indexOf(s.kind))
+    mixInt(s.tier)
+    mixFloat(s.x0)
+    mixFloat(s.y0)
+    mixFloat(s.x)
+    mixFloat(s.y)
+    mixInt(s.launchTick)
+    mixInt(s.landTick)
+    mixFloat(s.damage)
+    mixFloat(s.splash)
+    mixInt(s.maxTargets)
+    mixFloat(s.limp)
   }
 
   mixInt(world.zones.length)

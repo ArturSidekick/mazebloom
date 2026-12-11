@@ -32,14 +32,33 @@ export interface Cell {
 // Content definitions (plain data, see src/data)
 // ---------------------------------------------------------------------------------------------------
 
-export type PlantId = 'bramblet' | 'lancegrass' | 'coilvine' | 'gumweed'
+/** CHANGED: four more plants. */
+export type PlantId =
+  'bramblet' | 'lancegrass' | 'coilvine' | 'gumweed' | 'scatterpod' | 'hitchburr' | 'arrowleaf' | 'duskbloom'
 export type InsectId = 'ant' | 'rove' | 'shield' | 'aphid'
 export type BonusId = 'spray' | 'fire'
+
+/**
+ * NEW. How an attack picks among the insects it could hit. "Distance left" is the walking distance to
+ * the apple, flow[to] + 1 - progress. Every order ends with "then the lower insect id".
+ * - toughest: highest maximum hp (Insect.maxHp, not the hp it has left), then the smallest distance left.
+ *   This is the order Coilvine has always used: without a wave hpScale, maxHp is the species' hp.
+ * - weakest: lowest hp left, then the smallest distance left.
+ */
+export type InsectOrder = 'toughest' | 'weakest'
+
+/**
+ * NEW. A shot may also aim at a CELL rather than an insect:
+ * - fullest: the covered cell holding the most live insects; ties go to the cell that holds the insect
+ *   with the smallest distance left, then to the lower cell index. The shot lands on the cell's centre.
+ */
+export type ShotOrder = InsectOrder | 'fullest'
 
 /**
  * How a plant fights. The shape of the attack IS the plant's identity, so each kind is a shape.
  * CHANGED in the MVP kinds: paving lets a line's arm through, as water does; the ring's order reads
  * Insect.maxHp where it read the species' hp (the same order on every wave without an hpScale).
+ * CHANGED: 'shot' and 'burr' are new kinds.
  * - none: a wall. Blocks, never attacks.
  * - line: four arms along the plant's row and column, each up to `range` cells long. An arm stops before
  *   the first cell that holds a plant or a rock (water and paving do not stop it). When ready, the plant
@@ -49,12 +68,62 @@ export type BonusId = 'spray' | 'fire'
  *   highest maximum hp, Insect.maxHp), then the one nearest the apple.
  * - slow: a constant aura. Insects whose centre is within `radius` cells of the plant's centre move at
  *   `factor` times their speed. Slows never stack; the strongest applies.
+ * - shot (NEW): a band. A cell is covered when the distance d between its centre and the plant's centre
+ *   satisfies minRange <= d <= maxRange and, if `wallsBlock`, no plant or rock stands on the straight
+ *   line between the two cells (index.ts, "Line of sight"). With minRange 0 the plant's own cell is
+ *   covered too (only a flyer can ever be there). When ready and some covered cell holds an insect, the
+ *   plant picks by `target` and shoots.
+ *     splash: radius in cells around the impact point; every insect whose centre is inside is hit.
+ *             Absent or 0 = only the targeted insect is hit. Required (> 0) with target 'fullest' and
+ *             with a travel time.
+ *     maxTargets: optional, only with a splash. A burst hits at most this many insects: the aimed
+ *             insect if the shot has one, then those nearest the impact point (squared centre distance,
+ *             then the lower id). Absent = everyone inside.
+ *             It keeps what one pod can do from growing with how tightly a slow packs the crowd.
+ *     travel: seconds the shot is in the air. The impact point is fixed at launch (it does not home).
+ *             Absent or 0 = it lands on the tick it is fired.
+ *     limp:   damage multiplier against limping insects (hp below rules.limpShare of their maximum).
+ *             Absent = 1.
+ * - burr (NEW): when ready, sticks one burr each on up to `targets` insects that carry none, chosen by
+ *   `target` among the insects standing in a cell whose centre is within `range` cells of the plant's
+ *   centre, the plant's own cell included (walls do not block). A burred insect loses `perCell` hp for
+ *   every cell of distance it travels, ignoring armour. `hops` is how many times the burr may jump to a
+ *   neighbour when its host dies. (`targets: 1` = one burr per interval; a large number = every unburred
+ *   insect in reach.)
+ *     cells:  optional. The burr wears off after its host has travelled this many cells, so one burr
+ *             deals at most perCell * cells, and an insect whose burr has worn off can be burred again.
+ *             Absent = it never wears off (raw trail length pays without limit). The shipping data
+ *             sets it (owner's decision: "raw trail length pays, up to a limit"); the field stays
+ *             optional so that fixture defs can exercise both.
  */
 export type PlantAttack =
   | { kind: 'none' }
   | { kind: 'line'; damage: number; range: number; interval: number; maxTargets: number }
   | { kind: 'ring'; damage: number; interval: number; targets: number }
   | { kind: 'slow'; radius: number; factor: number }
+  | {
+      kind: 'shot'
+      minRange: number
+      maxRange: number
+      damage: number
+      interval: number
+      target: ShotOrder
+      wallsBlock: boolean
+      splash?: number
+      maxTargets?: number
+      travel?: number
+      limp?: number
+    }
+  | {
+      kind: 'burr'
+      range: number
+      interval: number
+      perCell: number
+      targets: number
+      target: InsectOrder
+      hops: number
+      cells?: number
+    }
 
 /**
  * NEW. One tier of a plant. A perk is simply different attack numbers.
@@ -106,7 +175,10 @@ export interface InsectDef {
   bounty: number
   /** Bites it takes out of the apple if it arrives. */
   bites: number
-  /** Subtracted from every plant hit (minimum damage 1). Spray and fire ignore it. */
+  /**
+   * Subtracted from every plant hit (minimum damage 1). Spray and fire ignore it. CHANGED: so does a
+   * burr; a shot's limp multiplier is applied before it.
+   */
   armour: number
   /** Body length in cells; drawing only. */
   size: number
@@ -230,6 +302,7 @@ export interface LevelDef {
    *   '~' water  - neither; line attacks pass over it
    *   '=' paving - NEW. walkable, not buildable; line attacks pass over it
    * Entrances and the apple sit on soil or paving cells and are never buildable.
+   * A rock blocks a shot's line of sight; water and paving do not.
    */
   terrain: string[]
   entrances: EntranceDef[]
@@ -311,6 +384,10 @@ export interface RulesDef {
   jarPerWave: number
   /** Seconds after dropping a bonus before another may be dropped. */
   bonusCooldownSeconds: number
+  /** NEW. An insect limps while its hp is below this share of its maximum (0.5 = under half). */
+  limpShare: number
+  /** NEW. How far, centre to centre, a burr can hop from a host that died. */
+  burrHopRadius: number
 }
 
 /**
@@ -377,7 +454,7 @@ export interface CampaignRules {
  */
 export const TERRAIN_WALK = 1
 export const TERRAIN_BUILD = 2
-/** Line attacks may pass over the cell. */
+/** Line attacks may pass over the cell. CHANGED: so may line of sight (shots with wallsBlock). */
 export const TERRAIN_OPEN = 4
 
 /**
@@ -457,6 +534,22 @@ export interface Insect {
   /** True if it took spray / fire damage this tick; for drawing. */
   inSpray: boolean
   inFire: boolean
+  /** NEW. Hp it loses per cell travelled because of the burr it carries; 0 = no burr. */
+  burr: number
+  /** NEW. Times its burr may still hop when a host dies. */
+  burrHops: number
+  /**
+   * NEW. Cells its burr still lasts before it wears off; -1 = it never wears off (the attack has no
+   * `cells`). 0 when it carries no burr.
+   */
+  burrLeft: number
+  /** NEW. Cells its burr lasted when it was stuck (-1 = for ever, 0 = no burr); for drawing it shrink. */
+  burrTotal: number
+  /**
+   * NEW. Kind of the plant its burr came from, or null without a burr. Copied with the burr (and
+   * carried along by a hop) so that burr damage is credited to that kind in stats.damageByPlant.
+   */
+  burrKind: PlantId | null
   /**
    * NEW. What brought it to 0 hp, or null while it lives. It is removed in the deaths step of that tick;
    * the one exception is a tick ended by the losing bite (index.ts, step c), after which a lost world
@@ -488,6 +581,32 @@ export interface Zone {
   duration: number
 }
 
+/**
+ * NEW. A shot in the air (a 'shot' attack with a travel time). Its numbers are fixed at launch, so an
+ * upgrade, a wilt or a sale never changes a shot already flying.
+ */
+export interface Shot {
+  /** Unique within a world, never reused (stats.shotsFired at launch). */
+  id: number
+  /** Id, kind and tier of the plant that fired it. */
+  plant: number
+  kind: PlantId
+  tier: number
+  /** Where it was fired from (the plant's centre) and where it lands, in grid coordinates. */
+  x0: number
+  y0: number
+  x: number
+  y: number
+  /** World tick it was fired on and the one it lands on. */
+  launchTick: number
+  landTick: number
+  damage: number
+  splash: number
+  /** NEW. The splash's target cap, or 0 when the attack has none. */
+  maxTargets: number
+  limp: number
+}
+
 /** An insect that has been scheduled but has not appeared yet. */
 export interface PendingSpawn {
   /** World tick on which it appears. */
@@ -517,6 +636,8 @@ export interface WorldStats {
   bonusesUsed: number
   /** NEW. Insects that ever appeared. The next insect's id. */
   spawned: number
+  /** NEW. Shots ever fired with a travel time. The next shot's id. */
+  shotsFired: number
   /** NEW. Upgrade commands carried out (an Undo does not lower it). */
   upgrades: number
   /** NEW. Waves called as a rush. */
@@ -563,10 +684,16 @@ export interface WorldStats {
    * NEW. The same hp, for the source 'plant', by the kind of plant that dealt it: indexed like
    * level.plants (tray order), one entry per offered plant. A flat array for the reasons given at
    * bonusUses.
+   * A shot is credited to the kind that fired it, a burr (source 'burr') to Insect.burrKind.
    */
   damageByPlant: number[]
   /** NEW. Hp the insects that bit the apple still had, summed. A finer measure of a leak than bites. */
   hpLeaked: number
+  /**
+   * NEW. Shots that hit nobody: a burst (instant or landed) with no insect in it, and a shot still in
+   * the air when the field went calm.
+   */
+  shotsWasted: number
   /** NEW. The most live insects on the field at one time (taken at the end of step d of every battle tick). */
   peakInsects: number
 }
@@ -618,6 +745,12 @@ export interface World {
   plants: Plant[]
   insects: Insect[]
   zones: Zone[]
+  /**
+   * NEW. Shots in the air, in the order they were fired. Emptied without an event when the field goes
+   * calm (there is nothing left to hit; each counts in stats.shotsWasted); a shot that leaves this list
+   * without a 'burst' is a dud, and the renderer lets it finish its arc as a puff.
+   */
+  shots: Shot[]
   /** Spawns still to come, soonest first. */
   pending: PendingSpawn[]
   /**
@@ -805,7 +938,8 @@ export interface DareStatus {
 // Events (what presentation hears)
 // ---------------------------------------------------------------------------------------------------
 
-export type DamageSource = 'plant' | 'spray' | 'fire'
+/** CHANGED: 'burr' is new. The order of the members is the order hashWorld mixes stats.damageBySource in. */
+export type DamageSource = 'plant' | 'spray' | 'fire' | 'burr'
 
 /** CHANGED: new events, and 'attack', 'hit', 'spawned' and 'bonusUsed' gained fields (each says which). */
 export type SimEvent =
@@ -841,6 +975,15 @@ export type SimEvent =
    * A plant attacked. `targets` are insect ids it hit. For line attacks `arm` is the direction and
    * `reach` the number of cells from the plant to the furthest insect hit.
    * CHANGED: `tier` is new: the tier the plant attacked at.
+   * CHANGED: `x`, `y`, `shot` and `travel` are new.
+   * - line: `arm` is the direction, `reach` the number of cells from the plant to the furthest insect
+   *   hit, `targets` the insects hit. (x, y) is the plant's centre.
+   * - ring: arm -1, reach 0, `targets` the insects hit. (x, y) is the plant's centre.
+   * - shot: arm -1, reach 0. (x, y) is the impact point. With a travel time `shot` is the id of the
+   *   Shot now in the air, `travel` its flight in ticks and `targets` is empty (nothing is hit yet);
+   *   otherwise shot -1, travel 0 and `targets` are the insects hit: the aimed insect first (a shot
+   *   aimed at a cell, 'fullest', has none), then nearest the impact point, then the lower id.
+   * - burr: arm -1, reach 0, `targets` the insects burred, (x, y) the centre of the first of them.
    */
   | {
       type: 'attack'
@@ -851,10 +994,32 @@ export type SimEvent =
       arm: Heading | -1
       reach: number
       targets: number[]
+      x: number
+      y: number
+      shot: number
+      travel: number
+    }
+  /**
+   * NEW. A shot with a splash went off at (x, y): on the tick it was fired (shot -1) or when it landed
+   * (`shot` is its id; it is gone from World.shots). `targets` are the insects hit, in the order they
+   * were hit (the aimed insect of an instant shot, then nearest the impact point; at most the splash's
+   * maxTargets); each also gets a 'hit'.
+   */
+  | {
+      type: 'burst'
+      plant: number
+      kind: PlantId
+      shot: number
+      x: number
+      y: number
+      radius: number
+      targets: number[]
     }
   /**
    * A plant hit landed. `blocked` is the damage armour absorbed. (Spray and fire tick silently;
    * stats.damageBySource has their totals.) CHANGED: `plant` is new: the id of the plant that dealt it.
+   * CHANGED: `limp` is new and true when the limp multiplier was applied. For a landed shot `plant` is
+   * the plant that fired it. Burrs tick silently too.
    */
   | {
       type: 'hit'
@@ -864,6 +1029,23 @@ export type SimEvent =
       y: number
       damage: number
       blocked: number
+      limp: boolean
+    }
+  /** NEW. `insect` now carries a burr from `plant`. `cells` = how long it lasts, -1 = it never wears off. */
+  | { type: 'burred'; insect: number; plant: number; perCell: number; hops: number; cells: number }
+  /** NEW. The burr of `insect` wore off at (x, y) (only burrs whose attack has `cells`). */
+  | { type: 'burrDropped'; insect: number; x: number; y: number }
+  /** NEW. The burr of dead insect `from` (at x0, y0) jumped to `to` (at x1, y1); `hops` are left. */
+  | {
+      type: 'burrHopped'
+      from: number
+      to: number
+      x0: number
+      y0: number
+      x1: number
+      y1: number
+      perCell: number
+      hops: number
     }
   | { type: 'spawned'; insect: number; kind: InsectId; entrance: number }
   | {

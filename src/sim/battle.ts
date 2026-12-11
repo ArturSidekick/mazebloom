@@ -1,9 +1,12 @@
 /** One tick of battle: steps a to i of THE RULES in index.ts, in that order. */
 import { TICK_DT, secondsToTicks } from './constants.ts'
+import { hopBurr, stickBurrs, wearBurr } from './burrs.ts'
 import { DIR_X, DIR_Y, neighbour, nextHeading, type Heading } from './grid.ts'
+import { damage, hit } from './hits.ts'
 import { armLength } from './placement.ts'
 import { nextRange } from './rng.ts'
-import type { DamageSource, Insect, PendingSpawn, Plant, World } from './types.ts'
+import { landShots, shoot } from './shots.ts'
+import type { Insect, PendingSpawn, Plant, World } from './types.ts'
 import { resolveWaves } from './waves.ts'
 import { emit } from './world.ts'
 
@@ -52,6 +55,7 @@ export function battleTick(world: World): void {
   if (!moveInsects(world)) return
   countCrowd(world)
   applyZones(world)
+  landShots(world)
   plantsAttack(world)
   resolveDeaths(world)
   resolveWaves(world, cleared)
@@ -105,6 +109,12 @@ function spawn(world: World, due: PendingSpawn): void {
     ablaze: 0,
     inSpray: false,
     inFire: false,
+    // No burr: every burr number 0 (-1 would mean a burr that never wears off).
+    burr: 0,
+    burrHops: 0,
+    burrLeft: 0,
+    burrTotal: 0,
+    burrKind: null,
     deathBy: null,
     wave: due.wave,
     entrance: due.entrance,
@@ -147,6 +157,13 @@ function moveInsects(world: World): boolean {
   let kept = 0
   for (let i = 0; i < count; i++) {
     const insect = insects[i]!
+    // The dead do not move, bite or wear a burr; they stay listed for step h, which pays and hops for
+    // them. Nothing in this game kills before step c yet: this keeps a world edited by hand, and any
+    // later rule that kills in the command step, to the rule.
+    if (insect.hp <= 0) {
+      insects[kept++] = insect
+      continue
+    }
     const def = defs[insect.kind]
     const distance = def.speed * insect.slow * TICK_DT
     insect.progress += distance
@@ -199,6 +216,8 @@ function moveInsects(world: World): boolean {
     insect.x = fx + (tx - fx) * insect.progress + 0.5
     insect.y = fy + (ty - fy) * insect.progress + 0.5
     insect.cell = insect.progress < 0.5 ? insect.from : insect.to
+    // After the arrival test: an insect that reaches the apple bites, whatever its burr would have taken.
+    if (insect.burr > 0) wearBurr(world, insect, distance)
     insects[kept++] = insect
   }
   insects.length = kept
@@ -222,27 +241,6 @@ function countCrowd(world: World): void {
   let live = 0
   for (let i = 0; i < insects.length; i++) if (insects[i]!.hp > 0) live += 1
   if (live > world.stats.peakInsects) world.stats.peakInsects = live
-}
-
-// --- the Damage rule -----------------------------------------------------------------------------------
-
-/**
- * The one way an insect loses hp. A dead insect is not hurt again, so the first blow that takes it to 0
- * is the one that killed it. Only hp that was there is counted, so the totals by source add up to the hp
- * insects really lost; the hp itself drops by the whole amount, as it always did.
- *
- * `tray` is the tray index of the plant kind that dealt it (level.plants), for the source 'plant' only.
- */
-function damage(world: World, insect: Insect, amount: number, source: DamageSource, tray = -1): void {
-  if (insect.hp <= 0) return
-  const taken = Math.min(amount, insect.hp)
-  insect.hp -= amount
-  const stats = world.stats
-  stats.damageBySource[source] += taken
-  // Every standing plant's kind is in the tray; the test only keeps a hand-broken world from growing a
-  // stray entry.
-  if (tray >= 0) stats.damageByPlant[tray]! += taken
-  if (insect.hp <= 0) insect.deathBy = source
 }
 
 // --- e. zones ------------------------------------------------------------------------------------------
@@ -282,6 +280,8 @@ function applyZones(world: World): void {
     const insect = insects[i]!
     insect.inSpray = false
     insect.inFire = false
+    // A burr may have killed it in step c: the dead are not hurt again, and do not burn on.
+    if (insect.hp <= 0) continue
 
     if (anyCloud) {
       let dps = 0
@@ -328,7 +328,7 @@ function applyZones(world: World): void {
 
 function plantsAttack(world: World): void {
   const { plants, insects } = world
-  const { plants: plantDefs, insects: insectDefs } = world.defs
+  const plantDefs = world.defs.plants
   let bucketed = false
   for (let p = 0; p < plants.length; p++) {
     const plant = plants[p]!
@@ -336,6 +336,21 @@ function plantsAttack(world: World): void {
     if (plant.cooldown > 0) plant.cooldown -= 1
     if (plant.rooting > 0 || plant.cooldown > 0 || insects.length === 0) continue
     const attack = plantDefs[plant.kind].tiers[plant.tier - 1]!.attack
+    if (attack.kind === 'shot') {
+      // With nobody in reach it stays ready, so it fires on the first tick a target is there.
+      if (!shoot(world, plant, attack)) continue
+      plant.cooldown = secondsToTicks(attack.interval)
+      plant.lastAttackTick = world.tick
+      plant.lastArm = -1
+      continue
+    }
+    if (attack.kind === 'burr') {
+      if (!stickBurrs(world, plant, attack)) continue
+      plant.cooldown = secondsToTicks(attack.interval)
+      plant.lastAttackTick = world.tick
+      plant.lastArm = -1
+      continue
+    }
     if (attack.kind !== 'line' && attack.kind !== 'ring') continue
     if (!bucketed) {
       bucketInsects(world)
@@ -381,21 +396,14 @@ function plantsAttack(world: World): void {
       arm,
       reach,
       targets,
+      // A line or a ring strikes from where it stands: (x, y) is the plant's centre, and it fires no Shot.
+      x: plant.x + 0.5,
+      y: plant.y + 0.5,
+      shot: -1,
+      travel: 0,
     })
-    for (let t = 0; t < picked; t++) {
-      const insect = insects[candIndex[t]!]!
-      const dealt = Math.max(1, attack.damage - insectDefs[insect.kind].armour)
-      damage(world, insect, dealt, 'plant', tray)
-      emit(world, {
-        type: 'hit',
-        insect: insect.id,
-        plant: plant.id,
-        x: insect.x,
-        y: insect.y,
-        damage: dealt,
-        blocked: attack.damage - dealt,
-      })
-    }
+    // Only a shot carries a limp multiplier: a line or a ring hits the limping like anyone (1).
+    for (let t = 0; t < picked; t++) hit(world, insects[candIndex[t]!]!, plant.id, attack.damage, 1, tray)
   }
 }
 
@@ -508,13 +516,13 @@ function resolveDeaths(world: World): void {
   const insects = world.insects
   const defs = world.defs.insects
   const count = insects.length
-  let kept = 0
+  let dead = 0
+  // Every death is resolved before any insect leaves the list, so a hop sees the whole field. A dead
+  // insect is never live, so being listed a moment longer changes nothing it could be picked for.
   for (let i = 0; i < count; i++) {
     const insect = insects[i]!
-    if (insect.hp > 0) {
-      insects[kept++] = insect
-      continue
-    }
+    if (insect.hp > 0) continue
+    dead += 1
     const bounty = defs[insect.kind].bounty
     world.dew += bounty
     world.stats.dewEarned += bounty
@@ -531,6 +539,14 @@ function resolveDeaths(world: World): void {
       // keeps a world whose hp was edited by hand from sending a source that is none.
       source: insect.deathBy ?? 'plant',
     })
+    // A hop is resolved when its host is: two hosts dying on one tick hop in id order.
+    hopBurr(world, insect)
+  }
+  if (dead === 0) return
+  let kept = 0
+  for (let i = 0; i < count; i++) {
+    const insect = insects[i]!
+    if (insect.hp > 0) insects[kept++] = insect
   }
   insects.length = kept
 }

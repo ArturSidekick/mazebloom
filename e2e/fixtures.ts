@@ -7,7 +7,9 @@ import { TEST_DEFS, wave } from '../src/game/testkit.ts'
 import type { GameDefs, LevelDef } from '../src/sim/types.ts'
 
 export {
+  BURRS,
   CAPPED,
+  CROWD,
   DARE_DEW,
   DARE_PLANTS,
   FIRST,
@@ -17,6 +19,7 @@ export {
   PAVED,
   ROCKERY,
   SCALED,
+  SHOTS,
   TEST_DEFS,
   TEST_RULES,
   TIERS,

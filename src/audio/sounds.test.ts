@@ -4,7 +4,8 @@
  * measured by the browser suite on the sound board.
  */
 import { describe, expect, it } from 'vitest'
-import { renderSound, SOUND_IDS } from './sounds.ts'
+import { RECIPES, renderSound, SOUND_IDS } from './sounds.ts'
+import type { SoundId } from './types.ts'
 
 interface FakeSource {
   startedAt: number | null
@@ -49,6 +50,43 @@ function fakeContext(peaks: number[]) {
   }
 }
 
+interface FakeOscillator {
+  type: string
+  /** Every frequency the oscillator is set or ramped to, in Hz. */
+  freqs: number[]
+}
+
+/** The oscillators a recipe starts, with the frequencies each sweeps (at pitch 1). */
+function oscillatorsOf(id: SoundId): FakeOscillator[] {
+  const oscillators: FakeOscillator[] = []
+  const freqParam = (freqs: number[]) => ({
+    set value(v: number) {
+      freqs.push(v)
+    },
+    setValueAtTime(v: number) {
+      freqs.push(v)
+    },
+    linearRampToValueAtTime(v: number) {
+      freqs.push(v)
+    },
+    exponentialRampToValueAtTime(v: number) {
+      freqs.push(v)
+    },
+  })
+  const base = fakeContext([])
+  const ctx = {
+    ...base,
+    createOscillator() {
+      const osc = { ...base.createOscillator(), freqs: [] as number[] }
+      osc.frequency = freqParam(osc.freqs) as unknown as typeof osc.frequency
+      oscillators.push(osc)
+      return osc
+    },
+  } as unknown as BaseAudioContext
+  renderSound(ctx, {} as AudioNode, { duration: 1 } as AudioBuffer, id, 0, 1)
+  return oscillators.map((o) => ({ type: o.type, freqs: o.freqs }))
+}
+
 describe('the recipes', () => {
   it('every sound starts at least one source, at or after its start time, and stops each one', () => {
     const t = 2
@@ -67,6 +105,33 @@ describe('the recipes', () => {
       // something rises above silence, and the stated end is after the start
       expect(Math.max(...peaks), id).toBeGreaterThan(0)
       expect(end, id).toBeGreaterThan(t)
+    }
+  })
+
+  it('a pod burst is not the planting thud: no tone of it sweeps the band the place sounds thud in', () => {
+    // Regression: the burst's body was a sine falling 140 -> 55 Hz, the placeWall thud (130 -> 55 Hz)
+    // again, so a burst mid-wave could be taken for a wall being planted.
+    const thud = { lo: Infinity, hi: -Infinity }
+    for (const id of ['place', 'placeWall'] as const) {
+      for (const osc of oscillatorsOf(id)) {
+        if (osc.type !== 'sine') continue
+        thud.lo = Math.min(thud.lo, ...osc.freqs)
+        thud.hi = Math.max(thud.hi, ...osc.freqs)
+      }
+    }
+    expect(thud.hi, 'the place sounds have a sine thud to compare with').toBeGreaterThan(thud.lo)
+    for (const osc of oscillatorsOf('podBurst')) {
+      const lo = Math.min(...osc.freqs)
+      const hi = Math.max(...osc.freqs)
+      expect(hi < thud.lo || lo > thud.hi, `podBurst ${osc.type} ${lo}..${hi} Hz`).toBe(true)
+    }
+  })
+
+  it('the sounds of the four plants of slice 1 are battle sounds, short enough to stay out of the way', () => {
+    for (const id of ['pod', 'podBurst', 'dart', 'sting', 'burr', 'burrHop'] as const) {
+      expect(RECIPES[id].battle, id).toBe(true)
+      // the browser suite holds every battle sound to 400 ms; these are blows, under the lance's length
+      expect(RECIPES[id].duration, id).toBeLessThanOrEqual(RECIPES.lance.duration)
     }
   })
 })

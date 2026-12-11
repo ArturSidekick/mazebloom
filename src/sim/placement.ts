@@ -1,6 +1,15 @@
 /** Placing, growing, upgrading, selling and undoing plants, and the cells a plant covers. */
 import { secondsToTicks } from './constants.ts'
-import { DIR_X, DIR_Y, UNREACHABLE, flowIfBlocked, tracePath, type Heading } from './grid.ts'
+import {
+  DIR_X,
+  DIR_Y,
+  UNREACHABLE,
+  flowIfBlocked,
+  lineOfSight,
+  segmentCells,
+  tracePath,
+  type Heading,
+} from './grid.ts'
 import {
   TERRAIN_BUILD,
   TERRAIN_OPEN,
@@ -371,10 +380,23 @@ export function armLength(world: World, x: number, y: number, heading: Heading, 
 }
 
 /**
+ * Whether a plant on cell `from` sees cell `to` (index.ts, "Line of sight"): rocks and plants between the
+ * two block, soil, water and paving do not, and `to` itself may hold anything. Pure.
+ */
+export function sees(world: World, from: number, to: number): boolean {
+  return lineOfSight(world.cols, world.terrain, world.plantAt, TERRAIN_OPEN, from, to)
+}
+
+/**
  * The cells a `plant` of that tier standing on (x, y) could strike or slow, given the grid as it is now:
  * line: every cell of its four arms; ring: its in-bounds neighbours (8 at most); slow: every other cell
- * whose centre is within the radius; wall: none. Cells are returned whether or not they are walkable.
- * Works for an existing plant's cell and for an empty cell (a preview). Pure.
+ * whose centre is within the radius; shot: its band, and with wallsBlock only the cells it sees; burr:
+ * its band from 0; wall: none. Cells are returned whether or not they are walkable, row by row for the
+ * last four. Works for an existing plant's cell and for an empty cell (a preview). Pure.
+ *
+ * This is the one answer to "where does it reach": the battle strikes exactly the insects standing in
+ * these cells (reachOf in shots.ts builds a shot plant's mask from this function), so the lit cells of a
+ * preview are the cells where an insect is hit.
  *
  * `tier` is required, so that no caller draws the cells of tier 1 for a plant of tier 3 by leaving it
  * out: a ghost passes 1, a standing plant goes through coverageOf.
@@ -405,6 +427,14 @@ export function plantCoverage(world: World, plant: PlantId, x: number, y: number
         if ((cx - x) * (cx - x) + (cy - y) * (cy - y) <= r2) cells.push(cy * cols + cx)
       }
     }
+  } else if (attack.kind === 'shot') {
+    const band = bandCells(world, x, y, attack.minRange, attack.maxRange)
+    if (!attack.wallsBlock) return band
+    const from = y * cols + x
+    for (const cell of band) if (sees(world, from, cell)) cells.push(cell)
+  } else if (attack.kind === 'burr') {
+    // Walls never stop a burr: it is stuck on in passing, within reach of the plant itself.
+    return bandCells(world, x, y, 0, attack.range)
   }
   return cells
 }
@@ -412,4 +442,87 @@ export function plantCoverage(world: World, plant: PlantId, x: number, y: number
 /** plantCoverage for a standing plant: reads kind, cell and tier from it. Pure. */
 export function coverageOf(world: World, plant: Plant): number[] {
   return plantCoverage(world, plant.kind, plant.x, plant.y, plant.tier)
+}
+
+/**
+ * The cells of a band around (x, y), row by row: those whose whole-cell distance d from it has
+ * min <= d <= max. dx * dx + dy * dy is a whole number, so the test is exact; with min 0 the cell
+ * (x, y) itself is in the band.
+ */
+function bandCells(world: World, x: number, y: number, min: number, max: number): number[] {
+  const { cols, rows } = world
+  const min2 = min * min
+  const max2 = max * max
+  const cells: number[] = []
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
+      const d2 = (cx - x) * (cx - x) + (cy - y) * (cy - y)
+      if (min2 <= d2 && d2 <= max2) cells.push(cy * cols + cx)
+    }
+  }
+  return cells
+}
+
+/**
+ * The shape of a plant of that kind and tier on (x, y) before anything blocks it: for a shot or a burr
+ * the whole band, for a line the four arms at full range stopping only at the edge of the field, for
+ * the other kinds the same cells as plantCoverage. The renderer hatches plantBand less plantCoverage
+ * ("what walls are costing this plant"), so it never rebuilds a shape by itself. Pure.
+ */
+export function plantBand(world: World, plant: PlantId, x: number, y: number, tier: number): number[] {
+  const attack = attackOf(world.defs, plant, tier)
+  if (!isCellOf(world, x, y) || attack === null) return []
+  if (attack.kind === 'shot') return bandCells(world, x, y, attack.minRange, attack.maxRange)
+  if (attack.kind === 'burr') return bandCells(world, x, y, 0, attack.range)
+  if (attack.kind !== 'line') return plantCoverage(world, plant, x, y, tier)
+  const { cols, rows } = world
+  const cells: number[] = []
+  for (let h = 0; h < 4; h++) {
+    // The same count as armLength, with nothing but the edge to stop it.
+    for (let k = 1; k - 1 < attack.range; k++) {
+      const cx = x + DIR_X[h]! * k
+      const cy = y + DIR_Y[h]! * k
+      if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) break
+      cells.push(cy * cols + cx)
+    }
+  }
+  return cells
+}
+
+/**
+ * What a plant on (x, y) would cost the plants that need a clear line: for every standing line attacker
+ * and every wallsBlock shot plant, in id order, that would lose cells, the cells it would lose (its
+ * coverage now, less its coverage with (x, y) blocked). Empty when the cell blocks nobody. Pure.
+ *
+ * Blocking one more cell only ever takes cells away, and it takes exactly the covered cells whose
+ * segment from the plant runs through (x, y): for a line every arm cell from (x, y) outwards (a line
+ * stops before a plant), for a shot every cell that (x, y) hides (the target cell itself may hold
+ * anything, so (x, y) is not lost to a shot). So the answer is read off the coverage as it stands,
+ * without building a second grid.
+ */
+export function sightLost(world: World, x: number, y: number): { plant: number; cells: number[] }[] {
+  const out: { plant: number; cells: number[] }[] = []
+  if (!isCellOf(world, x, y)) return out
+  const cols = world.cols
+  const blocked = cellIndex(world, x, y)
+  for (const plant of world.plants) {
+    if (plant.cell === blocked) continue
+    const attack = attackOf(world.defs, plant.kind, plant.tier)
+    if (attack === null) continue
+    const line = attack.kind === 'line'
+    if (!line && !(attack.kind === 'shot' && attack.wallsBlock)) continue
+    const cells: number[] = []
+    for (const cell of coverageOf(world, plant)) {
+      if ((line && cell === blocked) || passesThrough(cols, plant.cell, cell, blocked)) cells.push(cell)
+    }
+    if (cells.length > 0) out.push({ plant: plant.id, cells })
+  }
+  return out
+}
+
+/** True when `cell` is one of the cells strictly between `from` and `to` on segmentCells(from, to). */
+function passesThrough(cols: number, from: number, to: number, cell: number): boolean {
+  const path = segmentCells(cols, from, to)
+  for (let k = 1; k < path.length - 1; k++) if (path[k] === cell) return true
+  return false
 }

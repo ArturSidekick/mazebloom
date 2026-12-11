@@ -12,10 +12,11 @@
  * Sizes and blows come from the world drawn (world.defs). What follows from them (the drawing order,
  * each species' lane width, the weakest blow) is worked out once per set of definitions, not per frame.
  */
-import { TICK_RATE } from '../sim/constants.ts'
+import { TICK_RATE, secondsToTicks } from '../sim/constants.ts'
 import { nextHeading } from '../sim/grid.ts'
+import { isLimping } from '../sim/index.ts'
 import type { Heading } from '../sim/grid.ts'
-import type { GameDefs, InsectId, SimEvent, World } from '../sim/types.ts'
+import type { GameDefs, InsectId, Plant, SimEvent, World } from '../sim/types.ts'
 import { INSECT_HALF_SPAN, drawApple, drawBurrow, drawInsect, drawPlant, drawTierPips } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import { gridToScreen, headingToScreenAngle } from './camera.ts'
@@ -38,6 +39,7 @@ import {
   newPlantPose,
   weakestHit,
   zoneRaisesBar,
+  type GridPoint,
   type LaneOffset,
 } from './pose.ts'
 import { createWallSprites } from './sprites.ts'
@@ -82,9 +84,26 @@ function strokeBars(ctx: Ctx, bars: readonly number[], h: number, edge: number):
   ctx.lineCap = 'butt'
 }
 
+/** The attack interval of `plant` at its tier, in ticks, from the world's definitions; 0 for a wall or an aura. */
+export function intervalTicks(world: World, plant: Plant): number {
+  const tier = world.defs.plants[plant.kind]?.tiers[plant.tier - 1]
+  if (!tier) return 0
+  const attack = tier.attack
+  return 'interval' in attack ? secondsToTicks(attack.interval) : 0
+}
+
+/** Who hears what entities see between two frames: a burred bug that stepped into a new cell. */
+export interface EntityHooks {
+  /** A burred insect drawn at grid point (x, y) has just entered a new cell: a husk speck drops there. */
+  speck(x: number, y: number): void
+}
+
 export interface Entities {
   reset(): void
-  /** Remembers the reach of line attacks (the world only keeps the arm) and who was just struck. */
+  /**
+   * Remembers the reach of line attacks (the world only keeps the arm), where each shot and burr went,
+   * and who was just struck.
+   */
   onEvents(events: readonly SimEvent[]): void
   drawBurrows(ctx: Ctx, world: World, cam: Camera, time: number): void
   /**
@@ -101,8 +120,13 @@ export interface Entities {
 }
 
 /** `makeCanvas` supplies the offscreen canvas for the wall frames; see sprites.ts. */
-export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Entities {
+export function createEntities(
+  makeCanvas: () => HTMLCanvasElement | null,
+  hooks: EntityHooks | null = null,
+): Entities {
   const reach = new Map<number, number>()
+  /** Where each plant's last shot or burr went (its attack's x, y), for the way it turns as it strikes. */
+  const aims = new Map<number, GridPoint>()
   /**
    * Plants whose newest pip is popping in: those just upgraded. The sim moves bornTick on an upgrade and
    * on an Undo alike, and an Undo from tier 3 to 2 keeps a pip that never left, so the pip's pop is
@@ -138,6 +162,7 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
   return {
     reset() {
       reach.clear()
+      aims.clear()
       tracks.clear()
       rising.clear()
       // A harness may retune the same definitions in place between two games.
@@ -148,7 +173,13 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
       for (let i = 0; i < events.length; i++) {
         const e = events[i]!
         if (e.type === 'attack' && e.arm >= 0) reach.set(e.plant, e.reach)
-        else if (e.type === 'upgraded') rising.add(e.plant)
+        else if (e.type === 'attack') {
+          const aim = aims.get(e.plant)
+          if (aim) {
+            aim.x = e.x
+            aim.y = e.y
+          } else aims.set(e.plant, { x: e.x, y: e.y })
+        } else if (e.type === 'upgraded') rising.add(e.plant)
         else if (e.type === 'reverted') rising.delete(e.plant)
         else if (e.type === 'hit') {
           const track = tracks.get(e.insect)
@@ -170,11 +201,12 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
 
     drawPlants(ctx, world, cam, time, dpr, still = false) {
       // 'sold' carries no plant id, so forget reaches by checking who is still there.
-      if (reach.size > world.plants.length) {
-        for (const id of reach.keys()) {
+      for (const memo of [reach, aims]) {
+        if (memo.size <= world.plants.length) continue
+        for (const id of memo.keys()) {
           let alive = false
           for (let i = 0; i < world.plants.length && !alive; i++) alive = world.plants[i]!.id === id
-          if (!alive) reach.delete(id)
+          if (!alive) memo.delete(id)
         }
       }
       let tiered = 0
@@ -185,7 +217,16 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
         if (rising.size > 0 && rising.has(plant.id) && world.tick - plant.bornTick >= popTicks) {
           rising.delete(plant.id)
         }
-        fillPlantPose(plantPose, plant, world.tick, time, cam, reach.get(plant.id) ?? 1)
+        fillPlantPose(
+          plantPose,
+          plant,
+          world.tick,
+          time,
+          cam,
+          reach.get(plant.id) ?? 1,
+          aims.get(plant.id) ?? null,
+          intervalTicks(world, plant),
+        )
         if (plant.tier > 1) tiered++
         // The strip of ready-made frames is the wall at tier 1; any other tier is drawn live.
         if (plant.kind === 'bramblet' && plant.tier === 1 && plantPose.pop >= 1 && plantPose.rooting <= 0) {
@@ -236,7 +277,8 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
         const reach = spread[kind]
         for (let i = 0; i < insects.length; i++) {
           const insect = insects[i]!
-          if (insect.kind !== kind) continue
+          // The dead are not drawn: a lost world may still list one a burr or a blow took to 0.
+          if (insect.kind !== kind || !(insect.hp > 0)) continue
           const target = headingToScreenAngle(cam, insect.heading)
           let track = tracks.get(insect.id)
           if (!track) {
@@ -252,7 +294,9 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
             }
             tracks.set(insect.id, track)
           }
-          if (track.to !== insect.to) {
+          // A burred bug drops a speck of husk for every whole cell it walks: the cost per cell, seen.
+          const stepped = track.to !== insect.to
+          if (stepped) {
             track.prev = track.heading
             track.heading = insect.heading
             track.to = insect.to
@@ -278,13 +322,16 @@ export function createEntities(makeCanvas: () => HTMLCanvasElement | null): Enti
             insect.progress,
             insect.to === world.appleCell,
           )
+          if (stepped && hooks && insect.burr > 0 && insect.hp > 0) {
+            hooks.speck(insect.x + offset.x, insect.y + offset.y)
+          }
           const p = gridToScreen(cam, insect.x + offset.x, insect.y + offset.y)
           const scale = cam.cell * emergeScale(insect.walked)
           ctx.save()
           ctx.translate(p.x, p.y)
           ctx.rotate(track.angle)
           ctx.scale(scale, scale)
-          drawInsect(ctx, kind, size, fillInsectPose(insectPose, insect, time, cam))
+          drawInsect(ctx, kind, size, fillInsectPose(insectPose, insect, time, cam, isLimping(world, insect)))
           ctx.restore()
 
           const strength = barStrength(insect.maxHp, insect.hp, track.calm, oneHit)

@@ -10,6 +10,7 @@ import {
   forEachNeighbour,
   neighbour,
   nextHeading,
+  segmentCells,
   tracePath,
   type Heading,
 } from './grid.ts'
@@ -238,6 +239,83 @@ describe('the maze rule', () => {
       }
       // The rule still lets the player build a real maze, not just a few plants.
       expect(placed).toBeGreaterThan((cols * rows) / 4)
+    }
+  })
+})
+
+describe('Segment cells', () => {
+  const COLS = 10
+  const at = (x: number, y: number) => cellIndex(COLS, x, y)
+  const xy = (cells: number[]) => cells.map((c) => [cellX(COLS, c), cellY(COLS, c)])
+
+  it('runs a straight from the first cell to the last, both included', () => {
+    expect(xy(segmentCells(COLS, at(1, 2), at(5, 2)))).toEqual([
+      [1, 2],
+      [2, 2],
+      [3, 2],
+      [4, 2],
+      [5, 2],
+    ])
+    expect(xy(segmentCells(COLS, at(3, 4), at(3, 1)))).toEqual([
+      [3, 4],
+      [3, 3],
+      [3, 2],
+      [3, 1],
+    ])
+    expect(segmentCells(COLS, at(6, 6), at(6, 6))).toEqual([at(6, 6)])
+  })
+
+  it('steps diagonally through a corner: the two cells that only touch it are not listed', () => {
+    expect(xy(segmentCells(COLS, at(0, 0), at(3, 3)))).toEqual([
+      [0, 0],
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ])
+    // Slope 1/3 from (0.5, 0.5) to (3.5, 1.5) crosses the corner (2, 1) exactly: (2, 0) and (1, 1) only touch it.
+    expect(xy(segmentCells(COLS, at(0, 0), at(3, 1)))).toEqual([
+      [0, 0],
+      [1, 0],
+      [2, 1],
+      [3, 1],
+    ])
+  })
+
+  it('follows a shallow slope cell by cell', () => {
+    // From (0.5, 0.5) to (4.5, 1.5): it crosses into row 1 at x = 2.5, the middle of column 2.
+    expect(xy(segmentCells(COLS, at(0, 0), at(4, 1)))).toEqual([
+      [0, 0],
+      [1, 0],
+      [2, 0],
+      [2, 1],
+      [3, 1],
+      [4, 1],
+    ])
+    expect(xy(segmentCells(COLS, at(0, 0), at(4, 2)))).toEqual([
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [2, 1],
+      [3, 1],
+      [3, 2],
+      [4, 2],
+    ])
+  })
+
+  it('is the same from either end, and moves one cell at a time', () => {
+    const rng = createRng(77)
+    for (let trial = 0; trial < 500; trial++) {
+      const a = nextInt(rng, COLS * 8)
+      const b = nextInt(rng, COLS * 8)
+      const forth = segmentCells(COLS, a, b)
+      expect(segmentCells(COLS, b, a)).toEqual(forth.slice().reverse())
+      expect(forth[0]).toBe(a)
+      expect(forth[forth.length - 1]).toBe(b)
+      for (let k = 1; k < forth.length; k++) {
+        const sx = Math.abs(cellX(COLS, forth[k]!) - cellX(COLS, forth[k - 1]!))
+        const sy = Math.abs(cellY(COLS, forth[k]!) - cellY(COLS, forth[k - 1]!))
+        expect(sx <= 1 && sy <= 1 && sx + sy >= 1).toBe(true)
+      }
     }
   })
 })

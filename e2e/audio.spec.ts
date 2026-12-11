@@ -1,5 +1,6 @@
 import { expect, test } from './helpers.ts'
 import type { SoundStats } from '../src/audio/sounds-page.ts'
+import type { SoundId } from '../src/audio/types.ts'
 
 /** Below this RMS a sound counts as silent. */
 const MIN_RMS = 0.002
@@ -77,6 +78,43 @@ test('every sound renders offline: audible, finite, unclipped, decayed by its du
   expect(half.peak / full.peak, 'half the volume, half the peak').toBeCloseTo(0.5, 3)
   expect(none.peak, 'volume 0 is silence').toBe(0)
   expect(errors).toEqual([])
+})
+
+/** The six sounds of the four new plants, and the MVP's blows they are held to. */
+const SHOT_AND_BURR_SOUNDS: SoundId[] = ['pod', 'podBurst', 'dart', 'sting', 'burr', 'burrHop']
+const MVP_BLOWS: SoundId[] = ['lance', 'coil', 'hit', 'hitArmour', 'pop']
+
+test('the sounds of the new plants are no louder, peakier or brighter than the MVP blows', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'offline rendering is checked on desktop only')
+  await page.goto('/dev/sounds.html')
+  await expect(page.locator('html')).toHaveAttribute('data-ready', '1')
+  const ids = await page.evaluate(() => window.mazebloomAudio?.ids ?? [])
+  expect(ids).toEqual(expect.arrayContaining([...SHOT_AND_BURR_SOUNDS, ...MVP_BLOWS]))
+
+  // A crowd fight plays these dozens of times a wave: none may stand out of the mix the MVP set. The
+  // ceiling is measured at run time, so a retuned MVP sound moves it and costs no test repair.
+  const measure = (id: SoundId) =>
+    page.evaluate(async (sid) => {
+      const audio = window.mazebloomAudio!
+      const stats = await audio.analyze(sid)
+      const timbre = await audio.analyzeTimbre(sid)
+      return { id: sid, peak: stats.peak, loudness: timbre.loudness, above3k: timbre.above3k }
+    }, id)
+  const blows = []
+  for (const id of MVP_BLOWS) blows.push(await measure(id))
+  const ceiling = {
+    peak: Math.max(...blows.map((b) => b.peak)),
+    loudness: Math.max(...blows.map((b) => b.loudness)),
+    above3k: Math.max(...blows.map((b) => b.above3k)),
+  }
+  for (const id of SHOT_AND_BURR_SOUNDS) {
+    const s = await measure(id)
+    expect(s.peak, `${id}: peak`).toBeLessThanOrEqual(ceiling.peak)
+    expect(s.loudness, `${id}: loudness`).toBeLessThanOrEqual(ceiling.loudness)
+    expect(s.above3k, `${id}: energy above 3 kHz`).toBeLessThanOrEqual(ceiling.above3k)
+  }
 })
 
 test('the live engine plays after a click and steals the oldest voice past the cap', async ({

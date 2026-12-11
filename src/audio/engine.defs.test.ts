@@ -89,6 +89,10 @@ describe('createAudio plays events by the definitions passed with them', () => {
       arm: 0,
       reach: 1,
       targets: [1],
+      x: 0.5,
+      y: 0.5,
+      shot: -1,
+      travel: 0,
     }
     const audio = createAudio()
     audio.unlock()

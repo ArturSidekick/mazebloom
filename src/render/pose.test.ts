@@ -31,6 +31,9 @@ import {
   newInsectPose,
   newPlantPose,
   plantPhase,
+  burrShare,
+  readyShare,
+  screenAngle,
   weakestHit,
   zoneRaisesBar,
 } from './pose.ts'
@@ -88,6 +91,11 @@ function insect(over: Partial<Insect> = {}): Insect {
     lane: 0,
     walked: 3,
     deathBy: null,
+    burr: 0,
+    burrHops: 0,
+    burrLeft: 0,
+    burrTotal: 0,
+    burrKind: null,
     ...over,
   }
 }
@@ -466,5 +474,57 @@ describe('the apple', () => {
     expect(fearAt(2)).toBeGreaterThan(fearAt(2.5))
     expect(fearAt(0.5)).toBe(1)
     expect(fearAt(0)).toBe(1)
+  })
+})
+
+describe('the poses of the full game', () => {
+  const flat: Camera = { cell: 40, originX: 0, originY: 0, cols: 9, rows: 9, transposed: false }
+  const turned: Camera = { ...flat, transposed: true }
+
+  it('takes an aim between two screen points, so a turned board turns it too', () => {
+    // A target one cell east on the grid: to the right on a flat board, down the screen on a turned one.
+    expect(screenAngle(flat, 1.5, 1.5, 2.5, 1.5)).toBeCloseTo(0)
+    expect(screenAngle(turned, 1.5, 1.5, 2.5, 1.5)).toBeCloseTo(Math.PI / 2)
+    expect(screenAngle(flat, 1.5, 1.5, 1.5, 1.5)).toBe(0)
+  })
+
+  it('aims a shot or a burr plant at where its blow went, a line plant along its arm', () => {
+    const pose = newPlantPose()
+    const shot = plant({ kind: 'scatterpod', lastAttackTick: 100, lastArm: -1 })
+    const aim = { x: 0.5, y: 3.5 }
+    // Straight south of it on the grid: down a flat board, right on a turned one.
+    expect(fillPlantPose(pose, shot, 102, 0, flat, 0, aim).attackAngle).toBeCloseTo(Math.PI / 2)
+    expect(fillPlantPose(pose, shot, 102, 0, turned, 0, aim).attackAngle).toBeCloseTo(0)
+    // With no aim known it strikes all the same, pointing nowhere in particular.
+    const blind = fillPlantPose(pose, shot, 102, 0, flat, 0, null)
+    expect(blind.attack).toBeGreaterThan(0)
+    expect(blind.attackAngle).toBe(0)
+  })
+
+  it('draws back while its cooldown runs: ready 0 just after a blow, 1 when it can strike again', () => {
+    expect(readyShare(0, 120)).toBe(1)
+    expect(readyShare(120, 120)).toBe(0)
+    expect(readyShare(30, 120)).toBeCloseTo(0.75)
+    expect(readyShare(500, 120)).toBe(0)
+    expect(readyShare(10, 0)).toBe(1)
+    const pose = newPlantPose()
+    expect(
+      fillPlantPose(pose, plant({ kind: 'arrowleaf', cooldown: 60 }), 50, 0, flat, 0, null, 120).ready,
+    ).toBe(0.5)
+  })
+
+  it('shrinks a burr by the wear it has left, and keeps one that never wears off whole', () => {
+    expect(burrShare(insect())).toBe(0)
+    expect(burrShare(insect({ burr: 2, burrLeft: 6, burrTotal: 12 }))).toBe(0.5)
+    expect(burrShare(insect({ burr: 2, burrLeft: -1, burrTotal: 0 }))).toBe(1)
+    expect(burrShare(insect({ burr: 2, burrLeft: 40, burrTotal: 12 }))).toBe(1)
+    const pose = newInsectPose()
+    expect(fillInsectPose(pose, insect({ burr: 2, burrLeft: 3, burrTotal: 12 }), 0, flat).burr).toBe(0.25)
+  })
+
+  it('limps only on the sim’s word', () => {
+    const pose = newInsectPose()
+    expect(fillInsectPose(pose, insect({ hp: 1 }), 0, flat).limping).toBe(false)
+    expect(fillInsectPose(pose, insect(), 0, flat, true).limping).toBe(true)
   })
 })

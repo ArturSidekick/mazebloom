@@ -198,6 +198,205 @@ export async function expectToast(page: Page, text: string): Promise<void> {
   await expect(page.locator('.mb-toast__text')).toHaveText(text)
 }
 
+/** What the frame timer keeps in the page (timeFrames). */
+interface FrameTimer {
+  on: boolean
+  costs: number[]
+  stamps: number[]
+}
+
+/**
+ * What frameCosts read: each frame callback's own time in milliseconds, and the timestamp the browser
+ * handed it. The callback is the update and the drawing; what the browser does between callbacks (style,
+ * layout, compositing) shows only in the gaps between the stamps, and a frame it never ran as a gap
+ * twice as long.
+ */
+export interface FrameTimes {
+  costs: number[]
+  stamps: number[]
+}
+
+/**
+ * Makes the page time its frames, from its first script on: an init script wraps requestAnimationFrame
+ * so that each frame callback is timed with performance.now() before and after it, which is the update
+ * and the drawing of one frame. Call it before boot(); then frameCosts() reads the times.
+ */
+export async function timeFrames(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const timer: FrameTimer = { on: false, costs: [], stamps: [] }
+    ;(window as unknown as { __frames: FrameTimer }).__frames = timer
+    const raf = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = (callback) =>
+      raf((now) => {
+        if (!timer.on) return callback(now)
+        timer.stamps.push(now)
+        const before = performance.now()
+        try {
+          callback(now)
+        } finally {
+          timer.costs.push(performance.now() - before)
+        }
+      })
+  })
+}
+
+/**
+ * Lets the page run for `seconds` and returns how long every frame of that span took, in milliseconds
+ * (the frame callbacks the browser ran, timed by timeFrames), with the browser's timestamp of each.
+ */
+export async function frameCosts(page: Page, seconds: number): Promise<FrameTimes> {
+  const started = await page.evaluate(() => {
+    const timer = (window as unknown as { __frames?: FrameTimer }).__frames
+    if (!timer) return false
+    timer.costs = []
+    timer.stamps = []
+    timer.on = true
+    return true
+  })
+  if (!started) throw new Error('the page does not time its frames: call timeFrames() before boot()')
+  await page.waitForTimeout(seconds * 1000)
+  return page.evaluate(() => {
+    const timer = (window as unknown as { __frames: FrameTimer }).__frames
+    timer.on = false
+    return { costs: timer.costs, stamps: timer.stamps }
+  })
+}
+
+/**
+ * One drawing call on the field canvas, in viewport CSS pixels (the space of cellPoint): a text with its
+ * font size, an arc or an ellipse with its centre and radius (an ellipse's larger one), a 'move' or
+ * 'line' of a path with the point it goes to, or a dab (a 'fill' or 'stroke' call) with the colour it
+ * was made in.
+ */
+export type Traced =
+  | { kind: 'text'; text: string; size: number; x: number; y: number; width: number }
+  | { kind: 'arc'; x: number; y: number; r: number }
+  | { kind: 'ellipse'; x: number; y: number; r: number }
+  | { kind: 'move'; x: number; y: number }
+  | { kind: 'line'; x: number; y: number }
+  | { kind: 'fill'; colour: string }
+  | { kind: 'stroke'; colour: string }
+
+/**
+ * Makes the page able to trace what one frame draws on the field (tracedFrame), from its first script
+ * on. The game's art is vector shapes drawn in code: a test that asks "is a number of this size drawn
+ * over that bug" reads the calls, not a guess at pixels. Off until a frame is traced, so it costs a
+ * check per call and changes nothing drawn.
+ */
+export async function traceField(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const out: unknown[] = []
+    const tracer = { on: false, out }
+    ;(window as unknown as { __trace: typeof tracer }).__trace = tracer
+    const proto = CanvasRenderingContext2D.prototype
+    /** Viewport CSS pixels of a point in the context's current space. */
+    const place = (ctx: CanvasRenderingContext2D, x: number, y: number) => {
+      const m = ctx.getTransform()
+      const box = ctx.canvas.getBoundingClientRect()
+      const ratio = ctx.canvas.width / box.width
+      return {
+        x: box.left + (m.a * x + m.c * y + m.e) / ratio,
+        y: box.top + (m.b * x + m.d * y + m.f) / ratio,
+        scale: Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) / ratio,
+      }
+    }
+    const field = (ctx: CanvasRenderingContext2D) => tracer.on && ctx.canvas.id === 'field'
+    const wrap = <K extends 'fillText' | 'arc' | 'ellipse' | 'moveTo' | 'lineTo' | 'fill' | 'stroke'>(
+      name: K,
+      note: (ctx: CanvasRenderingContext2D, args: Parameters<CanvasRenderingContext2D[K]>) => void,
+    ) => {
+      const original = proto[name] as (...args: unknown[]) => void
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        writable: true,
+        value(this: CanvasRenderingContext2D, ...args: unknown[]) {
+          if (field(this)) note(this, args as Parameters<CanvasRenderingContext2D[K]>)
+          return original.apply(this, args)
+        },
+      })
+    }
+    wrap('fillText', (ctx, [text, x, y]) => {
+      const at = place(ctx, x, y)
+      const px = Number(/(\d+(?:\.\d+)?)px/.exec(ctx.font)?.[1] ?? 0)
+      // the text's drawn width, in the context's font (the field draws text centred on its point)
+      const width = ctx.measureText(String(text)).width * at.scale
+      out.push({ kind: 'text', text, size: px * at.scale, x: at.x, y: at.y, width })
+    })
+    wrap('arc', (ctx, [x, y, r]) => {
+      const at = place(ctx, x, y)
+      out.push({ kind: 'arc', x: at.x, y: at.y, r: r * at.scale })
+    })
+    wrap('ellipse', (ctx, [x, y, rx, ry]) => {
+      const at = place(ctx, x, y)
+      out.push({ kind: 'ellipse', x: at.x, y: at.y, r: Math.max(rx, ry) * at.scale })
+    })
+    wrap('moveTo', (ctx, [x, y]) => {
+      const at = place(ctx, x, y)
+      out.push({ kind: 'move', x: at.x, y: at.y })
+    })
+    wrap('lineTo', (ctx, [x, y]) => {
+      const at = place(ctx, x, y)
+      out.push({ kind: 'line', x: at.x, y: at.y })
+    })
+    const dab = (kind: 'fill' | 'stroke') => (ctx: CanvasRenderingContext2D) => {
+      const style = kind === 'fill' ? ctx.fillStyle : ctx.strokeStyle
+      out.push({ kind, colour: typeof style === 'string' ? style : '' })
+    }
+    wrap('fill', dab('fill'))
+    wrap('stroke', dab('stroke'))
+  })
+}
+
+/** Every call the next whole frame makes on the field canvas, in order (traceField must be on). */
+export function tracedFrame(page: Page): Promise<Traced[]> {
+  return page.evaluate(
+    () =>
+      new Promise<Traced[]>((done) => {
+        const tracer = (window as unknown as { __trace?: { on: boolean; out: Traced[] } }).__trace
+        if (!tracer) throw new Error('the page does not trace its field: call traceField() before boot()')
+        // The game's loop asked for its next frame before this did, so it runs first in each frame: the
+        // tracer is switched on after one game frame and off after the next, which it records whole.
+        requestAnimationFrame(() => {
+          tracer.out.length = 0
+          tracer.on = true
+          requestAnimationFrame(() => {
+            tracer.on = false
+            done(tracer.out.splice(0))
+          })
+        })
+      }),
+  )
+}
+
+/**
+ * Where a point of the grid is on the screen (viewport CSS pixels), and the side of a cell: read from the
+ * hook's cell centres, so it holds on a board turned for a portrait screen. Grid points are as the sim
+ * gives them: the middle of cell (x, y) is (x + 0.5, y + 0.5).
+ */
+export async function gridOnScreen(page: Page): Promise<{ at(gx: number, gy: number): Point; cell: number }> {
+  const o = await cellPoint(page, 0, 0)
+  const ex = await cellPoint(page, 1, 0)
+  const ey = await cellPoint(page, 0, 1)
+  return {
+    at: (gx, gy) => ({
+      x: o.x + (ex.x - o.x) * (gx - 0.5) + (ey.x - o.x) * (gy - 0.5),
+      y: o.y + (ex.y - o.y) * (gx - 0.5) + (ey.y - o.y) * (gy - 0.5),
+    }),
+    cell: Math.hypot(ex.x - o.x, ex.y - o.y),
+  }
+}
+
+/**
+ * Pauses the game and steps it to exactly `tick` (advance() ignores the pause). The field is still drawn
+ * while paused, on the tick it stands at, but its effects do not age: a number that popped stays up.
+ */
+export async function holdAt(page: Page, tick: number): Promise<GameState> {
+  await page.evaluate(() => window.__game.setPaused(true))
+  const now = (await state(page)).tick
+  if (now > tick) throw new Error(`the game is at tick ${now}, past ${tick}`)
+  return advance(page, tick - now)
+}
+
 /** The plants standing, as 'kind@x,y', in id order. */
 export function plantList(s: GameState): string[] {
   return s.plants.map((p) => `${p.kind}@${p.x},${p.y}`)

@@ -15,7 +15,11 @@ const heard: Record<SimEvent['type'], boolean> = {
   sold: false,
   reverted: false,
   attack: false,
+  burst: false,
   hit: false,
+  burred: false,
+  burrDropped: false,
+  burrHopped: false,
   spawned: false,
   died: false,
   bite: false,
@@ -68,14 +72,25 @@ describe('events', () => {
     step(world)
     expect(take(world)).toEqual([])
 
-    // The aphid appears four cells west of the lancegrass and dies to its first thrust.
+    // The aphid appears four cells west of the lancegrass and dies to its first thrust. A line strikes
+    // from the plant's centre and fires no shot.
+    const lance = {
+      plant: 0,
+      kind: 'lancegrass',
+      tier: 1,
+      cell: 4,
+      x: 4.5,
+      y: 0.5,
+      shot: -1,
+      travel: 0,
+    } as const
     step(world, [{ type: 'call' }])
     const aphid = { x: 0.5 + 1.5 / 60, y: 0.5 }
     expect(take(world)).toEqual([
       { type: 'waveStarted', wave: 0, rush: false, bonus: 0 },
       { type: 'spawned', insect: 0, kind: 'aphid', entrance: 0 },
-      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 3, reach: 4, targets: [0] },
-      { type: 'hit', insect: 0, plant: 0, ...aphid, damage: 10, blocked: 0 },
+      { type: 'attack', ...lance, arm: 3, reach: 4, targets: [0] },
+      { type: 'hit', insect: 0, plant: 0, ...aphid, damage: 10, blocked: 0, limp: false },
       { type: 'died', insect: 0, kind: 'aphid', ...aphid, bounty: 1, source: 'plant' },
       { type: 'waveCleared', wave: 0, bonus: 12, jar: 40 },
     ])
@@ -88,8 +103,8 @@ describe('events', () => {
       { type: 'waveStarted', wave: 1, rush: false, bonus: 0 },
       { type: 'bonusUsed', bonus: 'spray', zone: 0, x: 8.5, y: 0.5, radius: 1.75, cells: [] },
       { type: 'spawned', insect: 1, kind: 'ant', entrance: 1 },
-      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 1, reach: 4, targets: [1] },
-      { type: 'hit', insect: 1, plant: 0, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0 },
+      { type: 'attack', ...lance, arm: 1, reach: 4, targets: [1] },
+      { type: 'hit', insect: 1, plant: 0, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0, limp: false },
       { type: 'chargeGained', bonus: 'spray' },
     ])
 
@@ -101,8 +116,8 @@ describe('events', () => {
     const ant = world.insects[0]!
     step(world)
     expect(take(world)).toEqual([
-      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 4, arm: 1, reach: 3, targets: [1] },
-      { type: 'hit', insect: 1, plant: 0, x: ant.x, y: 0.5, damage: 10, blocked: 0 },
+      { type: 'attack', ...lance, arm: 1, reach: 3, targets: [1] },
+      { type: 'hit', insect: 1, plant: 0, x: ant.x, y: 0.5, damage: 10, blocked: 0, limp: false },
       { type: 'died', insect: 1, kind: 'ant', x: ant.x, y: 0.5, bounty: 2, source: 'plant' },
       { type: 'waveCleared', wave: 1, bonus: 14, jar: 40 },
       { type: 'won', bitesLeft: 20 },
@@ -160,6 +175,69 @@ describe('events', () => {
       { type: 'upgraded', plant: 0, kind: 'lancegrass', cell: 4, tier: 2, cost: 40, midWave: true },
       { type: 'spawned', insect: 1, kind: 'ant', entrance: 1 },
     ])
+  })
+
+  it('a game of pods and burrs: each new event follows from the one that caused it', () => {
+    // A long top row: a tier 3 Hitchburr (burrs that hop twice) at the burrow, a Scatterpod and a
+    // Lancegrass further on, and a Shield Bug that outlives its burr.
+    const level = drawLevel(['E..................', '...................', '..................A'], {
+      plants: ['bramblet', 'lancegrass', 'scatterpod', 'hitchburr'],
+      waves: [wave('6A@0.4', '1S@0.4+3')],
+      appleBites: 100,
+    })
+    const world = createWorld(level)
+    step(world, [
+      { type: 'place', plant: 'hitchburr', x: 1, y: 1 },
+      { type: 'upgrade', x: 1, y: 1 },
+      { type: 'upgrade', x: 1, y: 1 },
+      { type: 'place', plant: 'scatterpod', x: 9, y: 2 },
+      { type: 'place', plant: 'lancegrass', x: 7, y: 1 },
+    ])
+    take(world)
+    step(world, [{ type: 'call' }])
+    const burred = new Set<number>()
+    /** Insects that died this tick carrying a burr. */
+    const fallen = new Set<number>()
+    const fired = new Map<number, number>()
+    for (let t = 0; t < 6000 && world.phase === 'wave'; t++) {
+      const events = take(world)
+      events.forEach((event, i) => {
+        const earlier = events.slice(0, i)
+        if (event.type === 'attack' && event.shot >= 0) fired.set(event.shot, world.tick - 1 + event.travel)
+        if (event.type === 'burred') {
+          // Stuck by an attack of the same tick, on an insect that carried none.
+          expect(
+            earlier.some(
+              (e) => e.type === 'attack' && e.kind === 'hitchburr' && e.targets.includes(event.insect),
+            ),
+          ).toBe(true)
+          expect(burred.has(event.insect)).toBe(false)
+          burred.add(event.insect)
+        }
+        if (event.type === 'burrDropped') {
+          expect(burred.delete(event.insect)).toBe(true)
+        }
+        if (event.type === 'burrHopped') {
+          // Only from a host that died on this tick, to an insect that carried none.
+          expect(earlier.some((e) => e.type === 'died' && e.insect === event.from)).toBe(true)
+          expect(fallen.has(event.from)).toBe(true)
+          expect(burred.has(event.to)).toBe(false)
+          burred.add(event.to)
+        }
+        if (event.type === 'died' && burred.delete(event.insect)) fallen.add(event.insect)
+        if (event.type === 'burst' && event.shot >= 0) {
+          // A landed pod: on the tick its attack said, where it was aimed.
+          expect(fired.get(event.shot)).toBe(world.tick - 1)
+          fired.delete(event.shot)
+        }
+      })
+      fallen.clear()
+      step(world)
+    }
+    take(world)
+    expect(world.phase).not.toBe('wave')
+    for (const type of ['burst', 'burred', 'burrDropped', 'burrHopped'] as const)
+      expect(heard[type], type).toBe(true)
   })
 
   it('between them, those games emitted every event type', () => {

@@ -45,6 +45,7 @@ import {
   type UiState,
 } from './screen.ts'
 import {
+  BURRS,
   CAPPED,
   createWorld,
   DARE_DEW,
@@ -53,6 +54,7 @@ import {
   LONE_ANTS,
   ONE_ANT,
   ROCKERY,
+  SHOTS,
   TEST_AREAS,
   TEST_CAMPAIGN,
   TEST_DEFS,
@@ -636,6 +638,213 @@ describe('tiers on the selection', () => {
     })
     expect(card.lines).toContain(PLANTS.lancegrass.blurb)
     expect(card.stats.length).toBeGreaterThan(0)
+  })
+})
+
+describe('the four plants of slice 1 on the selection (SHOTS, BURRS)', () => {
+  /** A world on `level` with one `kind` planted at (x, y) and raised to `tier`; the plant's id. */
+  function standing(level: LevelDef, kind: keyof typeof PLANTS, x: number, y: number, tier = 1) {
+    const world = createWorld(level, 1)
+    act(world, [{ type: 'place', plant: kind, x, y }])
+    for (let t = 1; t < tier; t++) act(world, [{ type: 'upgrade', x, y }])
+    const plant = plantAtCell(world, x, y)
+    expect(plant).toMatchObject({ kind, tier })
+    return { world, plant: plant! }
+  }
+
+  const lines = (level: LevelDef, kind: keyof typeof PLANTS, x: number, y: number, tier: number) => {
+    const { world, plant } = standing(level, kind, x, y, tier)
+    return selectionOf(world, plant, ui({ seen: TIERS_MET }), ANCHOR).stats
+  }
+
+  it('a Scatterpod: its band with the hollow, its burst and its cap, and what the next tier changes', () => {
+    expect(lines(SHOTS, 'scatterpod', 2, 0, 1)).toEqual([
+      { label: 'Damage', value: '22', next: '31' },
+      { label: 'Every', value: '2.2s', next: null },
+      { label: 'Range', value: '2 to 4.5', next: null },
+      { label: 'Splash', value: '1, up to 4 bugs', next: null },
+    ])
+    expect(lines(SHOTS, 'scatterpod', 2, 0, 2)[3]).toEqual({
+      label: 'Splash',
+      value: '1, up to 4 bugs',
+      next: '1.5, up to 6 bugs',
+    })
+  })
+
+  it('an Arrowleaf: "Range 3 to 5.5", and the reach of tier 3 beside it', () => {
+    expect(lines(SHOTS, 'arrowleaf', 2, 0, 2)).toEqual([
+      { label: 'Damage', value: '84', next: null },
+      { label: 'Every', value: '2.5s', next: null },
+      { label: 'Range', value: '3 to 5.5', next: '3 to 7' },
+    ])
+  })
+
+  it('a Duskbloom: a band from its own cell, and double to the limping, triple at tier 3', () => {
+    expect(lines(SHOTS, 'duskbloom', 2, 0, 1)).toEqual([
+      { label: 'Damage', value: '12', next: '17' },
+      { label: 'Every', value: '0.8s', next: null },
+      { label: 'Range', value: 'up to 2.5', next: null },
+      { label: 'Limping', value: 'Double', next: null },
+    ])
+    expect(lines(SHOTS, 'duskbloom', 2, 0, 2)[3]).toEqual({
+      label: 'Limping',
+      value: 'Double',
+      next: 'Triple',
+    })
+  })
+
+  it('a Hitchburr: "Burr 1 a cell for 16 cells", and the hops only where a tier has them', () => {
+    expect(lines(BURRS, 'hitchburr', 2, 0, 1)).toEqual([
+      { label: 'Burr', value: '1 a cell for 16 cells', next: '1.4 a cell for 16 cells' },
+      { label: 'Every', value: '0.8s', next: null },
+      { label: 'Reach', value: '1.5', next: null },
+    ])
+    expect(lines(BURRS, 'hitchburr', 2, 0, 2)).toEqual([
+      { label: 'Burr', value: '1.4 a cell for 16 cells', next: null },
+      { label: 'Every', value: '0.8s', next: null },
+      { label: 'Reach', value: '1.5', next: null },
+      { label: 'Hops', value: '0', next: '2' },
+    ])
+  })
+
+  it('at the top tier nothing is offered and no line names a next value', () => {
+    for (const kind of ['scatterpod', 'arrowleaf', 'duskbloom'] as const) {
+      const { world, plant } = standing(SHOTS, kind, 2, 0, 3)
+      const sel = selectionOf(world, plant, ui({ seen: TIERS_MET }), ANCHOR)
+      expect(sel.upgrade).toBeNull()
+      expect(sel.stats.length).toBeGreaterThan(0)
+      expect(sel.stats.every((l) => l.next === null)).toBe(true)
+      expect(upgradePreview(world, plant.id, ui({ seen: TIERS_MET }))).toBeNull()
+    }
+    expect(lines(BURRS, 'hitchburr', 2, 0, 3)).toContainEqual({ label: 'Hops', value: '2', next: null })
+  })
+
+  it('with no tier met, the lines stand alone', () => {
+    const { world, plant } = standing(SHOTS, 'arrowleaf', 2, 0)
+    const sel = selectionOf(world, plant, ui(), ANCHOR)
+    expect(sel.upgrade).toBeNull()
+    expect(sel.stats.every((l) => l.next === null)).toBe(true)
+  })
+
+  it('the upgrade offers the perk of the next tier, and its card holds the same lines', () => {
+    const { world, plant } = standing(SHOTS, 'duskbloom', 2, 0, 2)
+    const sel = selectionOf(world, plant, ui({ seen: TIERS_MET }), ANCHOR)
+    expect(sel.upgrade).toMatchObject({
+      toTier: 3,
+      cost: cost('duskbloom', 3),
+      perk: 'Triple to the limping',
+    })
+    const card = selectionCard(sel)
+    expect(card).toMatchObject({ title: 'Duskbloom', tag: 'Tier 2 of 3' })
+    expect(card.stats).toEqual(sel.stats)
+    expect(card.lines).toContain('Triple to the limping')
+  })
+
+  it("the next tier's outlined cells: an Arrowleaf's longer band, still stopped by the rock", () => {
+    // (1, 2) looks east along the rock's row: the rock (5, 2) hides the cells behind it at every tier
+    const { world, plant } = standing(SHOTS, 'arrowleaf', 1, 2, 2)
+    const preview = upgradePreview(world, plant.id, ui({ seen: TIERS_MET }))
+    expect(preview).toEqual(plantCoverage(world, 'arrowleaf', 1, 2, 3))
+    const now = new Set(plantCoverage(world, 'arrowleaf', 1, 2, 2))
+    expect(preview!.some((cell) => !now.has(cell))).toBe(true)
+    for (const x of [6, 7, 8]) expect(preview).not.toContain(2 * SHOTS.cols + x)
+  })
+
+  it('a Hitchburr and a Scatterpod preview the next tier as well (their cells may not move)', () => {
+    for (const [level, kind] of [
+      [BURRS, 'hitchburr'],
+      [SHOTS, 'scatterpod'],
+      [SHOTS, 'duskbloom'],
+    ] as const) {
+      const { world, plant } = standing(level, kind, 2, 0)
+      expect(upgradePreview(world, plant.id, ui({ seen: TIERS_MET }))).toEqual(
+        plantCoverage(world, kind, 2, 0, 2),
+      )
+    }
+  })
+
+  it('the tray of eight: every plant with its price and a hotkey of its own', () => {
+    const world = createWorld(SHOTS, 1)
+    const hud = playingHud(world, ui({ armed: { kind: 'plant', plant: 'arrowleaf' } }))
+    expect(hud.plants.map((p) => [p.plant, p.hotkey, p.cost, p.armed])).toEqual(
+      SHOTS.plants.map((id, i) => [id, String(i + 1), cost(id), id === 'arrowleaf']),
+    )
+    expect(hud.hint).toEqual({ title: 'Arrowleaf, Sniper', text: PLANTS.arrowleaf.blurb })
+  })
+
+  it('a new plant is worded on its arrival card and in the guide from the definitions', () => {
+    for (const id of ['scatterpod', 'hitchburr', 'arrowleaf', 'duskbloom'] as const) {
+      const card = arrivalCard({ kind: 'plant', id }, TEST_DEFS, 'new')
+      expect(card).toMatchObject({ key: `plant:${id}`, title: PLANTS[id].name, tag: PLANTS[id].role })
+      expect(card.lines).toEqual([PLANTS[id].blurb, `Plant it for ${cost(id)} dew.`])
+    }
+    expect(
+      guideView(['plant:hitchburr', 'plant:bramblet'], TEST_DEFS).groups[0]!.entries.map((e) => e.key),
+    ).toEqual(['plant:bramblet', 'plant:hitchburr'])
+  })
+
+  it('a wall grows into each new attacker of the tray, at the difference of the first tiers', () => {
+    const world = createWorld(SHOTS, 1)
+    act(world, [{ type: 'place', plant: 'bramblet', x: 2, y: 0 }])
+    const grow = selected(world, plantAtCell(world, 2, 0)!.id).grow
+    expect(grow.map((g) => [g.into, g.cost])).toEqual(
+      SHOTS.plants.filter((id) => !PLANTS[id].wall).map((id) => [id, cost(id) - cost('bramblet')]),
+    )
+  })
+
+  function selected(world: World, id: number) {
+    return playingHud(world, ui({ selected: id, selectionAnchor: ANCHOR })).selection!
+  }
+})
+
+describe('stat lines of a shot or a burr', () => {
+  const shot = {
+    kind: 'shot',
+    minRange: 0,
+    maxRange: 3,
+    damage: 10,
+    interval: 1,
+    target: 'weakest',
+    wallsBlock: true,
+  } as const
+  const burr = {
+    kind: 'burr',
+    range: 1.5,
+    interval: 1,
+    perCell: 2,
+    targets: 1,
+    target: 'toughest',
+    hops: 0,
+  } as const
+
+  it('a limp of 1 is no limp and earns no line; any other multiplier is worded', () => {
+    expect(statLines({ ...shot, limp: 1 }, null).map((l) => l.label)).toEqual(['Damage', 'Every', 'Range'])
+    expect(statLines({ ...shot, limp: 1.5 }, null)[3]).toEqual({
+      label: 'Limping',
+      value: '1.5 times',
+      next: null,
+    })
+    expect(statLines({ ...shot }, { ...shot, limp: 2 })[3]).toEqual({
+      label: 'Limping',
+      value: 'None',
+      next: 'Double',
+    })
+  })
+
+  it('a splash without a cap names no count', () => {
+    expect(statLines({ ...shot, splash: 1 }, null)[3]).toEqual({ label: 'Splash', value: '1', next: null })
+  })
+
+  it('a burr that never wears off says so by naming no wear', () => {
+    expect(statLines(burr, null)[0]).toEqual({ label: 'Burr', value: '2 a cell', next: null })
+  })
+
+  it('never more than four lines: past four, the interval gives way', () => {
+    const both = statLines({ ...shot, splash: 1, maxTargets: 3, limp: 2 }, null)
+    expect(both.map((l) => l.label)).toEqual(['Damage', 'Range', 'Splash', 'Limping'])
+    const many = statLines({ ...burr, hops: 1, targets: 3 }, null)
+    expect(many.map((l) => l.label)).toEqual(['Burr', 'Reach', 'Hops', 'Bugs'])
+    expect(many[3]).toEqual({ label: 'Bugs', value: '3', next: null })
   })
 })
 

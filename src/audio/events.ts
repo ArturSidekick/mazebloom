@@ -4,7 +4,7 @@
  * bonus sounds like follows the definitions of the world the events came from (world.defs), so a level
  * played on other numbers is heard by them.
  */
-import type { GameDefs, SimEvent } from '../sim/types.ts'
+import type { GameDefs, PlantAttack, SimEvent } from '../sim/types.ts'
 import { stepRatio } from './scale.ts'
 import type { SoundId } from './types.ts'
 
@@ -19,14 +19,34 @@ export interface SoundRequest {
 export interface EventSoundState {
   /** Time (seconds) each id last produced a request. */
   lastPlayed: Partial<Record<SoundId, number>>
+  /**
+   * Time each id last sounded a finishing blow (raised to LIMP_PITCH). A limp hit is rate-limited against
+   * these alone, so a plain hit a frame earlier cannot silence it.
+   */
+  lastRaised: Partial<Record<SoundId, number>>
   /** Scale steps the next streak pop is raised by (0..STREAK_MAX). */
   streak: number
   /** Time of the last pop that played, or -Infinity. */
   lastPopAt: number
 }
 
-/** Same id at most once per this many seconds (except PROTECTED ids). */
+/** Same id at most once per this many seconds (except PROTECTED ids and those in VOLLEY_GAP_S). */
 export const RATE_LIMIT_S = 0.04
+/**
+ * Longer gaps for the sounds of plants that fire in volleys. Twenty sighted plants on a crowd fire a
+ * shot every few ticks, and a row of Hitchburrs burrs a whole column in a breath: at the common 40 ms
+ * that is twenty-five pods or stings a second, which is a hiss, not a fight. Each gap is at least the
+ * sound's own length, so one has rung out before the next of its kind starts and a volley is heard as
+ * a quick patter of separate strikes (the sting, the shortest, still at most ten a second).
+ */
+export const VOLLEY_GAP_S: Readonly<Partial<Record<SoundId, number>>> = {
+  pod: 0.14,
+  podBurst: 0.16,
+  dart: 0.1,
+  sting: 0.1,
+  burr: 0.1,
+  burrHop: 0.14,
+}
 /** Requests per batch. PROTECTED ids count toward it but are never cut (so a flood of bites can exceed it). */
 export const BATCH_CAP = 6
 /** A pop within this many seconds of the previous one continues the streak. */
@@ -36,7 +56,26 @@ export const STREAK_MAX = 8
 /** Sounds that carry game state the player must hear: never rate-limited, never cut by the cap. */
 const PROTECTED: ReadonlySet<SoundId> = new Set<SoundId>(['bite', 'win', 'lose', 'waveStart'])
 /** Swarm sounds cut first when a batch is over the cap. */
-const EXPENDABLE: ReadonlySet<SoundId> = new Set<SoundId>(['pop', 'hit', 'hitArmour', 'dew'])
+const EXPENDABLE: ReadonlySet<SoundId> = new Set<SoundId>([
+  'pop',
+  'hit',
+  'hitArmour',
+  'dew',
+  'burr',
+  'sting',
+  'podBurst',
+])
+
+/** The smallest gap between two requests of one id, in seconds (PROTECTED ids have none). */
+export function rateLimitOf(id: SoundId): number {
+  return VOLLEY_GAP_S[id] ?? RATE_LIMIT_S
+}
+
+/**
+ * A blow on a limping insect (the limp multiplier applied) is raised a major third: four semitones,
+ * which is two steps of the shared pentatonic scale, so the finishing blow stays in tune with the rest.
+ */
+export const LIMP_PITCH = stepRatio(2)
 
 /**
  * The upgrade sound climbs with the tier it reaches: as designed for tier 2, one scale step up for tier 3
@@ -47,7 +86,7 @@ export function upgradePitch(tier: number): number {
 }
 
 export function createEventSoundState(): EventSoundState {
-  return { lastPlayed: {}, streak: 0, lastPopAt: -Infinity }
+  return { lastPlayed: {}, lastRaised: {}, streak: 0, lastPopAt: -Infinity }
 }
 
 /**
@@ -77,11 +116,21 @@ export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
       // Read at the tier the plant struck at (the event says which), never at tier 1, so the sound is
       // always that of the attack that landed. A tier the plant does not have is silent, and so is a
       // definition without tiers: it must not throw and take the rest of the batch (a bite) with it.
-      const shape = own(defs.plants, e.kind)?.tiers?.[e.tier - 1]?.attack?.kind
-      if (shape === 'line') return 'lance'
-      if (shape === 'ring') return 'coil'
+      const attack = own(defs.plants, e.kind)?.tiers?.[e.tier - 1]?.attack
+      if (attack?.kind === 'line') return 'lance'
+      if (attack?.kind === 'ring') return 'coil'
+      if (attack?.kind === 'shot') return shotSound(attack, e.travel)
+      // A burr is heard when it sticks (the 'burred' event), once per insect it lands on.
       return null
     }
+    case 'burst':
+      return 'podBurst'
+    case 'burred':
+      return 'burr'
+    case 'burrHopped':
+      return 'burrHop'
+    case 'burrDropped':
+      return null
     case 'hit':
       return e.blocked >= e.damage ? 'hitArmour' : 'hit'
     case 'died':
@@ -108,6 +157,21 @@ export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
   }
 }
 
+type ShotAttack = Extract<PlantAttack, { kind: 'shot' }>
+
+/**
+ * A shot by its shape. One that flies (the event's travel, the flight that was launched) is flung: the
+ * pod. One that lands at once with a splash is silent here, because its 'burst' on the same tick speaks
+ * for it. One that lands at once on one insect is a dart or a sting by the band it covers: a hollow
+ * band (it cannot reach close by) shoots far, a dart; a band that starts at the plant strikes near, a
+ * sting.
+ */
+function shotSound(attack: ShotAttack, travel: number): SoundId | null {
+  if (travel > 0) return 'pod'
+  if (attack.splash !== undefined && attack.splash > 0) return null
+  return attack.minRange > 0 ? 'dart' : 'sting'
+}
+
 export function eventsToSounds(
   events: readonly SimEvent[],
   state: EventSoundState,
@@ -115,18 +179,35 @@ export function eventsToSounds(
   defs: GameDefs,
 ): { requests: SoundRequest[]; state: EventSoundState } {
   const lastPlayed = { ...state.lastPlayed }
+  const lastRaised = { ...state.lastRaised }
   let streak = state.streak
   let lastPopAt = state.lastPopAt
   const picked: SoundRequest[] = []
+  /** The request each id made in this batch, so a later event of the batch can still shape it. */
+  const inBatch: Partial<Record<SoundId, SoundRequest>> = {}
 
   for (const e of events) {
     const id = soundForEvent(e, defs)
     if (id === null) continue
+    // `=== true`: a hit from an older log, without the field, is an ordinary blow.
+    const limp = e.type === 'hit' && e.limp === true
     if (!PROTECTED.has(id)) {
-      const last = lastPlayed[id]
-      if (last !== undefined && now - last < RATE_LIMIT_S) continue
+      const same = inBatch[id]
+      if (limp && same) {
+        // One hit a batch, but a finishing blow on the same tick as a plain one raises the one heard:
+        // the third must not hang on which plant the sim happened to list first.
+        same.pitch = LIMP_PITCH
+        lastRaised[id] = now
+        continue
+      }
+      // A finishing blow is held back only by finishing blows: a plain hit a frame before it must not
+      // swallow the one blow the player needs to hear. It still stamps lastPlayed below, so the next
+      // plain hit waits it out as it would any hit: at most one blow slips in between two plain ones.
+      const last = limp ? lastRaised[id] : lastPlayed[id]
+      if (last !== undefined && now - last < rateLimitOf(id)) continue
     }
     lastPlayed[id] = now
+    if (limp) lastRaised[id] = now
     let pitch = 1
     if (id === 'pop') {
       streak = now - lastPopAt <= STREAK_WINDOW_S ? Math.min(streak + 1, STREAK_MAX) : 0
@@ -134,10 +215,13 @@ export function eventsToSounds(
       pitch = stepRatio(streak)
     }
     if (e.type === 'upgraded') pitch = upgradePitch(e.tier)
-    picked.push({ id, pitch, volume: 1 })
+    if (limp) pitch = LIMP_PITCH
+    const request = { id, pitch, volume: 1 }
+    inBatch[id] = request
+    picked.push(request)
   }
 
-  return { requests: capBatch(picked), state: { lastPlayed, streak, lastPopAt } }
+  return { requests: capBatch(picked), state: { lastPlayed, lastRaised, streak, lastPopAt } }
 }
 
 /**

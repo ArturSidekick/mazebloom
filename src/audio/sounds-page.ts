@@ -7,9 +7,9 @@
  * its edges (a click is a sample far from zero where the sound starts or stops) and its pitch contour.
  */
 import { DEFS } from '../data/defs.ts'
-import type { SimEvent } from '../sim/types.ts'
+import type { PlantId, SimEvent } from '../sim/types.ts'
 import { createAudio, createMasterChain, outputLevel, VOICE_CAP } from './engine.ts'
-import { STREAK_MAX } from './events.ts'
+import { LIMP_PITCH, rateLimitOf, STREAK_MAX } from './events.ts'
 import { stepRatio } from './scale.ts'
 import { makeNoiseBuffer, RECIPES, renderSound, SOUND_IDS } from './sounds.ts'
 import type { SoundId } from './types.ts'
@@ -198,16 +198,80 @@ async function analyzeStack(
   return { peak: m.peak, allFinite: m.allFinite }
 }
 
+/** How loud and how bright one sound is, beyond its peak: the numbers that stand in for an ear. */
+export interface Timbre {
+  id: SoundId
+  pitch: number
+  /** The loudest 20 ms of the sound (RMS): what a short sound's loudness is heard as, unlike a peak. */
+  loudness: number
+  /** Share of the sound's energy above 3 kHz: the region a click or a hiss is harsh in. */
+  above3k: number
+  /** Share of the sound's energy above 6 kHz: sizzle. */
+  above6k: number
+}
+
+/** Window of `loudness`. */
+const LOUDNESS_WINDOW = Math.round(SAMPLE_RATE * 0.02)
+
+function energy(data: Float32Array): number {
+  let sum = 0
+  for (const x of data) sum += x * x
+  return sum
+}
+
+function loudestWindow(data: Float32Array): number {
+  let best = 0
+  for (let start = 0; start < data.length; start += LOUDNESS_WINDOW / 2) {
+    const part = data.subarray(start, Math.min(data.length, start + LOUDNESS_WINDOW))
+    best = Math.max(best, Math.sqrt(energy(part) / LOUDNESS_WINDOW))
+  }
+  return best
+}
+
+/** One sound rendered raw through two cascaded highpass filters at `hz` (24 dB an octave). */
+async function renderAbove(id: SoundId, pitch: number, hz: number): Promise<Float32Array> {
+  const ctx = new OfflineAudioContext(
+    1,
+    Math.ceil((RECIPES[id].duration + MARGIN) * SAMPLE_RATE),
+    SAMPLE_RATE,
+  )
+  const filters = [0, 1].map(() => {
+    const f = ctx.createBiquadFilter()
+    f.type = 'highpass'
+    f.frequency.value = hz
+    // A biquad's Q is in dB for a highpass: -3.01 dB is the Butterworth response, flat with no bump.
+    f.Q.value = -3.0103
+    return f
+  })
+  const [first, second] = filters as [BiquadFilterNode, BiquadFilterNode]
+  first.connect(second).connect(ctx.destination)
+  renderSound(ctx, first, makeNoiseBuffer(ctx), id, 0, pitch)
+  return (await ctx.startRendering()).getChannelData(0)
+}
+
+async function analyzeTimbre(id: SoundId, pitch = 1): Promise<Timbre> {
+  const raw = await render([{ id, at: 0, pitch }], null)
+  const total = Math.max(energy(raw), Number.MIN_VALUE)
+  const above3k = energy(await renderAbove(id, pitch, 3000)) / total
+  const above6k = energy(await renderAbove(id, pitch, 6000)) / total
+  return { id, pitch, loudness: loudestWindow(raw), above3k, above6k }
+}
+
 declare global {
   interface Window {
     mazebloomAudio?: {
       ids: SoundId[]
       streakMaxPitch: number
+      /** The pitch of a blow on a limping insect. */
+      limpPitch: number
       analyze: typeof analyze
       analyzeStack: typeof analyzeStack
       analyzeMaster: typeof analyzeMaster
+      analyzeTimbre: typeof analyzeTimbre
       contour: typeof contour
       stepRatio: typeof stepRatio
+      /** The smallest gap between two plays of one id in a battle (the event policy's rate limit). */
+      rateLimitOf: typeof rateLimitOf
     }
   }
 }
@@ -215,11 +279,14 @@ declare global {
 window.mazebloomAudio = {
   ids: SOUND_IDS,
   streakMaxPitch: stepRatio(STREAK_MAX),
+  limpPitch: LIMP_PITCH,
   analyze,
   analyzeStack,
   analyzeMaster,
+  analyzeTimbre,
   contour,
   stepRatio,
+  rateLimitOf,
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -260,24 +327,11 @@ document.getElementById('stars')?.addEventListener('click', () => {
 /** A scripted skirmish: [seconds from start, events in that batch]. Every plant fights at tier 1. */
 function fakeBattle(): [number, SimEvent[]][] {
   const plant = (kind: 'lancegrass' | 'coilvine'): SimEvent => ({
-    type: 'attack',
-    plant: 1,
-    kind,
-    tier: 1,
-    cell: 0,
-    arm: 1,
-    reach: 2,
-    targets: [1],
+    ...blow(kind),
+    arm: kind === 'lancegrass' ? 1 : -1,
+    reach: kind === 'lancegrass' ? 2 : 0,
   })
-  const hit = (blocked: number): SimEvent => ({
-    type: 'hit',
-    insect: 1,
-    plant: 1,
-    x: 0,
-    y: 0,
-    damage: 3,
-    blocked,
-  })
+  const hit = (blocked: number): SimEvent => struck(blocked, false)
   const upgraded = (tier: number): SimEvent => ({
     type: 'upgraded',
     plant: 3,
@@ -329,10 +383,127 @@ function fakeBattle(): [number, SimEvent[]][] {
   return script
 }
 
-document.getElementById('battle')?.addEventListener('click', () => {
+/** An attack event of a plant at tier 1 that lands at once on `targets`, nothing left in the air. */
+function blow(kind: PlantId, targets: number[] = [1]): Extract<SimEvent, { type: 'attack' }> {
+  return {
+    type: 'attack',
+    plant: 1,
+    kind,
+    tier: 1,
+    cell: 0,
+    arm: -1,
+    reach: 0,
+    targets,
+    x: 0.5,
+    y: 0.5,
+    shot: -1,
+    travel: 0,
+  }
+}
+
+/** A plant's hit landing on insect 1. */
+function struck(blocked: number, limp: boolean, damage = 3): SimEvent {
+  return { type: 'hit', insect: 1, plant: 1, x: 0, y: 0, damage, blocked, limp }
+}
+
+/** Scatterpod launches shot `id`: a 0.6 s flight, nobody hit yet. */
+function fling(id: number): SimEvent {
+  return { ...blow('scatterpod', []), x: 4.5, y: 2.5, shot: id, travel: 36 }
+}
+
+/** Shot `id` lands and bursts on `count` insects, each taking a hit. */
+function burst(id: number, count: number): SimEvent[] {
+  const targets = Array.from({ length: count }, (_, i) => i + 1)
+  return [
+    { type: 'burst', plant: 1, kind: 'scatterpod', shot: id, x: 4.5, y: 2.5, radius: 1, targets },
+    ...targets.map(() => struck(0, false, 22)),
+  ]
+}
+
+function burred(insect: number): SimEvent {
+  return { type: 'burred', insect, plant: 2, perCell: 1, hops: 2, cells: 16 }
+}
+
+/**
+ * A made-up skirmish of the four plants of slice 1: pods flung and bursting, the slow dart of an
+ * Arrowleaf, the quick stings of a Duskbloom with their hits climbing a third once a bug limps, burrs
+ * that stick, hop on a kill and wear off.
+ */
+function fakeShots(): [number, SimEvent[]][] {
+  const died = (insect: number): SimEvent => ({
+    type: 'died',
+    insect,
+    kind: 'ant',
+    x: 3,
+    y: 2,
+    bounty: 1,
+    source: 'plant',
+  })
+  const script: [number, SimEvent[]][] = [[0, [{ type: 'waveStarted', wave: 0, rush: false, bonus: 0 }]]]
+  let t = 0.8
+  for (let i = 0; i < 4; i++) {
+    script.push([t, [fling(i)]])
+    script.push([t + 0.6, burst(i, 1 + (i % 4))])
+    script.push([t + 0.3, [{ ...blow('hitchburr', [10 + i]), x: 2.5, y: 1.5 }, burred(10 + i)]])
+    t += 1.1
+  }
+  for (let i = 0; i < 3; i++) {
+    script.push([t, [{ ...blow('arrowleaf'), x: 6.5, y: 2.5 }, struck(1, false, 60)]])
+    for (let k = 0; k < 3; k++) {
+      // the sting's own bug: ordinary at first, limping from the second sting on
+      script.push([t + 0.3 + k * 0.4, [blow('duskbloom'), struck(0, k > 0, k > 0 ? 24 : 12)]])
+    }
+    t += 1.5
+  }
+  script.push([
+    t,
+    [died(10), { type: 'burrHopped', from: 10, to: 11, x0: 3, y0: 2, x1: 4, y1: 2, perCell: 1, hops: 1 }],
+  ])
+  script.push([t + 0.4, [{ type: 'burrDropped', insect: 11, x: 5, y: 2 }]])
+  script.push([t + 1, [{ type: 'waveCleared', wave: 0, bonus: 5, jar: 1 }]])
+  return script
+}
+
+/**
+ * The volleys the rate limits are for, sent the way a busy field sends them: one batch per frame.
+ * Twelve Scatterpods fling on twelve frames running; twelve bursts land the same way, four bugs each;
+ * a column of twelve bugs is burred in a breath; ten Duskblooms sting on ten frames, half on the limping.
+ */
+function volley(kind: 'pods' | 'bursts' | 'burrs' | 'stings'): [number, SimEvent[]][] {
+  const frame = 1 / 60
+  const at = (i: number) => i * frame
+  switch (kind) {
+    case 'pods':
+      return Array.from({ length: 12 }, (_, i) => [at(i), [fling(i)]])
+    case 'bursts':
+      return Array.from({ length: 12 }, (_, i) => [at(i), burst(i, 4)])
+    case 'burrs':
+      return Array.from({ length: 12 }, (_, i) => [
+        at(i),
+        [{ ...blow('hitchburr', [i]), x: 2.5, y: 1.5 }, burred(i)],
+      ])
+    case 'stings':
+      return Array.from({ length: 10 }, (_, i) => [at(i), [blow('duskbloom'), struck(0, i % 2 === 1)]])
+  }
+}
+
+/** Plays a script: a made-up battle has no world, so it is heard by the shipping definitions. */
+function playScript(script: [number, SimEvent[]][]): void {
   audio.unlock()
-  // A made-up battle has no world: it is heard by the shipping definitions.
-  for (const [at, events] of fakeBattle()) setTimeout(() => audio.onEvents(events, DEFS), at * 1000)
+  for (const [at, events] of script) setTimeout(() => audio.onEvents(events, DEFS), at * 1000)
+}
+
+document.getElementById('battle')?.addEventListener('click', () => playScript(fakeBattle()))
+document.getElementById('shots')?.addEventListener('click', () => playScript(fakeShots()))
+for (const kind of ['pods', 'bursts', 'burrs', 'stings'] as const) {
+  document.getElementById(`volley-${kind}`)?.addEventListener('click', () => playScript(volley(kind)))
+}
+
+/** A hit, then the same hit on a limping bug: the finishing blow a third higher. */
+document.getElementById('limp')?.addEventListener('click', () => {
+  audio.unlock()
+  audio.play('hit')
+  setTimeout(() => audio.play('hit', { pitch: LIMP_PITCH }), 300)
 })
 
 document.documentElement.dataset.ready = '1'

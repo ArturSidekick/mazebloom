@@ -4,9 +4,10 @@
  *
  *   dev/scene.html?scene=battle          calm | maze | battle | crowd | ghost-ok | ghost-bad |
  *                                        ghost-grow | ghost-spray | ghost-fire | ghost-dare | selected |
- *                                        bitten | hints | tiers | paving
+ *                                        bitten | hints | tiers | paving | shots | band | blinds |
+ *                                        burr-aim | burrs
  *                                        and, made to be stepped: pop | thrust | lash | death | bloom |
- *                                        ignite | gaits | upgrade | undo
+ *                                        ignite | gaits | upgrade | undo | burst | sting
  *   &freeze=1     stop time after the scene is set up, for repeatable screenshots
  *   &advance=N    frozen: then play N more frames of 1/60 s, clock, hit-stop and all, and stop again
  *   &touch=1      aim with a finger: crosshair and bubble
@@ -25,8 +26,9 @@
  * also have other waves, because no real wave puts every species on the field at once. Nothing in a
  * world is ever written by hand; scenes are reached with commands and step().
  *
- * Two things no shipping level has yet are staged the same way: tiers on a copy without the level's
- * tier cap, and paving on a copy of Rockery with flagstones laid over some of its soil (paved()).
+ * Three things no shipping level has yet are staged the same way: tiers on a copy without the level's
+ * tier cap, paving on a copy of Rockery with flagstones laid over some of its soil (paved()), and the
+ * four plants of the full game on a copy that offers all eight (armed()).
  */
 import { LEVELS, wave } from '../data/levels.ts'
 import { TICK_DT, TICK_RATE } from '../sim/constants.ts'
@@ -39,7 +41,9 @@ import {
   cloneWorld,
   createWorld,
   plantAtCell,
+  plantBand,
   plantCoverage,
+  sightLost,
   step,
   topTier,
   wouldBreakDare,
@@ -49,6 +53,7 @@ import { cellCentreToScreen, fitCamera, gridToScreen } from './camera.ts'
 import type { Camera } from './camera.ts'
 import { POP_SECONDS } from './pose.ts'
 import { createRenderer } from './renderer.ts'
+import { plantGhost } from './sceneghost.ts'
 import type { Ghost, ViewState } from './types.ts'
 
 interface Scene {
@@ -84,6 +89,34 @@ interface SceneHook {
   ground(char: string): { x: number; y: number }[]
   /** Where and on which tick insects died since the freeze, so a strip can be aimed at a death. */
   deaths: { x: number; y: number; tick: number; kind: string }[]
+  /** Pods in the air: where each lands on screen, its splash in CSS pixels and its target cap. */
+  shots(): { x: number; y: number; radius: number; pips: number }[]
+  /** Insects carrying a burr, on screen, with the share of its wear left. */
+  burred(): { x: number; y: number; left: number }[]
+  /**
+   * The cells of the selected plant's band it cannot see (plantBand less coverage) and the ones it
+   * covers, each as the screen centre of the cell with its grid place.
+   */
+  band(): { lit: SceneCell[]; hidden: SceneCell[] }
+  /** What the aimed plant would cost the sighted plants (Ghost.blinds). */
+  blinds(): SceneCell[]
+  /** Bare cells: walkable, with nothing on them and off every trail. What a mark is told apart from. */
+  bare(): SceneCell[]
+  /**
+   * The sim's own facts about the aimed or selected burr plant, raw, so a test can work out the line and
+   * the stretch from the rule and not from the trail's code: the routes it is judged on (the previewed
+   * ghost.check.routes for an aimed one, world.routes for a standing one), its coverage, its burr's
+   * wear in cells (-1: it never wears off) and the grid's width. Null when no burr plant is.
+   */
+  burr(): { routes: (number[] | null)[]; coverage: number[]; cells: number; cols: number } | null
+}
+
+/** A cell as the hook gives it: the screen centre, and its place on the grid. */
+interface SceneCell {
+  x: number
+  y: number
+  gx: number
+  gy: number
 }
 
 function level(id: string): LevelDef {
@@ -127,6 +160,23 @@ function paved(id: string, cells: readonly (readonly [number, number])[]): Level
     rows[y]![x] = '='
   }
   return { ...base, terrain: rows.map((row) => row.join('')) }
+}
+
+/** Every plant of the full game, the four of the MVP first, in the order the tray shows them. */
+const ALL_PLANTS: PlantId[] = [
+  'bramblet',
+  'lancegrass',
+  'coilvine',
+  'gumweed',
+  'scatterpod',
+  'hitchburr',
+  'arrowleaf',
+  'duskbloom',
+]
+
+/** A staged bed that offers all eight plants with no tier cap: no shipping level offers the new four yet. */
+function armed(id: string): LevelDef {
+  return { ...uncapped(id), plants: ALL_PLANTS }
 }
 
 function must(condition: boolean, what: string): void {
@@ -197,22 +247,6 @@ function raise(world: World, x: number, y: number, tier: number): void {
   must(plantAtCell(world, x, y)?.tier === tier, `the plant on (${x}, ${y}) did not reach tier ${tier}`)
   for (let i = 0; i < 12; i++) step(world)
   world.events.length = 0
-}
-
-/** The aimed plant as the shell builds it: a ghost is always tier 1, and wears the star as the sim says. */
-function plantGhost(world: World, kind: PlantId, x: number, y: number): Ghost {
-  const check = checkPlace(world, kind, x, y)
-  return {
-    kind: 'plant',
-    plant: kind,
-    x,
-    y,
-    check,
-    coverage: plantCoverage(world, kind, x, y, 1),
-    grow: false,
-    growOk: false,
-    breaksDare: check.ok && wouldBreakDare(world, { type: 'place', plant: kind, x, y }),
-  }
 }
 
 function bonusGhost(world: World, bonus: BonusId, x: number, y: number): Ghost {
@@ -372,6 +406,81 @@ function crowd(bench: boolean): Scene {
   return { world, showTrail: true, warmup: 30 }
 }
 
+/**
+ * First Furrow with the shot plants round the trail along its middle row: a Scatterpod far off on one
+ * side of the rock column, an Arrowleaf on the other (the column hides part of its band), a Duskbloom
+ * beside the trail and a Hitchburr at its start. A wave of ants with three Shield Bugs is called.
+ */
+function shotField(): World {
+  const world = createWorld({ ...armed('first-furrow'), waves: [wave('20A@0.4', '3S@2+1')] })
+  plant(world, [
+    ['scatterpod', 1, 1],
+    ['arrowleaf', 6, 1],
+    ['duskbloom', 6, 5],
+    ['hitchburr', 2, 3],
+  ])
+  act(world, [{ type: 'call' }])
+  until(world, () => world.insects.length >= 6, 'the ants never came')
+  return world
+}
+
+/**
+ * Rockery folded into one long file (foldedRockery) with a Hitchburr by each burrow: the trails run 27
+ * steps from there, longer than a burr lasts, so a second burr plant further on would add up.
+ */
+function burrField(): World {
+  const world = createWorld({
+    ...armed('rockery'),
+    waves: [wave('4S@1.6/E1', '4S@1.6+0.8/E2', '8A@0.6+3/E1', '8A@0.6+3.3/E2')],
+  })
+  foldedRockery(world)
+  plant(world, [
+    ['hitchburr', 1, 1],
+    ['hitchburr', 11, 1],
+  ])
+  return world
+}
+
+/** The cells of `cells` as the hook reports them. */
+function centres(camera: Camera, world: World, cells: readonly number[]): SceneCell[] {
+  return cells.map((c) => ({
+    ...cellCentreToScreen(camera, c),
+    gx: c % world.cols,
+    gy: Math.floor(c / world.cols),
+  }))
+}
+
+/** The raw facts of the scene's aimed or selected burr plant, for the hook's burr(). */
+function burrOf(
+  scene: Scene,
+): { routes: (number[] | null)[]; coverage: number[]; cells: number; cols: number } | null {
+  const world = scene.world
+  const ghost = scene.ghost ? scene.ghost(world) : null
+  if (ghost && ghost.kind === 'plant') {
+    const attack = world.defs.plants[ghost.plant].tiers[0]!.attack
+    if (attack.kind !== 'burr') return null
+    // A grow leaves the routes as they are; a placement is judged on the routes it would leave.
+    const routes = ghost.grow ? world.routes : ghost.check.routes
+    if (!routes) return null
+    return {
+      routes: routes.map((r) => (r ? [...r] : null)),
+      coverage: [...ghost.coverage],
+      cells: attack.cells ?? -1,
+      cols: world.cols,
+    }
+  }
+  const plant = world.plants.find((p) => p.id === scene.selectedPlant)
+  if (!plant) return null
+  const attack = world.defs.plants[plant.kind].tiers[plant.tier - 1]!.attack
+  if (attack.kind !== 'burr') return null
+  return {
+    routes: world.routes.map((r) => [...r]),
+    coverage: plantCoverage(world, plant.kind, plant.x, plant.y, plant.tier),
+    cells: attack.cells ?? -1,
+    cols: world.cols,
+  }
+}
+
 const SCENES: Record<string, (bench: boolean) => Scene> = {
   calm: () => ({ world: createWorld(level('first-furrow')), showTrail: true }),
 
@@ -454,6 +563,8 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
           coverage: plantCoverage(w, 'coilvine', 3, 3, 1),
           grow: true,
           growOk,
+          // A grow stands on a wall already there: it blinds nobody new.
+          blinds: [],
           breaksDare: growOk && wouldBreakDare(w, { type: 'grow', x: 3, y: 3, into: 'coilvine' }),
         }
       },
@@ -728,6 +839,92 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
     return { world, showTrail: false, warmup: 30 }
   },
 
+  shots: () => {
+    // Frozen with a pod in mid-flight over its closing landing ring, a Duskbloom stinging and an
+    // Arrowleaf drawing back.
+    const world = shotField()
+    const flying = (w: World): boolean =>
+      w.shots.some((shot) => {
+        const k = (w.tick - shot.launchTick) / Math.max(1, shot.landTick - shot.launchTick)
+        return k >= 0.35 && k <= 0.6
+      })
+    return { world, showTrail: true, warmup: 30, ready: flying }
+  },
+
+  burst: () => {
+    // Stops just short of a pod bursting on two bugs or more: stepped, the burst ring, a seed to each bug
+    // it hit, and their numbers.
+    const world = shotField()
+    untilBefore(world, (e) => e.type === 'burst' && e.targets.length >= 2, 33, 'no pod burst on two bugs')
+    return { world, showTrail: true, warmup: 30 }
+  },
+
+  sting: () => {
+    // Stops just short of a Duskbloom stinging a limping bug: stepped, the short flick and the larger
+    // number with its double tick.
+    const world = shotField()
+    untilBefore(world, (e) => e.type === 'hit' && e.limp, 33, 'no bug was stung while limping')
+    return { world, showTrail: true, warmup: 30 }
+  },
+
+  band: () => {
+    // An Arrowleaf selected beside the rock column, in calm: its lit cells, the cells behind the rocks
+    // hatched, and the hollow round it plainly unlit.
+    const world = createWorld(armed('first-furrow'))
+    plant(world, [
+      ['arrowleaf', 6, 1],
+      ['bramblet', 6, 3],
+    ])
+    const leaf = plantAtCell(world, 6, 1)!
+    const lit = plantCoverage(world, 'arrowleaf', 6, 1, 1)
+    const band = plantBand(world, 'arrowleaf', 6, 1, 1)
+    must(lit.length > 0, 'the Arrowleaf covers nothing')
+    must(
+      band.some((c) => !lit.includes(c)),
+      'nothing hides part of its band',
+    )
+    return { world, showTrail: true, selectedPlant: leaf.id }
+  },
+
+  blinds: () => {
+    // A wall aimed between an Arrowleaf and the trail, on the arm of a Lancegrass: the cells it would
+    // take from each are crossed out, and both plants are ringed, before the tap.
+    const world = createWorld(armed('first-furrow'))
+    plant(world, [
+      ['arrowleaf', 6, 1],
+      ['lancegrass', 8, 2],
+    ])
+    const lost = sightLost(world, 6, 2)
+    must(lost.length >= 2, 'the wall blinds fewer than two plants')
+    must(checkPlace(world, 'bramblet', 6, 2).ok, 'the wall may not be planted')
+    return { world, showTrail: true, ghost: (w) => plantGhost(w, 'bramblet', 6, 2) }
+  },
+
+  'burr-aim': () => {
+    // A third Hitchburr aimed by the second burrow's trail, a few cells in: the husk specks show how far
+    // its burrs would last, and the line under the badge says it in cells.
+    const world = burrField()
+    const [x, y] = [8, 1]
+    must(checkPlace(world, 'hitchburr', x, y).ok, 'the Hitchburr may not be planted')
+    must(plantCoverage(world, 'hitchburr', x, y, 1).length > 0, 'the Hitchburr covers nothing')
+    return { world, showTrail: true, ghost: (w) => plantGhost(w, 'hitchburr', x, y) }
+  },
+
+  burrs: () => {
+    // The fight on the folded file, frozen on a burr half worn: the hooks it has left, the specks it
+    // has shed, and the first Hitchburr selected with its line under the badge. The trail is hidden, as
+    // the shell hides it in a fight with nothing in hand: the line and the specks show all the same.
+    const world = burrField()
+    const id = plantAtCell(world, 1, 1)!.id
+    act(world, [{ type: 'call' }])
+    const worn = (w: World): boolean =>
+      w.insects.some(
+        (i) => i.burr > 0 && i.burrTotal > 0 && i.burrLeft > 0 && i.burrLeft <= i.burrTotal * 0.6,
+      )
+    until(world, () => world.insects.some((i) => i.burr > 0), 'no bug was burred')
+    return { world, showTrail: false, selectedPlant: id, warmup: 30, ready: worn }
+  },
+
   hints: () => {
     const world = createWorld(staged('twin-burrows'))
     plant(world, [
@@ -752,7 +949,16 @@ const bench = params.get('bench') === '1'
 const FROZEN_TIME = 2.3
 
 /** Scenes that restart when their fight is over, so the page never goes quiet. */
-const SCENES_THAT_FIGHT = new Set(['battle', 'crowd', 'ghost-spray', 'ghost-fire', 'ghost-dare', 'bitten'])
+const SCENES_THAT_FIGHT = new Set([
+  'battle',
+  'crowd',
+  'ghost-spray',
+  'ghost-fire',
+  'ghost-dare',
+  'bitten',
+  'shots',
+  'burrs',
+])
 
 function fit(world: World): Camera {
   const width = window.innerWidth
@@ -938,6 +1144,53 @@ function start(): void {
       get apple() {
         return cellCentreToScreen(camera, scene.world.appleCell)
       },
+      shots: () =>
+        scene.world.shots.map((shot) => ({
+          ...gridToScreen(camera, shot.x, shot.y),
+          radius: shot.splash * camera.cell,
+          pips: shot.maxTargets,
+        })),
+      burred: () =>
+        scene.world.insects
+          .filter((i) => i.burr > 0)
+          .map((i) => ({
+            ...gridToScreen(camera, i.x, i.y),
+            left: i.burrLeft < 0 || i.burrTotal <= 0 ? 1 : i.burrLeft / i.burrTotal,
+          })),
+      band: () => {
+        const world = scene.world
+        const plant = world.plants.find((p) => p.id === scene.selectedPlant)
+        if (!plant) return { lit: [], hidden: [] }
+        const lit = plantCoverage(world, plant.kind, plant.x, plant.y, plant.tier)
+        const band = plantBand(world, plant.kind, plant.x, plant.y, plant.tier)
+        return {
+          lit: centres(camera, world, lit),
+          hidden: centres(
+            camera,
+            world,
+            band.filter((c) => !lit.includes(c)),
+          ),
+        }
+      },
+      blinds: () => {
+        const ghost = scene.ghost ? scene.ghost(scene.world) : null
+        if (!ghost || ghost.kind !== 'plant') return []
+        return centres(
+          camera,
+          scene.world,
+          ghost.blinds.flatMap((b) => b.cells),
+        )
+      },
+      bare: () => {
+        const world = scene.world
+        const trail = new Set(world.routes.flat())
+        const cells: number[] = []
+        for (let c = 0; c < world.cols * world.rows; c++) {
+          if (world.walkable[c] === 1 && !trail.has(c) && c !== world.appleCell) cells.push(c)
+        }
+        return centres(camera, world, cells)
+      },
+      burr: () => burrOf(scene),
     }
     ;(window as unknown as { __scene: SceneHook }).__scene = hook
     advance(Math.max(0, Math.floor(Number(params.get('advance') ?? 0)) || 0))

@@ -38,8 +38,8 @@ function statRow(line: StatLine): HTMLElement {
         'span',
         'mb-stats__value',
         el('span', 'mb-num', line.value),
-        next ? el('span', 'mb-stats__arrow') : null,
-        next,
+        // the arrow and the value it points at never part, when the row has no room for all of it
+        next ? el('span', 'mb-stats__then', el('span', 'mb-stats__arrow'), next) : null,
       ),
     ),
   )
@@ -75,10 +75,14 @@ export function createCard(handlers: HudHandlers): CardSheet {
   const tag = el('span', 'mb-arrival__tag')
   const traits = el('span', 'mb-arrival__traits')
   const tagLine = el('p', 'mb-arrival__tagline', tag, traits)
-  const lines = el('div', 'mb-arrival__lines')
+  // The blurb, then the numbers, then the other lines (the perk on offer, the notes of the buttons):
+  // the numbers are what the card of a selected plant is opened for, so on a small screen they come
+  // into view with it, ahead of the notes.
+  const lead = el('div', 'mb-arrival__lines')
   const stats = el('ul', 'mb-stats')
+  const more = el('div', 'mb-arrival__lines mb-arrival__more')
   const also = el('ul', 'mb-also')
-  const body = scroller('mb-arrival__body', lines, stats, also)
+  const body = scroller('mb-arrival__body', lead, stats, more, also)
 
   const go = button('mb-btn mb-btn--go mb-arrival__go')
   go.addEventListener('click', () => handlers.dismissArrival())
@@ -154,7 +158,9 @@ export function createCard(handlers: HudHandlers): CardSheet {
       const nextLines = listKey(card.lines)
       if (nextLines !== linesKey) {
         linesKey = nextLines
-        lines.replaceChildren(...card.lines.map((line) => el('p', 'mb-arrival__line', line)))
+        const [blurb, ...rest] = card.lines
+        lead.replaceChildren(...(blurb === undefined ? [] : [el('p', 'mb-arrival__line', blurb)]))
+        more.replaceChildren(...rest.map((line) => el('p', 'mb-arrival__line', line)))
       }
 
       const nextStats = listKey(card.stats.map((line) => `${line.label}:${line.value}:${line.next ?? ''}`))

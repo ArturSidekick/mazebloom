@@ -20,8 +20,8 @@ export const POP_SECONDS = 0.18
  * How long each attack animation plays. The hit itself lands on the attack's tick, so the sprites strike
  * on their first frame and spend the rest holding and recovering (art/plants.ts).
  *
- * Keyed by species, like the sprites: a strike is drawn art, and only the Lancegrass and the Coilvine
- * have one. These are not unit numbers and are not read from world.defs. Two things follow for a world
+ * Keyed by species, like the sprites: a strike is drawn art. The Lancegrass thrusts, the Coilvine lashes,
+ * the Scatterpod flings, the Hitchburr throws a burr, the Arrowleaf looses and the Duskbloom flares. These are not unit numbers and are not read from world.defs. Two things follow for a world
  * on other definitions: a plant that strikes faster than its animation runs starts it afresh at each
  * blow, and a species given an attack it has no art for (a Bramblet that strikes) lands its damage with
  * no strike frame. The sound does follow the attack's shape (audio/events.ts).
@@ -31,6 +31,10 @@ export const ATTACK_SECONDS: Record<PlantId, number> = {
   lancegrass: 0.4,
   coilvine: 0.6,
   gumweed: 0,
+  scatterpod: 0.35,
+  hitchburr: 0.5,
+  arrowleaf: 0.3,
+  duskbloom: 0.25,
 }
 
 /** An insect further than this many cells from the apple does not frighten it. */
@@ -59,11 +63,21 @@ export const BAR_FADE_SECONDS = 0.3
 export const STURDY_HITS = 4
 
 export function newPlantPose(): PlantPose {
-  return { px: 0, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1 }
+  return { px: 0, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1, ready: 1 }
 }
 
 export function newInsectPose(): InsectPose {
-  return { px: 0, t: 0, walked: 0, hp: 1, slowed: false, burning: false, sprayed: false }
+  return {
+    px: 0,
+    t: 0,
+    walked: 0,
+    hp: 1,
+    slowed: false,
+    burning: false,
+    sprayed: false,
+    limping: false,
+    burr: 0,
+  }
 }
 
 export function newApplePose(): ApplePose {
@@ -75,9 +89,18 @@ export function plantPhase(id: number): number {
   return hash01(id, 7) * 12
 }
 
+/** A point of the grid, in cells: where a shot or a burr went. */
+export interface GridPoint {
+  x: number
+  y: number
+}
+
 /**
  * Fills `pose` for `plant`. `tick` is world.tick, `time` the free-running clock, `reach` the reach of
- * its last line attack (from the 'attack' event).
+ * its last line attack (from the 'attack' event). `aim` is where its last shot or burr went (the
+ * attack event's x, y), or null for a plant that strikes along an arm or all round. `interval` is its
+ * attack's interval in ticks at its tier (from world.defs), 0 for a plant that never attacks: from it
+ * and the plant's cooldown comes `ready`.
  */
 export function fillPlantPose(
   pose: PlantPose,
@@ -86,6 +109,8 @@ export function fillPlantPose(
   time: number,
   cam: Camera,
   reach: number,
+  aim: GridPoint | null = null,
+  interval = 0,
 ): PlantPose {
   pose.px = 1 / cam.cell
   pose.t = time + plantPhase(plant.id)
@@ -103,14 +128,49 @@ export function fillPlantPose(
     if (progress > 0 && progress < 1) {
       pose.attack = progress
       pose.reach = reach
-      // The Coilvine sweeps its whole ring; only a line attacker points.
+      // The Coilvine sweeps its whole ring; a line attacker points along its arm, a shot or a burr at
+      // where it went. An angle on screen is taken between two screen points: the camera decides the
+      // axes, so a turned board turns the aim with it.
       if (plant.lastArm >= 0) pose.attackAngle = headingToScreenAngle(cam, plant.lastArm as Heading)
+      else if (aim) pose.attackAngle = screenAngle(cam, plant.x + 0.5, plant.y + 0.5, aim.x, aim.y)
     }
   }
+  pose.ready = readyShare(plant.cooldown, interval)
   return pose
 }
 
-export function fillInsectPose(pose: InsectPose, insect: Insect, time: number, cam: Camera): InsectPose {
+/** The screen angle (0 = right, clockwise) from grid point (x0, y0) to (x1, y1); 0 when they meet. */
+export function screenAngle(cam: Camera, x0: number, y0: number, x1: number, y1: number): number {
+  const a = gridToScreen(cam, x0, y0)
+  const b = gridToScreen(cam, x1, y1)
+  if (a.x === b.x && a.y === b.y) return 0
+  return Math.atan2(b.y - a.y, b.x - a.x)
+}
+
+/** How far a cooldown of `cooldown` ticks out of `interval` has run: 1 = ready (or nothing to run). */
+export function readyShare(cooldown: number, interval: number): number {
+  if (!(interval > 0)) return 1
+  return Math.max(0, Math.min(1, 1 - cooldown / interval))
+}
+
+/**
+ * The share of a burr's wear still left, for drawing it shrink: 0 without a burr, 1 for one that never
+ * wears off (burrLeft -1), else burrLeft / burrTotal.
+ */
+export function burrShare(insect: Insect): number {
+  if (!(insect.burr > 0)) return 0
+  if (insect.burrLeft < 0 || !(insect.burrTotal > 0)) return 1
+  return Math.max(0, Math.min(1, insect.burrLeft / insect.burrTotal))
+}
+
+/** `limping` is the sim's own verdict (isLimping), handed in so that the rule lives in one place. */
+export function fillInsectPose(
+  pose: InsectPose,
+  insect: Insect,
+  time: number,
+  cam: Camera,
+  limping = false,
+): InsectPose {
   pose.px = 1 / cam.cell
   // Offset by id so a pack does not weave or flicker in step.
   pose.t = time + hash01(insect.id, 3) * 5
@@ -119,6 +179,8 @@ export function fillInsectPose(pose: InsectPose, insect: Insect, time: number, c
   pose.slowed = insect.slow < 1
   pose.burning = insect.inFire || insect.ablaze > 0
   pose.sprayed = insect.inSpray
+  pose.limping = limping
+  pose.burr = burrShare(insect)
   return pose
 }
 
@@ -194,13 +256,16 @@ export function laneOffset(
 /**
  * The weakest blow any of `plants` deals (a world's defs.plants), at any tier: an insect with no more
  * health than this never survives a hit, whichever plant lands it and however far that plant has grown.
+ * A shot is a blow; a burr is not (it takes a little for every cell, like a cloud).
  */
 export function weakestHit(plants: Readonly<Record<PlantId, PlantDef>>): number {
   let least = Infinity
   for (const id in plants) {
     for (const tier of plants[id as PlantId].tiers) {
       const attack = tier.attack
-      if (attack.kind === 'line' || attack.kind === 'ring') least = Math.min(least, attack.damage)
+      if (attack.kind === 'line' || attack.kind === 'ring' || attack.kind === 'shot') {
+        least = Math.min(least, attack.damage)
+      }
     }
   }
   return least

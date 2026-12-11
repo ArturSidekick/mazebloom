@@ -43,7 +43,18 @@ const arcs = (rec: Recording): Call[] => rec.calls.filter((c) => c.name === 'arc
 const num = (call: Call, i: number): number => call.args[i] as number
 
 function pose(tier: number, over: Partial<PlantPose> = {}): PlantPose {
-  return { px: 1 / 48, t: 1, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier, ...over }
+  return {
+    px: 1 / 48,
+    t: 1,
+    attack: 0,
+    attackAngle: 0,
+    reach: 0,
+    rooting: 0,
+    pop: 1,
+    tier,
+    ready: 1,
+    ...over,
+  }
 }
 
 /** A stroke as it was made: where in the recording, in which colour, how wide in the units of that moment. */
@@ -311,6 +322,25 @@ describe('a plant is drawn by its tier', () => {
     const xs = droplets(3).map((d) => Math.round(d.x * 1e6) / 1e6 + 0)
     const sorted = (list: number[]): number[] => list.toSorted((a, b) => a - b)
     expect(sorted(xs.map((x) => -x + 0))).toEqual(sorted(xs))
+  })
+
+  it('the four plants of the full game: each tier is drawn its own way, and says how in shape', () => {
+    const rec = (kind: PlantId, tier: number): Recording =>
+      drawn((ctx) => drawPlant(ctx, kind, resting(tier)))
+    for (const kind of ['scatterpod', 'hitchburr', 'arrowleaf', 'duskbloom'] as PlantId[]) {
+      const [one, two, three] = [rec(kind, 1), rec(kind, 2), rec(kind, 3)].map(shape)
+      expect(new Set([one, two, three]).size, kind).toBe(3)
+    }
+    // Scatterpod: tier 3 doubles its ring of seeds.
+    const seeds = (tier: number): number => rec('scatterpod', tier).count('ellipse')
+    expect(seeds(3)).toBeGreaterThanOrEqual(seeds(2) + 8)
+    // Hitchburr: tier 3's burrs each carry a second one.
+    const balls = (tier: number): number => arcs(rec('hitchburr', tier)).length
+    expect(balls(3)).toBe(balls(2) + 8)
+    // Duskbloom: one petal row a tier.
+    const rows = (tier: number): number => rec('duskbloom', tier).count('quadraticCurveTo')
+    expect(rows(2)).toBeGreaterThan(rows(1))
+    expect(rows(3)).toBeGreaterThan(rows(2))
   })
 
   /** The layout never sets a cell under 24 CSS px; below it a pip's floor leaves a dot no room at all. */

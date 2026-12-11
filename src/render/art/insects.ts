@@ -9,6 +9,8 @@
  */
 import type { InsectId } from '../../sim/types.ts'
 import { INSECT_ACCENT, PALETTE } from '../palette.ts'
+import { burrRadius, drawBurr } from './missiles.ts'
+import { MARK_FLOOR_PX } from './props.ts'
 import type { InsectPose } from './types.ts'
 import { TAU, circle, detailW, fill, flamePath, oval, stroke, type Ctx } from './shared.ts'
 
@@ -21,24 +23,71 @@ const HALF_WIDTH: Record<InsectId, number> = { ant: 0.17, rove: 0.11, shield: 0.
  * the trail. The renderer keeps a crowd inside the trail with it; change it with the legs below.
  */
 export const INSECT_HALF_SPAN: Record<InsectId, number> = { ant: 0.31, rove: 0.23, shield: 0.54, aphid: 0.45 }
+/** Where the rear of the shell is, in body lengths: the limp notch is cut there. */
+const REAR: Record<InsectId, number> = { ant: -0.5, rove: -0.42, shield: -0.49, aphid: -0.5 }
 
 /** Draws `kind` with a body `size` cells long (its InsectDef.size) in `pose`. */
 export function drawInsect(ctx: Ctx, kind: InsectId, size: number, pose: InsectPose): void {
   const thin = detailW(pose.px, size)
-  const phase = (pose.walked / STRIDE[kind]) * TAU
+  const even = (pose.walked / STRIDE[kind]) * TAU
+  // A limping bug hitches: its legs hurry through half the stride and drag through the other, and the
+  // body dips on the bad side once a stride. It follows `walked`, so a bug that stops stops limping.
+  const phase = pose.limping ? even + 0.75 * Math.sin(even) : even
   ctx.save()
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.scale(size, size)
   if (pose.slowed) gumStrand(ctx, pose, thin, HALF_WIDTH[kind])
+  ctx.save()
   // Woozy: a sprayed bug weaves.
   if (pose.sprayed) ctx.rotate(0.16 * Math.sin(pose.t * 6))
+  if (pose.limping) ctx.rotate(0.09 * Math.max(0, Math.sin(even)))
   if (kind === 'ant') ant(ctx, phase, thin)
   else if (kind === 'rove') rove(ctx, phase, thin)
   else if (kind === 'shield') shield(ctx, phase, thin)
   else aphid(ctx, phase, thin)
+  if (pose.limping) limpNotch(ctx, REAR[kind], HALF_WIDTH[kind], pose.px / size, thin)
+  ctx.restore()
+  if (pose.burr > 0) burrOnBack(ctx, pose, size, HALF_WIDTH[kind])
   if (pose.sprayed) sprayBeads(ctx, pose, thin, HALF_WIDTH[kind])
   if (pose.burning) flames(ctx, pose, thin, HALF_WIDTH[kind])
+  ctx.restore()
+}
+
+/**
+ * The limp mark: a notch bitten out of the rear of the shell, cut in on the left side of it. Its edges
+ * are ink and its inside straw, so it reads as a piece missing; never under the floor of a mark.
+ * `px` is a CSS pixel in body lengths.
+ */
+function limpNotch(ctx: Ctx, rear: number, half: number, px: number, thin: number): void {
+  const deep = Math.max(0.17, MARK_FLOOR_PX * px)
+  const wide = deep * 0.8
+  const y = -half * 0.35
+  ctx.beginPath()
+  ctx.moveTo(rear - 0.02, y - wide / 2)
+  ctx.lineTo(rear + deep, y)
+  ctx.lineTo(rear - 0.02, y + wide / 2)
+  ctx.closePath()
+  fill(ctx, PALETTE.strawLight)
+  ctx.beginPath()
+  ctx.moveTo(rear - 0.02, y - wide / 2)
+  ctx.lineTo(rear + deep, y)
+  ctx.lineTo(rear - 0.02, y + wide / 2)
+  stroke(ctx, PALETTE.ink, thin)
+}
+
+/**
+ * The burr, hooked on at the bug's left shoulder and hanging over its edge: beside the body, so the
+ * ink and the accent stay whole. It is drawn in cells, not in body lengths, so it keeps the floor of a
+ * mark on the smallest bug and the smallest cell, and wears its hooks away with `pose.burr`.
+ */
+function burrOnBack(ctx: Ctx, pose: InsectPose, size: number, half: number): void {
+  const px = pose.px
+  const r = burrRadius(px)
+  ctx.save()
+  ctx.translate(-0.12, -half - (r * 0.55) / size)
+  ctx.scale(1 / size, 1 / size)
+  drawBurr(ctx, px, pose.burr)
   ctx.restore()
 }
 

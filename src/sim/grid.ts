@@ -147,6 +147,117 @@ export function tracePath(
   return path
 }
 
+/**
+ * The cells the straight segment from the centre of cell `a` to the centre of cell `b` passes through,
+ * `a` first, `b` last. Whole numbers only, so it is exact and the same from either end (reversed).
+ * Where the segment passes exactly through a corner it steps diagonally: the two cells that only touch
+ * that corner are not listed, which is how a shot squeezes between two plants touching diagonally.
+ */
+export function segmentCells(cols: number, a: number, b: number): number[] {
+  const ax = a % cols
+  const ay = (a - ax) / cols
+  const bx = b % cols
+  const by = (b - bx) / cols
+  const dx = bx - ax
+  const dy = by - ay
+  const nx = dx < 0 ? -dx : dx
+  const ny = dy < 0 ? -dy : dy
+  const sx = dx < 0 ? -1 : dx > 0 ? 1 : 0
+  const sy = dy < 0 ? -1 : dy > 0 ? 1 : 0
+  let x = ax
+  let y = ay
+  let i = 0
+  let j = 0
+  const out = [a]
+  while (i < nx || j < ny) {
+    // Which border the segment crosses next: the vertical one at i + 1/2 steps (u) or the horizontal
+    // one at j + 1/2 steps (v), compared without a division. Equal means a corner.
+    let stepX: boolean
+    let stepY: boolean
+    if (j >= ny) {
+      stepX = true
+      stepY = false
+    } else if (i >= nx) {
+      stepX = false
+      stepY = true
+    } else {
+      const u = (2 * i + 1) * ny
+      const v = (2 * j + 1) * nx
+      stepX = u <= v
+      stepY = u >= v
+    }
+    if (stepX) {
+      x += sx
+      i += 1
+    }
+    if (stepY) {
+      y += sy
+      j += 1
+    }
+    out.push(y * cols + x)
+  }
+  return out
+}
+
+/**
+ * Line of sight from cell `a` to cell `b`: true when every cell of segmentCells(cols, a, b) other than
+ * `a` and `b` themselves has the `open` flag in `terrain` and holds no plant (`plantAt` < 0). `b` may
+ * hold anything, and a cell always sees itself. The same walk as segmentCells, without building the list:
+ * a sighted plant asks this for up to 124 cells at a time.
+ */
+export function lineOfSight(
+  cols: number,
+  terrain: Uint8Array,
+  plantAt: Int32Array,
+  open: number,
+  a: number,
+  b: number,
+): boolean {
+  const ax = a % cols
+  const ay = (a - ax) / cols
+  const bx = b % cols
+  const by = (b - bx) / cols
+  const dx = bx - ax
+  const dy = by - ay
+  const nx = dx < 0 ? -dx : dx
+  const ny = dy < 0 ? -dy : dy
+  const sx = dx < 0 ? -1 : dx > 0 ? 1 : 0
+  const sy = dy < 0 ? -1 : dy > 0 ? 1 : 0
+  let x = ax
+  let y = ay
+  let i = 0
+  let j = 0
+  while (i < nx || j < ny) {
+    let stepX: boolean
+    let stepY: boolean
+    if (j >= ny) {
+      stepX = true
+      stepY = false
+    } else if (i >= nx) {
+      stepX = false
+      stepY = true
+    } else {
+      const u = (2 * i + 1) * ny
+      const v = (2 * j + 1) * nx
+      stepX = u <= v
+      stepY = u >= v
+    }
+    if (stepX) {
+      x += sx
+      i += 1
+    }
+    if (stepY) {
+      y += sy
+      j += 1
+    }
+    // The last cell is the target, which may hold anything.
+    if (i >= nx && j >= ny) return true
+    const cell = y * cols + x
+    if (!(terrain[cell]! & open) || plantAt[cell]! >= 0) return false
+  }
+  return true
+}
+
 /** True when every cell in `cells` can reach the target of `flow`. */
 export function allReachable(flow: Uint16Array, cells: Iterable<number>): boolean {
   for (const c of cells) {

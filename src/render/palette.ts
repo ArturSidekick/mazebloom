@@ -26,6 +26,8 @@ export const PALETTE = {
   // sap (gumweed)
   gum: '#E7A93B',
   gumLight: '#F6D27A',
+  // burrs (hitchburr): a dry seed-head brown, on the plant, on a bug's back and dropped on the ground
+  burr: '#A07C45',
   // helpful things: bonuses, previews, selection
   teal: '#1F8A83',
   tealLight: '#5CC2B8',

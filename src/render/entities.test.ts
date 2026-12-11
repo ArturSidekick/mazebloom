@@ -244,3 +244,39 @@ function lastStroke(calls: { name: string; args: unknown[] }[], index: number): 
   }
   return ''
 }
+
+describe('a burred bug', () => {
+  /** Walks one ant through First Furrow and counts the specks it sheds and the cells it enters. */
+  function walk(burred: boolean): { specks: number; cells: number } {
+    const world = fight('1A@0.5')
+    const cam = fitCamera(world.cols, world.rows, area)
+    const fake = fakeCanvas()
+    let specks = 0
+    const entities = createEntities(() => null, { speck: () => specks++ })
+    let cells = 0
+    let last = -1
+    for (let i = 0; i < 3000 && world.phase === 'wave'; i++) {
+      step(world)
+      entities.onEvents(world.events)
+      world.events.length = 0
+      const ant = world.insects[0]
+      // The burr is set by hand: what is drawn follows the insect's numbers, whoever set them.
+      if (ant && burred) Object.assign(ant, { burr: 1, burrLeft: -1, burrTotal: 0 })
+      if (ant && ant.hp > 0 && ant.cell !== last) {
+        if (last >= 0) cells++
+        last = ant.cell
+      }
+      entities.drawInsects(fake.rec.ctx, world, cam, i / 60, 1 / 60)
+    }
+    expect(fake.rec.problems).toEqual([])
+    return { specks, cells }
+  }
+
+  it('sheds a husk speck on each cell it steps into, and a bare one sheds none', () => {
+    const burred = walk(true)
+    expect(burred.cells).toBeGreaterThan(2)
+    // Within a cell either way: the step a bug is first seen on, and the one it dies or bites on.
+    expect(Math.abs(burred.specks - burred.cells)).toBeLessThanOrEqual(1)
+    expect(walk(false).specks).toBe(0)
+  })
+})

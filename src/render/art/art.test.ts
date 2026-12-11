@@ -165,6 +165,7 @@ describe('drawPlant', () => {
                 rooting: 0,
                 pop: 1,
                 tier: 1,
+                ready: 1,
               }
               expectNoRed(
                 kind,
@@ -173,7 +174,17 @@ describe('drawPlant', () => {
             }
           }
           for (const k of UNIT) {
-            const rooting = { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: k, pop: 1, tier: 1 }
+            const rooting = {
+              px,
+              t,
+              attack: 0,
+              attackAngle: 0,
+              reach: 0,
+              rooting: k,
+              pop: 1,
+              tier: 1,
+              ready: 1,
+            }
             const popping = {
               px,
               t,
@@ -183,6 +194,7 @@ describe('drawPlant', () => {
               rooting: 0,
               pop: k,
               tier: 1,
+              ready: 1,
             }
             expectNoRed(
               kind,
@@ -209,6 +221,7 @@ describe('drawPlant', () => {
         rooting: 1.5,
         pop: -0.2,
         tier: 1,
+        ready: -0.5,
       }
       check(kind, (ctx) => drawPlant(ctx, kind, pose))
       check(kind, (ctx) => drawPlant(ctx, kind, { ...pose, attack: -1, rooting: -1, pop: 2 }))
@@ -217,7 +230,17 @@ describe('drawPlant', () => {
 
   it('keeps an idle plant to a few dozen context calls', () => {
     for (const kind of PLANT_IDS) {
-      const pose = { px: 1 / 48, t: 1, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1 }
+      const pose = {
+        px: 1 / 48,
+        t: 1,
+        attack: 0,
+        attackAngle: 0,
+        reach: 0,
+        rooting: 0,
+        pop: 1,
+        tier: 1,
+        ready: 1,
+      }
       check(kind, (ctx) => drawPlant(ctx, kind, pose), 150)
     }
   })
@@ -293,7 +316,17 @@ describe('drawInsect', () => {
           },
         },
       ) as CanvasRenderingContext2D
-      const pose = { px: 1 / 48, t: 1, walked: 1.1, hp: 1, slowed: false, burning: false, sprayed: true }
+      const pose = {
+        px: 1 / 48,
+        t: 1,
+        walked: 1.1,
+        hp: 1,
+        slowed: false,
+        burning: false,
+        sprayed: true,
+        limping: false,
+        burr: 0,
+      }
       drawInsect(ctx, kind, size(kind), pose)
       // The only spray-coloured fill is the beads, and no spray-coloured shape is as big as the body.
       expect(fills.filter((c) => c === PALETTE.spray)).toHaveLength(1)
@@ -317,6 +350,8 @@ describe('drawInsect', () => {
                 slowed: (states & 1) !== 0,
                 burning: (states & 2) !== 0,
                 sprayed: (states & 4) !== 0,
+                limping: (states & 1) !== 0,
+                burr: (states % 3) / 2,
               }
               expectNoRed(
                 kind,
@@ -330,7 +365,17 @@ describe('drawInsect', () => {
   })
 
   it('keeps a healthy insect cheap, and the aphid cheapest of all', () => {
-    const pose = { px: 1 / 48, t: 1, walked: 1.1, hp: 1, slowed: false, burning: false, sprayed: false }
+    const pose = {
+      px: 1 / 48,
+      t: 1,
+      walked: 1.1,
+      hp: 1,
+      slowed: false,
+      burning: false,
+      sprayed: false,
+      limping: false,
+      burr: 0,
+    }
     const calls = Object.fromEntries(
       INSECT_IDS.map((kind) => [
         kind,

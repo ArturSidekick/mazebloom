@@ -548,6 +548,147 @@ export const RECIPES: Record<SoundId, Recipe> = {
       tone(v, { at: 0.62, freq: note(7), attack: 0.01, decay: 0.85, peak: 0.05 })
     },
   },
+  // The four plants of slice 1. Each is told from the MVP blows by its shape, not by being louder: a
+  // lance is a long swish ending in a tink, a coil a whip-crack; these are a hollow fling, a
+  // husky puff that cracks open, a short whistle into a woody thunk, a tiny flick, a velcro catch and a springy hop.
+  pod: {
+    duration: 0.11,
+    battle: true,
+    build(v) {
+      // Scatterpod flings: a hollow cork-like "thoonk" that rises as the pod leaves, and a little air.
+      tone(v, { type: 'sine', freq: 170, to: 360, glide: 0.05, attack: 0.004, decay: 0.11, peak: 0.19 })
+      tone(v, { freq: note(-3), decay: 0.06, peak: 0.04, lowpass: 1200 })
+      noise(v, { filter: 'bandpass', freq: 600, to: 1800, q: 0.9, attack: 0.03, decay: 0.07, peak: 0.06 })
+    },
+  },
+  podBurst: {
+    duration: 0.12,
+    battle: true,
+    build(v) {
+      // The pod lands and splits: a dry crack of husk, a breathy puff that falls and darkens, then a
+      // patter of seed. No tone at all: a low sine thud is the planting sound, and a burst mid-wave must
+      // not be taken for a wall going in. Dull on purpose: four bugs may be hit under it, and the hits
+      // carry the brightness.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 1200,
+        q: 0.7,
+        attack: 0.001,
+        decay: 0.012,
+        peak: 0.4,
+        offset: 0.12,
+      })
+      noise(v, {
+        filter: 'lowpass',
+        at: 0.004,
+        freq: 1400,
+        to: 250,
+        q: 3,
+        attack: 0.01,
+        decay: 0.1,
+        peak: 0.34,
+        offset: 0.6,
+      })
+      for (const [i, at] of [0.035, 0.06, 0.09].entries()) {
+        noise(v, {
+          filter: 'bandpass',
+          at,
+          freq: 2000 + i * 300,
+          q: 1.5,
+          attack: 0.001,
+          decay: 0.012,
+          peak: 0.045 - i * 0.01,
+          offset: 0.33 + i * 0.17,
+        })
+      }
+    },
+  },
+  dart: {
+    duration: 0.1,
+    battle: true,
+    build(v) {
+      // Arrowleaf: a short, taut whistle of air and a woody thunk as the dart strikes home. Shorter and
+      // quieter than the lance's swish, and it ends low where the lance ends on a high tink.
+      noise(v, { filter: 'bandpass', freq: 1800, to: 4200, q: 1.6, attack: 0.008, decay: 0.04, peak: 0.15 })
+      tone(v, {
+        type: 'sine',
+        at: 0.045,
+        freq: 320,
+        to: 150,
+        glide: 0.03,
+        attack: 0.001,
+        decay: 0.05,
+        peak: 0.22,
+      })
+      tone(v, { at: 0.045, freq: note(5), decay: 0.03, peak: 0.05, lowpass: 2000 })
+    },
+  },
+  sting: {
+    duration: 0.03,
+    battle: true,
+    build(v) {
+      // Duskbloom: a tiny flick, the lightest blow of the set. It sits under the hit it brings, so a
+      // fast rhythm of stings is a ticking and the hits (raised a third on the limping) are the news.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 3800,
+        q: 2.5,
+        attack: 0.001,
+        decay: 0.015,
+        peak: 0.08,
+        offset: 0.85,
+      })
+      tone(v, { freq: note(8), to: note(10), glide: 0.015, attack: 0.001, decay: 0.035, peak: 0.07 })
+    },
+  },
+  burr: {
+    duration: 0.06,
+    battle: true,
+    build(v) {
+      // A burr catches: four quick velcro scratches over a soft knock, the hooks taking hold one by one.
+      tone(v, { type: 'sine', freq: 260, to: 190, glide: 0.04, attack: 0.002, decay: 0.05, peak: 0.12 })
+      for (const [i, at] of [0, 0.014, 0.028, 0.042].entries()) {
+        noise(v, {
+          filter: 'bandpass',
+          at,
+          freq: 1600 + i * 250,
+          q: 2,
+          attack: 0.001,
+          decay: 0.012,
+          peak: 0.11 - i * 0.015,
+          offset: 0.05 + i * 0.21,
+        })
+      }
+    },
+  },
+  burrHop: {
+    duration: 0.13,
+    battle: true,
+    build(v) {
+      // The burr springs to the next bug: a rising boing, then the same velcro catch, smaller, as it lands.
+      tone(v, {
+        freq: note(0),
+        to: note(7),
+        glide: 0.06,
+        attack: 0.004,
+        decay: 0.08,
+        peak: 0.1,
+        lowpass: 2500,
+      })
+      for (const [i, at] of [0.085, 0.1].entries()) {
+        noise(v, {
+          filter: 'bandpass',
+          at,
+          freq: 1800 + i * 300,
+          q: 2,
+          attack: 0.001,
+          decay: 0.012,
+          peak: 0.08 - i * 0.02,
+          offset: 0.6 + i * 0.2,
+        })
+      }
+    },
+  },
 }
 
 export const SOUND_IDS = Object.keys(RECIPES) as SoundId[]

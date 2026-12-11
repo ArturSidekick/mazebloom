@@ -18,18 +18,34 @@ import {
   type Tactics,
 } from './play.ts'
 
-const KINDS: Record<string, PlantId> = { B: 'bramblet', L: 'lancegrass', C: 'coilvine', G: 'gumweed' }
+// One letter per plant kind. Typed by kind, so a kind added to PlantId fails to compile until it has one.
+const CODES: Record<PlantId, string> = {
+  bramblet: 'B',
+  lancegrass: 'L',
+  coilvine: 'C',
+  gumweed: 'G',
+  scatterpod: 'S',
+  hitchburr: 'H',
+  arrowleaf: 'A',
+  duskbloom: 'D',
+}
+const KINDS: Record<string, PlantId> = Object.fromEntries(
+  Object.entries(CODES).map(([kind, code]) => [code, kind as PlantId]),
+)
+const LETTERS = Object.values(CODES).join('')
+const PURCHASE = new RegExp(`^([${LETTERS}]|-|\\^)?(\\d+),(\\d+)(?:>([${LETTERS}]))?$`)
 
 /**
  * Compact purchase notation, in the spirit of the wave notation:
  *
- *   'L3,5'    plant a Lancegrass on cell (3, 5)      (B Bramblet, L Lancegrass, C Coilvine, G Gumweed)
- *   '4,4>L'   grow the Bramblet on (4, 4) into a Lancegrass
+ *   'L3,5'    plant a Lancegrass on cell (3, 5)      (B Bramblet, L Lancegrass, C Coilvine, G Gumweed,
+ *                                                     S Scatterpod, H Hitchburr, A Arrowleaf, D Duskbloom)
+ *   '4,4>L'   grow the Bramblet on (4, 4) into a Lancegrass (any letter; the sim says which it accepts)
  *   '^4,4'    raise the plant on (4, 4) by one tier
  *   '-4,4'    sell the plant on (4, 4)
  */
 export function purchase(text: string): Purchase {
-  const m = /^([BLCG]|-|\^)?(\d+),(\d+)(?:>([LCG]))?$/.exec(text)
+  const m = PURCHASE.exec(text)
   if (!m) throw new Error(`bad purchase "${text}"`)
   const x = Number(m[2])
   const y = Number(m[3])
@@ -40,8 +56,6 @@ export function purchase(text: string): Purchase {
   if (m[1] !== undefined) return { type: 'place', plant: KINDS[m[1]]!, x, y }
   throw new Error(`bad purchase "${text}"`)
 }
-
-const CODES: Record<PlantId, string> = { bramblet: 'B', lancegrass: 'L', coilvine: 'C', gumweed: 'G' }
 
 /** One purchase back in the notation of purchase(). */
 export function purchaseNotation(p: Purchase): string {
@@ -214,7 +228,7 @@ export interface FoundGame {
   /**
    * hashWorld of the final world. It also goes stale when a slice widens hashWorld with no change in
    * play: that slice records the new hash once, and only for a sample whose bites, waves, dew spent,
-   * drops made and event log are those of the commit before (slice 0 did so for every record here).
+   * drops made and event log are those of the commit before (slices 0 and 1 did so for every record here).
    */
   hash: number
 }
@@ -378,7 +392,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
       routes: [8],
       script: script('noMaze (search)', ['L3,0 L2,7 L2,2 L1,2 L7,0 L5,7 L6,6']),
       tactics: { midWave: true, drops: drops('S2@657:4,3 S3@266:2,4 S4@285:4,5') },
-      found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 1058620727 },
+      found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 4226105659 },
     },
     exploits: [
       {
@@ -386,14 +400,14 @@ export const BUILDS: Record<string, LevelBuilds> = {
         routes: [8],
         script: script('noMaze (hunt 409)', ['L1,2 L3,0 L6,0 L5,7 L5,3 L6,7 L2,8 L7,6']),
         tactics: { midWave: true, drops: drops('S2@529:1,4 S3@290:5,4 S4@325:5,5') },
-        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 4248440025 },
+        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 4210412365 },
       },
       {
         kind: 'noMaze',
         routes: [8],
         script: script('noMaze (search, calm only)', ['L7,7 L3,6 L3,3 L1,6 L2,0']),
         tactics: { drops: drops('S2@431:2,4 S3@327:4,4 S4@331:5,3') },
-        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 530389322 },
+        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 2747136174 },
       },
     ],
     wallsFound: {
@@ -403,7 +417,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
         'B1,6 B5,8 B5,1 B0,5 B6,5 B3,0 B7,6 B0,7 B0,1 B6,3 B3,5 B0,6 B6,7 B7,8 B3,7 B6,1 B8,5 B4,8 B2,3 B2,5 B2,8 B2,1 B6,4 B2,4',
       ]),
       tactics: { drops: drops('S2@820:4,3 S3@261:2,3') },
-      found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 911379104 },
+      found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 3351930724 },
     },
     wallExploits: [
       {
@@ -413,7 +427,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           'B5,8 B1,0 B8,7 B8,0 B6,3 B1,3 B1,2 B8,5 B1,4 B7,1 B0,5 B4,8 B8,1 B5,6 B6,2 B5,2 B3,1 B1,8 B3,2',
         ]),
         tactics: { drops: drops('S2@685:1,1 S3@321:1,2') },
-        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 2677419230 },
+        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 2, hash: 2063935226 },
       },
     ],
     reasonable: {
@@ -467,7 +481,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
       routes: [13, 13],
       script: script('noMaze (search)', ['L7,5 C9,2 C9,6 C2,0 L8,4 L7,3 C7,8 L3,2 C2,8 L1,4 C8,8 L2,2 L0,3']),
       tactics: { midWave: true, rushBelow: 3, drops: drops('F2@269:4,8 F4@510:4,7 S5@700:8,7 S7@312:3,7') },
-      found: { won: true, bitesLeft: 1, lostInWave: -1, dropsMade: 4, hash: 3363339974 },
+      found: { won: true, bitesLeft: 1, lostInWave: -1, dropsMade: 4, hash: 915257814 },
     },
     exploits: [
       {
@@ -481,21 +495,21 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 1,
           drops: drops('F2@547:9,6 F4@811:10,4 S5@151:2,8 S7@428:4,7'),
         },
-        found: { won: false, bitesLeft: 0, lostInWave: 5, dropsMade: 3, hash: 3907716152 },
+        found: { won: false, bitesLeft: 0, lostInWave: 5, dropsMade: 3, hash: 3523739192 },
       },
       {
         kind: 'noMaze',
         routes: [13, 13],
         script: script('noMaze (hunt 805)', ['L7,4 C9,2 C9,6 L8,3 C2,2 L7,5 C5,8 L4,8 C1,0']),
         tactics: { drops: drops('F2@359:5,7 F4@835:10,5 S5@701:9,6 S7@511:5,1') },
-        found: { won: false, bitesLeft: 0, lostInWave: 5, dropsMade: 3, hash: 3110506847 },
+        found: { won: false, bitesLeft: 0, lostInWave: 5, dropsMade: 3, hash: 3945586727 },
       },
       {
         kind: 'noMaze',
         routes: [13, 13],
         script: script('noMaze (search, calm only)', ['C9,2 L7,4 C9,6 C1,0 L7,5 C8,8 L4,2 C1,8 L3,0']),
         tactics: { drops: drops('S3@482:4,7 F4@608:6,7 S5@763:9,6 S7@519:7,7') },
-        found: { won: false, bitesLeft: 0, lostInWave: 4, dropsMade: 3, hash: 1413262079 },
+        found: { won: false, bitesLeft: 0, lostInWave: 4, dropsMade: 3, hash: 135537143 },
       },
       // The second hunt, on the data of round 2 (its drops are timed on this data, so it stands as it
       // was found): the list that broke the old line of 6, with what it did then. Left to a bonus
@@ -511,7 +525,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 2,
           drops: drops('F3@709:5,1 F4@827:10,4 S5@313:3,1 S7@498:7,2'),
         },
-        found: { won: true, bitesLeft: 7, lostInWave: -1, dropsMade: 4, hash: 3203190217 },
+        found: { won: true, bitesLeft: 7, lostInWave: -1, dropsMade: 4, hash: 1242554617 },
       },
     ],
     wallsFound: {
@@ -521,7 +535,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
         'B3,2 B8,1 B8,5 B7,1 B7,4 B5,0 B8,8 B0,0 B10,2 B2,3 B6,7 B6,1 B2,1 B3,5 B0,6 B1,8 B9,5 B8,3 B3,0 B1,4 B8,7 B5,1 B6,8 B4,1 B2,7 B0,8 B10,6 B7,0',
       ]),
       tactics: { drops: drops('S3@482:5,3 F3@1007:5,2') },
-      found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 1534773185 },
+      found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 2565111201 },
     },
     wallExploits: [
       {
@@ -531,7 +545,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           'B9,7 B5,0 B8,1 B10,6 B3,3 B10,1 B5,1 B1,6 B4,2 B1,2 B3,6 B9,4 B3,5 B2,8 B2,2 B8,3 B3,7 B1,1 B3,0 B1,4 B8,8 B1,3',
         ]),
         tactics: { drops: drops('S3@422:3,5 F3@953:5,5') },
-        found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 4134044174 },
+        found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 1692120070 },
       },
     ],
     // The cheapest maze found that keeps 19 bites without bonuses (5 searches from reasonable and
@@ -683,7 +697,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
         rushBelow: 3,
         drops: drops('F2@493:12,6 F4@748:12,9 S5@1104:11,2 S7@507:0,5'),
       },
-      found: { won: false, bitesLeft: 0, lostInWave: 4, dropsMade: 3, hash: 2919520969 },
+      found: { won: false, bitesLeft: 0, lostInWave: 4, dropsMade: 3, hash: 2067340357 },
     },
     exploits: [
       {
@@ -697,7 +711,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 3,
           drops: drops('F2@783:9,9 S4@718:11,8 F5@530:0,5 S7@603:1,6'),
         },
-        found: { won: false, bitesLeft: 0, lostInWave: 5, dropsMade: 3, hash: 1725148821 },
+        found: { won: false, bitesLeft: 0, lostInWave: 5, dropsMade: 3, hash: 1564050693 },
       },
       {
         kind: 'noMaze',
@@ -706,7 +720,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           'L2,5 L8,5 L3,6 G11,6 L10,7 C1,8 C11,8 C9,8 L1,3 L4,2 C3,8 L11,4 L10,0 G1,7 C11,2 L3,0 C2,8',
         ]),
         tactics: { midWave: true, drops: drops('F4@545:12,7 F5@499:0,3 S6@1658:1,8 S8@940:12,6') },
-        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 0, hash: 3129257049 },
+        found: { won: false, bitesLeft: 0, lostInWave: 2, dropsMade: 0, hash: 3731247105 },
       },
       {
         kind: 'noMaze',
@@ -715,7 +729,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           'L4,5 L8,8 L3,7 L9,5 L11,7 C1,8 G1,6 L1,4 C3,8 C4,8 L10,5 G11,6 C11,5',
         ]),
         tactics: { drops: drops('F2@832:8,9 F5@421:0,5 F7@1172:12,5 S8@426:12,4') },
-        found: { won: false, bitesLeft: 0, lostInWave: 3, dropsMade: 1, hash: 97302345 },
+        found: { won: false, bitesLeft: 0, lostInWave: 3, dropsMade: 1, hash: 14431797 },
       },
       // The second hunt, on the data of round 2 (drops timed on this data, each as it was found): the
       // four lists that broke the old line of 8, each with what it did then. Left to a bonus policy
@@ -731,7 +745,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 1,
           drops: drops('F1@309:0,6 F4@707:12,9 S5@485:0,6 S7@321:0,2'),
         },
-        found: { won: true, bitesLeft: 10, lostInWave: -1, dropsMade: 4, hash: 2797454213 },
+        found: { won: true, bitesLeft: 10, lostInWave: -1, dropsMade: 4, hash: 4250273397 },
       },
       {
         kind: 'noMaze',
@@ -744,7 +758,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 1,
           drops: drops('F1@137:0,3 F4@653:12,9 S5@503:0,6 S7@255:1,1'),
         },
-        found: { won: true, bitesLeft: 10, lostInWave: -1, dropsMade: 4, hash: 3723457542 },
+        found: { won: true, bitesLeft: 10, lostInWave: -1, dropsMade: 4, hash: 2967947222 },
       },
       {
         kind: 'noMaze',
@@ -757,7 +771,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 2,
           drops: drops('F1@269:0,6 F4@673:12,9 S5@448:0,5 S7@1325:4,9'),
         },
-        found: { won: true, bitesLeft: 9, lostInWave: -1, dropsMade: 4, hash: 774175279 },
+        found: { won: true, bitesLeft: 9, lostInWave: -1, dropsMade: 4, hash: 521285007 },
       },
       {
         kind: 'noMaze',
@@ -770,7 +784,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           rushBelow: 2,
           drops: drops('F1@413:0,8 F4@643:12,8 S5@466:1,5 S7@403:1,5'),
         },
-        found: { won: true, bitesLeft: 9, lostInWave: -1, dropsMade: 4, hash: 2316720008 },
+        found: { won: true, bitesLeft: 9, lostInWave: -1, dropsMade: 4, hash: 2701319544 },
       },
     ],
     wallsFound: {
@@ -780,7 +794,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
         'B1,1 B4,8 B7,4 B1,6 B10,4 B12,7 B9,6 B1,4 B1,3 B2,9 B9,2 B7,0 B11,8 B2,6 B7,2 B2,4 B5,3 B12,6 B5,7 B6,0 B4,5 B12,2 B0,2 B7,7 B6,3 B12,5 B5,9 B10,5 B1,9 B4,2 B5,2 B8,8 B11,7 B6,5 B2,5',
       ]),
       tactics: { drops: drops('S3@217:4,0 F3@1233:11,6') },
-      found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 4117729478 },
+      found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 69536806 },
     },
     wallExploits: [
       {
@@ -790,7 +804,7 @@ export const BUILDS: Record<string, LevelBuilds> = {
           'B12,1 B8,1 B3,0 B9,9 B6,4 B11,8 B7,7 B5,6 B10,0 B1,1 B11,5 B6,6 B10,4 B5,0 B1,8 B2,7 B4,4 B7,5 B5,1 B5,7 B1,5 B3,9 B4,8 B9,5 B3,8 B4,6 B0,4 B8,7 B9,4 B11,9 B9,6 B9,0 B10,2 B6,3 B6,0 B6,7 B7,4 B5,9 B4,2 B0,8 B12,7 B7,0',
         ]),
         tactics: { drops: drops('S3@981:11,4 F3@1167:9,3') },
-        found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 1420846474 },
+        found: { won: false, bitesLeft: 0, lostInWave: 1, dropsMade: 0, hash: 1647389258 },
       },
     ],
     // The cheapest maze found that keeps 19 bites without bonuses (5 searches). It is cheaper than the

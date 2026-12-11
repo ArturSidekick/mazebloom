@@ -118,7 +118,8 @@ export interface ResultMeta {
   opened: string | null
 }
 
-export const PLANT_HOTKEYS = ['1', '2', '3', '4'] as const
+/** One digit per tray slot: a tray holds up to eight plants. */
+export const PLANT_HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8'] as const
 export const BONUS_HOTKEYS = ['Q', 'W'] as const
 
 export const NO_STARS: StarSet = { win: false, crisp: false, dare: false }
@@ -499,13 +500,90 @@ function callButton(world: World, dare: boolean): PlayingHud['call'] {
 
 // --- the selection ------------------------------------------------------------------------------------
 
-/** "Damage 14", "Reach 4"...: a plant's numbers at one attack, with the other attack's where it differs. */
+/** SelectionInfo.stats and the selection's card hold at most this many lines. */
+export const MAX_STAT_LINES = 4
+
+type ShotAttack = Extract<PlantAttack, { kind: 'shot' }>
+type BurrAttack = Extract<PlantAttack, { kind: 'burr' }>
+
+const line = (label: string, a: number, b: number | undefined, unit = ''): StatLine => ({
+  label,
+  value: `${a}${unit}`,
+  next: b === undefined || b === a ? null : `${b}${unit}`,
+})
+
+/** A line worded rather than counted ("3 to 5.5"), with the other attack's words where they differ. */
+const words = (label: string, now: string, then: string | null): StatLine => ({
+  label,
+  value: now,
+  next: then === null || then === now ? null : then,
+})
+
+/** "3 to 5.5" for a band with a hollow, "up to 2.5" for one that reaches the plant's own cell. */
+function rangeWords(a: ShotAttack): string {
+  return a.minRange > 0 ? `${a.minRange} to ${a.maxRange}` : `up to ${a.maxRange}`
+}
+
+/** "1, up to 4 bugs" with a cap, "1" without one. */
+function splashWords(a: ShotAttack): string {
+  return a.maxTargets === undefined ? `${a.splash ?? 0}` : `${a.splash ?? 0}, up to ${a.maxTargets} bugs`
+}
+
+/** How much more a limping bug takes: "Double", "Triple", "1.5 times"; '' for no multiplier at all. */
+function limpWords(a: ShotAttack): string {
+  const limp = a.limp ?? 1
+  // a multiplier of 1 is no multiplier (the sim's hit.limp is false for it), so it earns no line
+  if (limp <= 1) return ''
+  if (limp === 2) return 'Double'
+  if (limp === 3) return 'Triple'
+  return `${limp} times`
+}
+
+/** "1 a cell for 16 cells"; "1 a cell" for a burr that never wears off. */
+function burrWords(a: BurrAttack): string {
+  return a.cells === undefined ? `${a.perCell} a cell` : `${a.perCell} a cell for ${a.cells} cells`
+}
+
+/**
+ * The lines of a shot: Damage, Every, Range, then Splash and Limping where either attack has them.
+ * Past the four lines the panel holds, the interval goes first: the band, the burst and the limp are
+ * what the plant is.
+ */
+function shotLines(now: ShotAttack, then: ShotAttack | null): StatLine[] {
+  const splash = (now.splash ?? 0) > 0 || (then?.splash ?? 0) > 0
+  const limp = limpWords(now) !== '' || (then !== null && limpWords(then) !== '')
+  const lines = [
+    line('Damage', now.damage, then?.damage),
+    line('Every', now.interval, then?.interval, 's'),
+    words('Range', rangeWords(now), then && rangeWords(then)),
+    ...(splash ? [words('Splash', splashWords(now), then && splashWords(then))] : []),
+    ...(limp ? [words('Limping', limpWords(now) || 'None', then && (limpWords(then) || 'None'))] : []),
+  ]
+  return lines.length > MAX_STAT_LINES ? lines.filter((l) => l.label !== 'Every') : lines
+}
+
+/**
+ * The lines of a burr: Burr, Every, Reach, then Hops and Bugs where either attack has them (no hop and
+ * one bug a burr are the plain case, not worth a line). Past four lines the interval goes first.
+ */
+function burrLines(now: BurrAttack, then: BurrAttack | null): StatLine[] {
+  const hops = now.hops > 0 || (then?.hops ?? 0) > 0
+  const bugs = now.targets !== 1 || (then !== null && then.targets !== 1)
+  const lines = [
+    words('Burr', burrWords(now), then && burrWords(then)),
+    line('Every', now.interval, then?.interval, 's'),
+    line('Reach', now.range, then?.range),
+    ...(hops ? [line('Hops', now.hops, then?.hops)] : []),
+    ...(bugs ? [line('Bugs', now.targets, then?.targets)] : []),
+  ]
+  return lines.length > MAX_STAT_LINES ? lines.filter((l) => l.label !== 'Every') : lines
+}
+
+/**
+ * "Damage 14", "Reach 4", "Range 3 to 5.5"...: a plant's numbers at one attack, with the other
+ * attack's where it differs. At most MAX_STAT_LINES lines.
+ */
 export function statLines(now: PlantAttack, next: PlantAttack | null): StatLine[] {
-  const line = (label: string, a: number, b: number | undefined, unit = ''): StatLine => ({
-    label,
-    value: `${a}${unit}`,
-    next: b === undefined || b === a ? null : `${b}${unit}`,
-  })
   switch (now.kind) {
     case 'none':
       return []
@@ -534,6 +612,10 @@ export function statLines(now: PlantAttack, next: PlantAttack | null): StatLine[
         line('Radius', now.radius, then?.radius),
       ]
     }
+    case 'shot':
+      return shotLines(now, next?.kind === 'shot' ? next : null)
+    case 'burr':
+      return burrLines(now, next?.kind === 'burr' ? next : null)
   }
 }
 

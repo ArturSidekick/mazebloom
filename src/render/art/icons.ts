@@ -69,7 +69,17 @@ export function plantIcon(kind: PlantId, size: number, tier = 1): HTMLCanvasElem
   return iconCanvas(
     size,
     scaled(0.94, 0, (ctx, px) => {
-      drawPlant(ctx, kind, { px, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier })
+      drawPlant(ctx, kind, {
+        px,
+        t: 0,
+        attack: 0,
+        attackAngle: 0,
+        reach: 0,
+        rooting: 0,
+        pop: 1,
+        tier,
+        ready: 1,
+      })
       drawTierPips(ctx, tier, px)
     }),
   )
@@ -93,6 +103,8 @@ export function insectIcon(kind: InsectId, size: number, body = INSECTS[kind].si
         slowed: false,
         burning: false,
         sprayed: false,
+        limping: false,
+        burr: 0,
       })
     }),
   )

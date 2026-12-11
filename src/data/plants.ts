@@ -7,6 +7,10 @@ import type { PlantDef, PlantId } from '../sim/types.ts'
  * Tier 1 of each attacker is tuned by hand. Its tiers 2 and 3 are derived from tier 1 by
  * `deriveTiers(tiers[0], MVP_TIER_RULES[id])` (tiers.ts) and written here as plain numbers: retune a
  * tier 1 and derive again (the tier lint test fails until you do). The wall has one tier.
+ *
+ * Scatterpod, Hitchburr, Arrowleaf and Duskbloom carry their own three tiers, written by hand and held
+ * to the tier lint only (no rule table derives them). Their numbers are first guesses, retuned with the
+ * levels that first offer them.
  */
 export const PLANTS: Record<PlantId, PlantDef> = {
   bramblet: {
@@ -59,6 +63,213 @@ export const PLANTS: Record<PlantId, PlantDef> = {
       { cost: 50, attack: { kind: 'slow', radius: 1.5, factor: 0.5 }, note: '' },
       { cost: 30, attack: { kind: 'slow', radius: 1.5, factor: 0.4 }, note: 'Stickier sap' },
       { cost: 50, attack: { kind: 'slow', radius: 2, factor: 0.4 }, note: 'Sap spreads wider' },
+    ],
+  },
+  scatterpod: {
+    id: 'scatterpod',
+    name: 'Scatterpod',
+    role: 'Mortar',
+    blurb: 'Lobs pods over walls onto the fullest cell. A burst catches four bugs. Blind up close.',
+    wall: false,
+    tiers: [
+      {
+        cost: 100,
+        attack: {
+          kind: 'shot',
+          minRange: 2,
+          maxRange: 4.5,
+          damage: 22,
+          interval: 2.2,
+          target: 'fullest',
+          wallsBlock: false,
+          splash: 1,
+          maxTargets: 4,
+          travel: 0.6,
+        },
+        note: '',
+      },
+      {
+        cost: 60,
+        attack: {
+          kind: 'shot',
+          minRange: 2,
+          maxRange: 4.5,
+          damage: 31,
+          interval: 2.2,
+          target: 'fullest',
+          wallsBlock: false,
+          splash: 1,
+          maxTargets: 4,
+          travel: 0.6,
+        },
+        note: 'Heavier pods',
+      },
+      {
+        cost: 100,
+        attack: {
+          kind: 'shot',
+          minRange: 2,
+          maxRange: 4.5,
+          damage: 31,
+          interval: 2.2,
+          target: 'fullest',
+          wallsBlock: false,
+          splash: 1.5,
+          maxTargets: 6,
+          travel: 0.6,
+        },
+        note: 'Wider burst, six bugs',
+      },
+    ],
+  },
+  hitchburr: {
+    id: 'hitchburr',
+    name: 'Hitchburr',
+    role: 'Burr',
+    blurb: 'Burrs a bug: each cell it walks costs it, armour or not, until the burr drops off.',
+    wall: false,
+    tiers: [
+      {
+        cost: 70,
+        attack: {
+          kind: 'burr',
+          range: 1.5,
+          interval: 0.8,
+          perCell: 1,
+          targets: 1,
+          target: 'toughest',
+          hops: 0,
+          cells: 16,
+        },
+        note: '',
+      },
+      {
+        cost: 42,
+        attack: {
+          kind: 'burr',
+          range: 1.5,
+          interval: 0.8,
+          perCell: 1.4,
+          targets: 1,
+          target: 'toughest',
+          hops: 0,
+          cells: 16,
+        },
+        note: 'Sharper burrs',
+      },
+      {
+        cost: 70,
+        attack: {
+          kind: 'burr',
+          range: 1.5,
+          interval: 0.8,
+          perCell: 1.4,
+          targets: 1,
+          target: 'toughest',
+          hops: 2,
+          cells: 16,
+        },
+        note: 'Burrs hop on',
+      },
+    ],
+  },
+  arrowleaf: {
+    id: 'arrowleaf',
+    name: 'Arrowleaf',
+    role: 'Sniper',
+    blurb: 'A heavy dart at the toughest bug in sight, far off. Walls and rocks block its view.',
+    wall: false,
+    tiers: [
+      {
+        cost: 130,
+        attack: {
+          kind: 'shot',
+          minRange: 3,
+          maxRange: 5.5,
+          damage: 60,
+          interval: 2.5,
+          target: 'toughest',
+          wallsBlock: true,
+        },
+        note: '',
+      },
+      {
+        cost: 78,
+        attack: {
+          kind: 'shot',
+          minRange: 3,
+          maxRange: 5.5,
+          damage: 84,
+          interval: 2.5,
+          target: 'toughest',
+          wallsBlock: true,
+        },
+        note: 'Heavier dart',
+      },
+      {
+        cost: 140,
+        attack: {
+          kind: 'shot',
+          minRange: 3,
+          maxRange: 7,
+          damage: 84,
+          interval: 2.5,
+          target: 'toughest',
+          wallsBlock: true,
+        },
+        note: 'Sees 7 cells',
+      },
+    ],
+  },
+  duskbloom: {
+    id: 'duskbloom',
+    name: 'Duskbloom',
+    role: 'Finisher',
+    blurb: 'Stings the weakest bug in sight. Limping bugs (under half health) take double.',
+    wall: false,
+    tiers: [
+      {
+        cost: 110,
+        attack: {
+          kind: 'shot',
+          minRange: 0,
+          maxRange: 2.5,
+          damage: 12,
+          interval: 0.8,
+          target: 'weakest',
+          wallsBlock: true,
+          limp: 2,
+        },
+        note: '',
+      },
+      {
+        cost: 66,
+        attack: {
+          kind: 'shot',
+          minRange: 0,
+          maxRange: 2.5,
+          damage: 17,
+          interval: 0.8,
+          target: 'weakest',
+          wallsBlock: true,
+          limp: 2,
+        },
+        note: 'Sharper stings',
+      },
+      {
+        cost: 110,
+        attack: {
+          kind: 'shot',
+          minRange: 0,
+          maxRange: 2.5,
+          damage: 17,
+          interval: 0.8,
+          target: 'weakest',
+          wallsBlock: true,
+          limp: 3,
+        },
+        note: 'Triple to the limping',
+      },
     ],
   },
 }

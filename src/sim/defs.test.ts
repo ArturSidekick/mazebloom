@@ -6,7 +6,16 @@
 import { describe, expect, it } from 'vitest'
 import { secondsToTicks } from './constants.ts'
 import { TEST_DEFS, wave } from './fixtures.ts'
-import { checkCall, checkPlace, checkSell, cloneWorld, hashWorld, step, validateDefs } from './index.ts'
+import {
+  checkCall,
+  checkPlace,
+  checkSell,
+  cloneWorld,
+  hashWorld,
+  isLimping,
+  step,
+  validateDefs,
+} from './index.ts'
 import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
 import type { BonusEffect, Command, GameDefs, LevelDef, PlantAttack, PlantTier, RulesDef } from './types.ts'
 
@@ -20,6 +29,8 @@ const RULES: RulesDef = {
   jarFull: 90,
   jarPerWave: 30,
   bonusCooldownSeconds: 1,
+  limpShare: 0.25,
+  burrHopRadius: 2.5,
 }
 const ANT = { ...TEST_DEFS.insects.ant, hp: 77, bites: 2 }
 const BRAMBLET = {
@@ -115,6 +126,43 @@ describe('a world plays by its own defs', () => {
     expect(onTrail(OTHER)).toBe(null)
     expect(onTrail(TEST_DEFS)).toBe('reroutes')
   })
+
+  it('judges limping at its own share', () => {
+    const limps = (defs: GameDefs) => {
+      const world = createWorld(strip(['1A']), 1, defs)
+      step(world, [CALL])
+      const ant = world.insects[0]!
+      // 30 % of its maximum: under the fixture's half, above this quarter.
+      ant.hp = ant.maxHp * 0.3
+      return isLimping(world, ant)
+    }
+    expect(limps(OTHER)).toBe(false)
+    expect(limps(TEST_DEFS)).toBe(true)
+  })
+
+  it('lets a burr hop as far as its own radius', () => {
+    // Two ants two cells apart, the first dying of its burr: 2 is beyond 1.5 and within 2.5.
+    const hops = (defs: GameDefs) => {
+      const world = createWorld(strip(['2A@0']), 1, defs)
+      step(world, [CALL])
+      world.insects.forEach((insect, i) => {
+        const cell = 2 * world.cols + 2 + 2 * i
+        Object.assign(insect, { from: cell, to: cell, cell, progress: 0, x: 2.5 + 2 * i, y: 2.5 })
+      })
+      Object.assign(world.insects[0]!, {
+        hp: 0.001,
+        burr: 1,
+        burrHops: 1,
+        burrLeft: -1,
+        burrKind: 'hitchburr',
+      })
+      world.events.length = 0
+      step(world)
+      return only(world.events, 'burrHopped').length
+    }
+    expect(hops(OTHER)).toBe(1)
+    expect(hops(TEST_DEFS)).toBe(0)
+  })
 })
 
 describe('defs and the hash', () => {
@@ -138,6 +186,8 @@ describe('defs and the hash', () => {
 type Line = Extract<PlantAttack, { kind: 'line' }>
 type Ring = Extract<PlantAttack, { kind: 'ring' }>
 type Slow = Extract<PlantAttack, { kind: 'slow' }>
+type Shot = Extract<PlantAttack, { kind: 'shot' }>
+type Burr = Extract<PlantAttack, { kind: 'burr' }>
 type Cloud = Extract<BonusEffect, { kind: 'cloud' }>
 type Burn = Extract<BonusEffect, { kind: 'burn' }>
 
@@ -146,6 +196,11 @@ const tiers = (defs: GameDefs, plant: keyof GameDefs['plants']): PlantTier[] => 
 const line = (defs: GameDefs, tier = 1) => tiers(defs, 'lancegrass')[tier - 1]!.attack as Line
 const ring = (defs: GameDefs, tier = 1) => tiers(defs, 'coilvine')[tier - 1]!.attack as Ring
 const slow = (defs: GameDefs, tier = 1) => tiers(defs, 'gumweed')[tier - 1]!.attack as Slow
+/** A mortar ('fullest', splash, cap, travel), a sniper (toughest, no splash) and a finisher (limp). */
+const pod = (defs: GameDefs, tier = 1) => tiers(defs, 'scatterpod')[tier - 1]!.attack as Shot
+const dart = (defs: GameDefs, tier = 1) => tiers(defs, 'arrowleaf')[tier - 1]!.attack as Shot
+const sting = (defs: GameDefs, tier = 1) => tiers(defs, 'duskbloom')[tier - 1]!.attack as Shot
+const burr = (defs: GameDefs, tier = 1) => tiers(defs, 'hitchburr')[tier - 1]!.attack as Burr
 const cloud = (defs: GameDefs) => defs.bonuses.spray.effect as Cloud
 const burn = (defs: GameDefs) => defs.bonuses.fire.effect as Burn
 
@@ -282,6 +337,54 @@ describe('validateDefs', () => {
       (d) => (slow(d).factor = 1.2),
       /tier 1: factor 1\.2/,
     ],
+    // Shot.
+    ['a shot with a blow of less than 1', (d) => (dart(d).damage = 0.5), /"arrowleaf" tier 1: damage 0\.5/],
+    ['a shot with no interval', (d) => (sting(d).interval = 0), /"duskbloom" tier 1: interval 0/],
+    ['a band with a negative minimum', (d) => (sting(d).minRange = -1), /tier 1: minRange -1/],
+    [
+      'a band of no width',
+      (d) => (dart(d, 2).maxRange = 3),
+      /"arrowleaf" tier 2: maxRange 3 is not above minRange 3/,
+    ],
+    ['a band beyond 12 cells', (d) => (dart(d, 3).maxRange = 13), /tier 3: maxRange 13 is above 12 cells/],
+    ['a negative splash', (d) => (sting(d).splash = -1), /"duskbloom" tier 1: splash -1/],
+    ['a negative travel time', (d) => (sting(d).travel = -0.5), /"duskbloom" tier 1: travel -0\.5/],
+    ['a flight above 600 seconds', (d) => (pod(d).travel = 601), /travel 601 is above 600 seconds/],
+    ['a limp multiplier below 1', (d) => (sting(d, 3).limp = 0.5), /"duskbloom" tier 3: limp 0\.5/],
+    [
+      "the target 'fullest' without a splash",
+      (d) => {
+        const a = pod(d)
+        delete a.splash
+        delete a.travel
+        delete a.maxTargets
+      },
+      /"scatterpod" tier 1: the target 'fullest' needs a splash above 0/,
+    ],
+    [
+      'a travel time without a splash',
+      (d) => (dart(d).travel = 0.5),
+      /"arrowleaf" tier 1: a travel time needs a splash above 0/,
+    ],
+    ['a splash cap of 0', (d) => (pod(d).maxTargets = 0), /"scatterpod" tier 1: maxTargets 0/],
+    ['a splash cap that is not whole', (d) => (pod(d, 2).maxTargets = 2.5), /tier 2: maxTargets 2\.5/],
+    ['a splash cap above 99', (d) => (pod(d, 3).maxTargets = 100), /maxTargets 100 is above 99/],
+    [
+      'a cap without a splash',
+      (d) => (dart(d).maxTargets = 3),
+      /"arrowleaf" tier 1: maxTargets needs a splash above 0/,
+    ],
+    // Burr.
+    ['a burr of no reach', (d) => (burr(d).range = 0), /"hitchburr" tier 1: range 0/],
+    ['a burr reaching beyond 12 cells', (d) => (burr(d, 2).range = 13), /tier 2: range 13 is above 12 cells/],
+    ['a burr with no interval', (d) => (burr(d).interval = 0), /"hitchburr" tier 1: interval 0/],
+    ['a burr that costs nothing a cell', (d) => (burr(d).perCell = 0), /"hitchburr" tier 1: perCell 0/],
+    ['a burr plant that burrs nobody', (d) => (burr(d).targets = 0), /"hitchburr" tier 1: targets 0/],
+    ['a burr target count that is not whole', (d) => (burr(d, 2).targets = 1.5), /tier 2: targets 1\.5/],
+    ['a burr plant with more than 99 targets', (d) => (burr(d).targets = 100), /targets 100 is above 99/],
+    ['negative hops', (d) => (burr(d, 3).hops = -1), /"hitchburr" tier 3: hops -1/],
+    ['hops that are not whole', (d) => (burr(d, 3).hops = 1.5), /"hitchburr" tier 3: hops 1\.5/],
+    ['a burr worn off before it starts', (d) => (burr(d).cells = 0), /"hitchburr" tier 1: cells 0/],
     // Insects.
     ['an insect with no hp', (d) => (d.insects.ant.hp = 0), /insect "ant": hp 0/],
     ['an insect that does not move', (d) => (d.insects.rove.speed = 0), /insect "rove": speed 0/],
@@ -339,6 +442,9 @@ describe('validateDefs', () => {
       (d) => (d.rules.bonusCooldownSeconds = NaN),
       /bonusCooldownSeconds NaN/,
     ],
+    ['a limp share of 0: nobody would ever limp', (d) => (d.rules.limpShare = 0), /limpShare 0/],
+    ['a limp share above 1: the unhurt would limp', (d) => (d.rules.limpShare = 1.5), /limpShare 1\.5/],
+    ['a negative hop radius', (d) => (d.rules.burrHopRadius = -1), /burrHopRadius -1/],
   ]
 
   it.each(refused)('refuses %s', (_name, change, message) => {
@@ -387,6 +493,19 @@ describe('validateDefs', () => {
           jarPerWave: 0,
         }),
     ],
+    ['a limp share of exactly 1', (d) => (d.rules.limpShare = 1)],
+    ['a hop radius of 0', (d) => (d.rules.burrHopRadius = 0)],
+    ['a limp multiplier of exactly 1', (d) => (sting(d).limp = 1)],
+    [
+      'a shot without a splash, travel or limp',
+      (d) => (d.plants.duskbloom.tiers = [{ ...tiers(d, 'duskbloom')[0]!, attack: { ...dart(d) } }]),
+    ],
+    ['a splash of 0 on a shot aimed at an insect', (d) => (dart(d).splash = 0)],
+    ['a travel time of 0 without a splash', (d) => (dart(d).travel = 0)],
+    ['a splash cap of 99', (d) => (pod(d).maxTargets = 99)],
+    ['a band from 0, and a band of 12', (d) => Object.assign(dart(d, 3), { minRange: 0, maxRange: 12 })],
+    ['a burr that never wears off', (d) => delete burr(d).cells],
+    ['a burr that never hops', (d) => (burr(d, 3).hops = 0)],
     ['a fire with no afterburn', (d) => Object.assign(burn(d), { ablazeDuration: 0, ablazeDps: 0 })],
     ['a cloud that does no harm', (d) => (cloud(d).dps = 0)],
     ['an attacker one dew dearer than the wall', (d) => (tiers(d, 'gumweed')[0]!.cost = 11)],

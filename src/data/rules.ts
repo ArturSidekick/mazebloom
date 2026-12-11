@@ -15,6 +15,10 @@ export const RULES: RulesDef = {
   jarFull: 100,
   jarPerWave: 40,
   bonusCooldownSeconds: 2,
+  /** An insect limps under half its maximum hp (Duskbloom's finishing blow). */
+  limpShare: 0.5,
+  /** A burr hops at most this far, centre to centre, when its host dies. */
+  burrHopRadius: 1.5,
 }
 
 /**

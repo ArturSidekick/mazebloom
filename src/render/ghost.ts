@@ -8,7 +8,13 @@
  * A ghost that would go through and break the level's Dare also wears the cracked star, a shape. The
  * cells an upgrade would add are outlined in dashes with a plus inside and are not filled, so they are
  * told from the filled cells the plant covers today without any colour.
+ *
+ * What walls cost a plant is shown too. The cells of its band it cannot see (sim.plantBand less its
+ * coverage: never a band rebuilt here) are hatched and dim, beside its lit cells; and while any plant
+ * is aimed, the cells the placement would take from the plants that need a clear line (Ghost.blinds,
+ * sim.sightLost) are crossed out and those plants ringed, before the tap.
  */
+import { plantBand, plantById } from '../sim/index.ts'
 import type { PlantId, World } from '../sim/types.ts'
 import { MARK_FLOOR_PX, drawBonusIcon, drawPlant, drawStar } from './art/index.ts'
 import type { PlantPose } from './art/index.ts'
@@ -112,6 +118,103 @@ export function addedCells(out: number[], current: readonly number[], next: read
     if (!current.includes(c) && !out.includes(c)) out.push(c)
   }
   return out
+}
+
+/**
+ * The cells of `band` that `coverage` does not hold, written into `out`: what walls and rocks cost a
+ * plant (sim.plantBand less its coverage). Empty for a plant nothing can block.
+ */
+export function blockedCells(out: number[], band: readonly number[], coverage: readonly number[]): number[] {
+  out.length = 0
+  for (let i = 0; i < band.length; i++) {
+    const c = band[i]!
+    if (!coverage.includes(c)) out.push(c)
+  }
+  return out
+}
+
+/**
+ * The band a plant cannot see, hatched and dim: diagonal ink strokes running the other way from the red
+ * hatch of a refused cell, with no fill, so it is told from a lit cell and from a refusal by its shape.
+ * Where no insect can stand it is fainter still, as coverage is.
+ */
+export function drawBlockedBand(ctx: Ctx, cam: Camera, world: World, cells: readonly number[]): void {
+  if (cells.length === 0) return
+  const s = cam.cell
+  ctx.save()
+  ctx.lineCap = 'butt'
+  ctx.lineWidth = Math.max(1, 0.035 * s)
+  ctx.strokeStyle = PALETTE.inkSoft
+  for (let pass = 0; pass < 2; pass++) {
+    const walkable = pass === 1
+    ctx.beginPath()
+    let any = false
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]!
+      if ((world.walkable[c] === 1) !== walkable) continue
+      const x = c % cam.cols
+      const p = gridToScreen(cam, x, (c - x) / cam.cols)
+      const inset = 0.08
+      // Strokes down to the right, each cut to the cell (less an inset) by hand.
+      for (let k = -0.7; k < 0.84; k += 0.28) {
+        const a0 = Math.max(inset, inset - k)
+        const a1 = Math.min(1 - inset, 1 - inset - k)
+        if (a1 <= a0) continue
+        ctx.moveTo(p.x + a0 * s, p.y + (a0 + k) * s)
+        ctx.lineTo(p.x + a1 * s, p.y + (a1 + k) * s)
+      }
+      any = true
+    }
+    if (!any) continue
+    ctx.globalAlpha = walkable ? 0.55 : 0.28
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+/**
+ * What a placement would cost the plants that need a clear line (Ghost.blinds): each cell it would take
+ * is crossed out over its tint, and the plant that loses it is ringed. Ink and cream, no red: a cost the
+ * player weighs, not a refusal.
+ */
+export function drawBlinds(
+  ctx: Ctx,
+  cam: Camera,
+  world: World,
+  blinds: readonly { plant: number; cells: number[] }[],
+): void {
+  if (blinds.length === 0) return
+  const s = cam.cell
+  const edge = Math.max(1, inkWidth(cam) * 0.45)
+  ctx.save()
+  for (let b = 0; b < blinds.length; b++) {
+    const lost = blinds[b]!
+    if (lost.cells.length === 0) continue
+    tintCells(ctx, cam, world, lost.cells, true, PALETTE.tealLight, 0.3)
+    tintCells(ctx, cam, world, lost.cells, false, PALETTE.teal, 0.1)
+    ctx.beginPath()
+    const arm = Math.max(4, 0.2 * s)
+    for (let i = 0; i < lost.cells.length; i++) {
+      const p = cellCentreToScreen(cam, lost.cells[i]!)
+      crossPath(ctx, p.x, p.y, arm)
+    }
+    strokeInked(ctx, PALETTE.cream, Math.max(2, 0.07 * s), edge)
+    const plant = plantById(world, lost.plant)
+    if (!plant) continue
+    const c = gridToScreen(cam, plant.x + 0.5, plant.y + 0.5)
+    ctx.beginPath()
+    ctx.arc(c.x, c.y, 0.52 * s, 0, TAU)
+    ctx.setLineDash([s * 0.12, s * 0.09])
+    ctx.lineCap = 'butt'
+    ctx.strokeStyle = PALETTE.ink
+    ctx.lineWidth = Math.max(3.5, s * 0.09)
+    ctx.stroke()
+    ctx.strokeStyle = PALETTE.cream
+    ctx.lineWidth = Math.max(2, s * 0.05)
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+  ctx.restore()
 }
 
 /** Adds the cells of `cells` that are (or are not) walkable to the current path; says whether any were. */
@@ -341,10 +444,17 @@ function growGlyph(ctx: Ctx, x: number, y: number, r: number, ok: boolean): void
 
 export interface GhostLayer {
   /**
-   * Under the plants: coverage of the aimed and of the selected plant, the cells the selected plant's
-   * next tier would add (view.upgradePreview less that coverage), the touch crosshair.
+   * Under the plants: coverage of the aimed and of the selected plant with the part of its band it
+   * cannot see (`selectedBlocked`: its plantBand less its coverage), the cells the selected plant's next
+   * tier would add (view.upgradePreview less that coverage), the touch crosshair.
    */
-  drawUnder(ctx: Ctx, world: World, view: ViewState, selectedCoverage: readonly number[]): void
+  drawUnder(
+    ctx: Ctx,
+    world: World,
+    view: ViewState,
+    selectedCoverage: readonly number[],
+    selectedBlocked?: readonly number[],
+  ): void
   /** Over everything: the ghost itself, bonus previews, the selection ring, the bubble, hints. */
   drawOver(ctx: Ctx, world: World, view: ViewState, width: number, height: number, dpr: number): void
 }
@@ -360,6 +470,32 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
   // A ghost is always tier 1: the pose is never given another.
   const pose: PlantPose = newPlantPose()
   const added: number[] = []
+  // The aimed plant's blocked band, worked out again only when the ghost moves or the grid changes.
+  const ghostBlocked: number[] = []
+  let ghostWorld: World | null = null
+  let ghostKind = ''
+  let ghostX = -1
+  let ghostY = -1
+  let ghostVersion = -1
+
+  function blockedOfGhost(world: World, ghost: Extract<Ghost, { kind: 'plant' }>): readonly number[] {
+    if (
+      ghostWorld !== world ||
+      ghostKind !== ghost.plant ||
+      ghostX !== ghost.x ||
+      ghostY !== ghost.y ||
+      ghostVersion !== world.gridVersion
+    ) {
+      ghostWorld = world
+      ghostKind = ghost.plant
+      ghostX = ghost.x
+      ghostY = ghost.y
+      ghostVersion = world.gridVersion
+      // A ghost is always tier 1, as its coverage is.
+      blockedCells(ghostBlocked, plantBand(world, ghost.plant, ghost.x, ghost.y, 1), ghost.coverage)
+    }
+    return ghostBlocked
+  }
   const spot: DareSpot = { x: 0, y: 0, r: 0 }
   let scratch: HTMLCanvasElement | null = null
   let scratchCtx: Ctx | null = null
@@ -558,10 +694,11 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
   }
 
   return {
-    drawUnder(ctx, world, view, selectedCoverage) {
+    drawUnder(ctx, world, view, selectedCoverage, selectedBlocked = []) {
       const cam = view.camera
       const ghost = view.ghost
       drawCoverage(ctx, cam, world, selectedCoverage)
+      drawBlockedBand(ctx, cam, world, selectedBlocked)
       if (view.upgradePreview) {
         drawUpgradePreview(ctx, cam, world, addedCells(added, selectedCoverage, view.upgradePreview))
       }
@@ -574,6 +711,8 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
       }
       if (ghost.kind === 'plant') {
         drawCoverage(ctx, cam, world, ghost.coverage, !ghostOk(ghost))
+        // A grow stands on a wall that is already there: its band is the plant's own once grown.
+        drawBlockedBand(ctx, cam, world, blockedOfGhost(world, ghost))
       }
     },
 
@@ -606,6 +745,8 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
       }
 
       const ghost = view.ghost
+      // What this placement would cost the sighted plants, crossed out before the tap.
+      if (ghost && ghost.kind === 'plant') drawBlinds(ctx, cam, world, ghost.blinds)
       if (ghost) {
         if (ghost.kind === 'plant') ghostPlant(ctx, cam, ghost, view.time, dpr, width, height)
         else if (ghost.check.radius > 0) ghostSpray(ctx, cam, ghost, view.time, still)

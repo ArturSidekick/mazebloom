@@ -9,18 +9,28 @@
  *                      arrival-stars | guide | guide-menu | settings | settings-reset-armed |
  *                      paused-wave-list | menu-areas | won-stars | selection-dare-wave |
  *                      selection-dare-upgrade | selection-capped | goals-over | lost-kept |
- *                      menu-area-next
+ *                      menu-area-next | selection-scatterpod | selection-hitchburr |
+ *                      selection-arrowleaf | selection-duskbloom
  *   &ax=0.5&ay=0.4     where the selected plant stands, as a share of the free field (selection states)
  *   &cell=64           the side of the selected plant's cell, as the shell's camera would give it
  *   &tray=crowded      any state with the fullest tray the HUD lays out: eight plants, five bonuses
  *   &grow=5            how many grow options the selected wall offers (selection-wall and
  *                      selection-grow-wave; five is the most the docked sheet holds)
+ *   &plant=hitchburr   whose card arrival-stats shows (any attacker; Lancegrass when not given), and
+ *   &tier=1            at which tier, with the next tier's values beside its own where there is one
+ *                      (also the tier of selection-scatterpod and the other new plants' states)
+ *   &stats=[...]       the stat lines of the selected plant and of the card, as JSON StatLine[]: to
+ *                      try another wording than the page's own (see statsOf) in the real layout
  *
  * Without &cell the selected plant's cell is as large as the camera would draw it on the smallest level,
- * which is the worst case for the selection panel. The crowded states fill the tray as the full game
- * may: eight plants and five bonuses. Their extra entries are fakes that exist only on this page (they
- * borrow the art of a real plant or bonus); the game data is not touched. Like the shell, the page
- * builds a fresh Screen and calls
+ * which is the worst case for the selection panel. The other states have the tray of a level of the
+ * MVP: its four plants. The crowded states fill the tray as the full game may: every plant of the game
+ * (eight) and five bonuses. The bonuses the game does not have yet are fakes that exist only on this
+ * page (they borrow the art of a real bonus); the game data is not touched. The stat lines of the
+ * selections and cards are the page's own, in the shell's manner (game/screen.ts, statLines) and in
+ * the words slice 1 gives the shot and burr plants ("Range 3 to 5.5", "Splash 1, up to 4 bugs", "Burr
+ * 1 a cell for 16 cells"), each new plant shown at the tier whose offer changes its longest line.
+ * &stats tries any other wording. Like the shell, the page builds a fresh Screen and calls
  * render() every frame. Handlers only log; the log, the HUD and a few setters are on
  * window.mazebloomHud for the Playwright spec and for poking around. One exception: the controls of the
  * settings sheet also change the page's own SettingsView, as the shell's save would, so the slider, the
@@ -40,9 +50,9 @@ import {
   upgradeNote,
 } from '../game/reasons.ts'
 import { PALETTE } from '../render/palette.ts'
-import type { Arrival, BonusId, InsectId, PlantId } from '../sim/types.ts'
+import type { Arrival, BonusId, InsectId, PlantId, PlantTier } from '../sim/types.ts'
 import { MOTION_ATTRIBUTE } from './dom.ts'
-import { SPEEDS } from './format.ts'
+import { SPEEDS, tierText } from './format.ts'
 import { createHud } from './hud.ts'
 import type {
   AreaCard,
@@ -108,6 +118,10 @@ export const STATES = [
   'goals-over',
   'lost-kept',
   'menu-area-next',
+  'selection-scatterpod',
+  'selection-hitchburr',
+  'selection-arrowleaf',
+  'selection-duskbloom',
 ] as const
 export type StateId = (typeof STATES)[number]
 
@@ -121,28 +135,46 @@ const anchorShare = { x: Number(params.get('ax') ?? 0.5), y: Number(params.get('
 const askedCell = Number(params.get('cell') ?? NaN)
 const crowdedTray = params.get('tray') === 'crowded'
 const askedGrow = Number(params.get('grow') ?? 0)
+const askedPlant = PLANT_IDS.find((id) => id === params.get('plant') && !PLANTS[id].wall) ?? 'lancegrass'
+const askedTier = Number(params.get('tier') ?? 2)
+const askedStats = parseStats(params.get('stats'))
+
+/** &stats: a JSON list of stat lines, or null when absent or not one. */
+function parseStats(text: string | null): StatLine[] | null {
+  if (text === null) return null
+  try {
+    const value: unknown = JSON.parse(text)
+    const isLine = (x: unknown): x is StatLine =>
+      typeof x === 'object' &&
+      x !== null &&
+      typeof (x as StatLine).label === 'string' &&
+      typeof (x as StatLine).value === 'string' &&
+      ((x as StatLine).next === null || typeof (x as StatLine).next === 'string')
+    return Array.isArray(value) && value.every(isLine) ? value : null
+  } catch {
+    return null
+  }
+}
 
 /**
- * Plants and bonuses the game does not have (yet), to fill the tray as the full game may. The ids are
- * cast: only this page ever sees them, and the art falls back to a real plant's or bonus's drawing.
+ * Bonuses the game does not have (yet), to fill the tray as the full game may. The ids are cast: only
+ * this page ever sees them, and the art falls back to a real bonus's drawing.
  */
 interface FakeEntry {
   id: string
   name: string
-  role: string
-  cost: number
 }
-const FAKE_PLANTS: FakeEntry[] = [
-  { id: 'fixture-thimblethorn', name: 'Thimblethorn', role: 'Attacker', cost: 85 },
-  { id: 'fixture-mosslantern', name: 'Mosslantern', role: 'Attacker', cost: 120 },
-  { id: 'fixture-pepperbell', name: 'Pepperbell', role: 'Attacker', cost: 95 },
-  { id: 'fixture-spindlewort', name: 'Spindlewort', role: 'Attacker', cost: 140 },
-]
 const FAKE_BONUSES: FakeEntry[] = [
-  { id: 'fixture-frost', name: 'Frost Jar', role: '', cost: 0 },
-  { id: 'fixture-ladybirds', name: 'Ladybirds', role: '', cost: 0 },
-  { id: 'fixture-raincloud', name: 'Rain Cloud', role: '', cost: 0 },
+  { id: 'fixture-frost', name: 'Frost Jar' },
+  { id: 'fixture-ladybirds', name: 'Ladybirds' },
+  { id: 'fixture-raincloud', name: 'Rain Cloud' },
 ]
+
+/** The tray of a level of the MVP, which every state shows unless it fills the tray. */
+const LEVEL_TRAY: readonly PlantId[] = ['bramblet', 'lancegrass', 'coilvine', 'gumweed']
+
+/** The attackers a wall can grow into, in the order of the game's data. */
+const ATTACKERS: readonly PlantId[] = PLANT_IDS.filter((id) => !PLANTS[id].wall)
 
 function plant(id: PlantId, dew: number, armed: PlantId | null): TrayPlant {
   const def = PLANTS[id]
@@ -165,24 +197,9 @@ function priceOf(id: PlantId): number {
   return PLANTS[id].tiers[0]?.cost ?? 0
 }
 
-function fakePlant(fake: FakeEntry, i: number, dew: number): TrayPlant {
-  return {
-    plant: fake.id as PlantId,
-    name: fake.name,
-    role: fake.role,
-    blurb: 'A plant that exists only on the HUD review page.',
-    cost: fake.cost,
-    affordable: fake.cost <= dew,
-    armed: false,
-    hotkey: String(PLANT_IDS.length + i + 1),
-    fresh: false,
-    breaksDare: false,
-  }
-}
-
-/** All four plants of the game and the four fakes: a full tray. */
+/** Every plant of the game, eight of them: the fullest tray the HUD lays out. */
 function eightPlants(dew: number, armed: PlantId | null): TrayPlant[] {
-  return [...PLANT_IDS.map((id) => plant(id, dew, armed)), ...FAKE_PLANTS.map((f, i) => fakePlant(f, i, dew))]
+  return PLANT_IDS.map((id) => plant(id, dew, armed))
 }
 
 function fiveBonuses(patch: Partial<TrayBonus>): TrayBonus[] {
@@ -286,7 +303,7 @@ function playing(patch: Partial<PlayingHud> = {}): PlayingHud {
     waveCount: 12,
     phase: 'calm',
     bugsLeft: 0,
-    plants: PLANT_IDS.map((id) => plant(id, dew, null)),
+    plants: LEVEL_TRAY.map((id) => plant(id, dew, null)),
     bonuses: [bonus('spray', { charges: 2, max: 3 }), bonus('fire', { charges: 1, max: 2 })],
     jar: 0.4,
     call: { kind: 'call', enabled: true, bonus: 0, breaksDare: false },
@@ -310,7 +327,7 @@ function fighting(patch: Partial<PlayingHud> = {}): PlayingHud {
     phase: 'wave',
     bugsLeft: 23,
     speed: 2,
-    plants: PLANT_IDS.map((id) => plant(id, dew, null)),
+    plants: LEVEL_TRAY.map((id) => plant(id, dew, null)),
     bonuses: [
       bonus('spray', { charges: 1, max: 3, cooldown: 0.65, usable: false }),
       bonus('fire', { charges: 1, max: 2, cooldown: 0.65, usable: false }),
@@ -368,9 +385,13 @@ function selection(kind: PlantId, anchor: Anchor, many = false, wave = false): S
       option('gumweed', 'Gumweed', 40, 15, wave),
     ]
     if (many || askedGrow > grow.length) {
-      // every attacker the full game may have, the dearest out of reach
+      // every other attacker of the game, the dearest out of reach
+      const wall = priceOf(kind)
       grow.push(
-        ...FAKE_PLANTS.map((f, i) => option(f.id, f.name, f.cost - 10, i < 2 ? 0 : f.cost - 90, wave)),
+        ...ATTACKERS.filter((id) => !grow.some((g) => g.into === id)).map((id) => {
+          const price = priceOf(id) - wall
+          return option(id, PLANTS[id].name, price, Math.max(0, price - 95), wave)
+        }),
       )
     }
     if (!many && askedGrow > 0) grow.length = Math.min(grow.length, askedGrow)
@@ -384,44 +405,120 @@ function selection(kind: PlantId, anchor: Anchor, many = false, wave = false): S
     })
   }
   return selected(kind, anchor, {
-    stats: STATS[kind]?.(1, 1) ?? [],
+    stats: statsOf(kind, 1, 1),
     sell: { enabled: false, refund: 45, undo: false, note: SELL_NOTE_WAVE, breaksDare: false },
   })
 }
 
-/** The numbers of a plant at `tier`, with the next tier's where `next` differs: the lines of its card. */
-const STATS: Partial<Record<PlantId, (tier: number, next: number) => StatLine[]>> = {
-  lancegrass: (tier, next) => {
-    const now = PLANTS.lancegrass.tiers[tier - 1]?.attack
-    const then = PLANTS.lancegrass.tiers[next - 1]?.attack
-    if (now?.kind !== 'line' || then?.kind !== 'line') return []
-    const line = (label: string, a: number, b: number, unit = ''): StatLine => ({
-      label,
-      value: `${a}${unit}`,
-      next: a === b ? null : `${b}${unit}`,
-    })
-    return [
-      line('Damage', now.damage, then.damage),
-      line('Reach', now.range, then.range),
-      line('Every', now.interval, then.interval, 's'),
-      line('Pierces', now.maxTargets, then.maxTargets),
-    ]
-  },
-  coilvine: (tier, next) => {
-    const now = PLANTS.coilvine.tiers[tier - 1]?.attack
-    const then = PLANTS.coilvine.tiers[next - 1]?.attack
-    if (now?.kind !== 'ring' || then?.kind !== 'ring') return []
-    return [
-      { label: 'Damage', value: String(now.damage), next: null },
-      { label: 'Every', value: `${now.interval}s`, next: null },
-      { label: 'Bugs', value: String(now.targets), next: null },
-    ]
-  },
+type Attack = PlantTier['attack']
+
+/** A number of a plant and, where the tier on offer changes it, that tier's number. */
+function line(label: string, a: number, b: number | undefined, unit = ''): StatLine {
+  return { label, value: `${a}${unit}`, next: b === undefined || b === a ? null : `${b}${unit}` }
 }
 
-/** The next tier of a Lancegrass at `tier`, on offer and affordable (there must be one). */
-function upgradeOffer(tier: number, wave: boolean): UpgradeInfo {
-  const offer = PLANTS.lancegrass.tiers[tier]!
+/** A worded line ("Range 3 to 5.5"), with the next tier's words where they differ. */
+function words(label: string, now: string, then: string | null): StatLine {
+  return { label, value: now, next: then === null || then === now ? null : then }
+}
+
+/** The selection's stat lines stop at four, as the shell's (game/screen.ts, MAX_STAT_LINES). */
+const MAX_LINES = 4
+
+/** "Double", "Triple", "1.5 times"; '' for a multiplier of 1, which is no multiplier. */
+function limpWords(limp = 1): string {
+  if (limp <= 1) return ''
+  if (limp === 2) return 'Double'
+  if (limp === 3) return 'Triple'
+  return `${limp} times`
+}
+
+/**
+ * A shot plant's lines in the shell's words (game/screen.ts, shotLines): Damage, Every, Range, then
+ * Splash and Limping where the current or the offered tier has them; past four lines Every goes first.
+ */
+function shotLines(now: Extract<Attack, { kind: 'shot' }>, then: Attack | null): StatLine[] {
+  const next = then?.kind === 'shot' ? then : null
+  const range = (a: typeof now): string =>
+    a.minRange > 0 ? `${a.minRange} to ${a.maxRange}` : `up to ${a.maxRange}`
+  const splash = (a: typeof now): string =>
+    a.maxTargets === undefined ? `${a.splash ?? 0}` : `${a.splash ?? 0}, up to ${a.maxTargets} bugs`
+  const hasSplash = (now.splash ?? 0) > 0 || (next?.splash ?? 0) > 0
+  const hasLimp = limpWords(now.limp) !== '' || (next !== null && limpWords(next.limp) !== '')
+  const lines = [
+    line('Damage', now.damage, next?.damage),
+    line('Every', now.interval, next?.interval, 's'),
+    words('Range', range(now), next && range(next)),
+    ...(hasSplash ? [words('Splash', splash(now), next && splash(next))] : []),
+    ...(hasLimp
+      ? [words('Limping', limpWords(now.limp) || 'None', next && (limpWords(next.limp) || 'None'))]
+      : []),
+  ]
+  return lines.length > MAX_LINES ? lines.filter((l) => l.label !== 'Every') : lines
+}
+
+/**
+ * A burr plant's lines in the shell's words (game/screen.ts, burrLines): Burr, Every, Reach, then Hops
+ * and Bugs only where the current or the offered tier has them (no hop and one bug are the plain case).
+ */
+function burrLines(now: Extract<Attack, { kind: 'burr' }>, then: Attack | null): StatLine[] {
+  const next = then?.kind === 'burr' ? then : null
+  const burr = (a: typeof now): string =>
+    a.cells === undefined ? `${a.perCell} a cell` : `${a.perCell} a cell for ${a.cells} cells`
+  const hops = now.hops > 0 || (next?.hops ?? 0) > 0
+  const bugs = now.targets !== 1 || (next !== null && next.targets !== 1)
+  const lines = [
+    words('Burr', burr(now), next && burr(next)),
+    line('Every', now.interval, next?.interval, 's'),
+    line('Reach', now.range, next?.range),
+    ...(hops ? [line('Hops', now.hops, next?.hops)] : []),
+    ...(bugs ? [line('Bugs', now.targets, next?.targets)] : []),
+  ]
+  return lines.length > MAX_LINES ? lines.filter((l) => l.label !== 'Every') : lines
+}
+
+/** The numbers of a plant at `tier`, with the tier `next`'s where they differ: the lines of its card. */
+function statsOf(kind: PlantId, tier: number, next: number): StatLine[] {
+  const now = PLANTS[kind].tiers[tier - 1]?.attack
+  const then = next === tier ? null : (PLANTS[kind].tiers[next - 1]?.attack ?? null)
+  switch (now?.kind) {
+    case 'line': {
+      const b = then?.kind === 'line' ? then : null
+      return [
+        line('Damage', now.damage, b?.damage),
+        line('Reach', now.range, b?.range),
+        line('Every', now.interval, b?.interval, 's'),
+        line('Pierces', now.maxTargets, b?.maxTargets),
+      ]
+    }
+    case 'ring': {
+      const b = then?.kind === 'ring' ? then : null
+      return [
+        line('Damage', now.damage, b?.damage),
+        line('Every', now.interval, b?.interval, 's'),
+        line('Bugs', now.targets, b?.targets),
+      ]
+    }
+    case 'slow': {
+      const b = then?.kind === 'slow' ? then : null
+      const pace = (factor: number): number => Math.round(factor * 100)
+      return [
+        line('Pace', pace(now.factor), b ? pace(b.factor) : undefined, '%'),
+        line('Radius', now.radius, b?.radius),
+      ]
+    }
+    case 'shot':
+      return shotLines(now, then)
+    case 'burr':
+      return burrLines(now, then)
+    default:
+      return []
+  }
+}
+
+/** The next tier of a plant at `tier`, on offer and affordable (there must be one). */
+function upgradeOffer(tier: number, wave: boolean, kind: PlantId = 'lancegrass'): UpgradeInfo {
+  const offer = PLANTS[kind].tiers[tier]!
   return {
     toTier: tier + 1,
     cost: offer.cost,
@@ -433,25 +530,39 @@ function upgradeOffer(tier: number, wave: boolean): UpgradeInfo {
   }
 }
 
-/** A Lancegrass at `tier` with the next tier on offer, in calm or under fire. */
+/** A plant (a Lancegrass unless said) at `tier` with the next tier on offer, in calm or under fire. */
 function upgradable(
   anchor: Anchor,
   tier: number,
   wave: boolean,
   patch: Partial<SelectionInfo>,
+  kind: PlantId = 'lancegrass',
 ): SelectionInfo {
-  const def = PLANTS.lancegrass
-  return selected('lancegrass', anchor, {
+  const def = PLANTS[kind]
+  return selected(kind, anchor, {
     tier,
     tierCap: def.tiers.length,
-    stats: STATS.lancegrass?.(tier, tier + 1) ?? [],
-    upgrade: def.tiers[tier] ? upgradeOffer(tier, wave) : null,
+    stats: askedStats ?? statsOf(kind, tier, tier + 1),
+    upgrade: def.tiers[tier] ? upgradeOffer(tier, wave, kind) : null,
     sell: wave
       ? { enabled: false, refund: 45, undo: false, note: SELL_NOTE_WAVE, breaksDare: false }
       : { enabled: true, refund: 45, undo: false, note: '', breaksDare: false },
     finalNote: wave ? FINAL_NOTE : '',
     ...patch,
   })
+}
+
+/**
+ * The tier each new plant is shown at on the review page: the one whose offer changes its longest line
+ * (Hitchburr's burr, Scatterpod's splash, Arrowleaf's range, Duskbloom's limp).
+ */
+const SHOWN_AT: Partial<Record<PlantId, number>> = { scatterpod: 2, hitchburr: 1, arrowleaf: 2, duskbloom: 2 }
+
+/** The tier a plant's selection state shows: &tier where the page is given one, else SHOWN_AT's. */
+function shownTier(kind: PlantId): number {
+  const tiers = PLANTS[kind].tiers.length
+  if (!params.has('tier')) return SHOWN_AT[kind] ?? 1
+  return Math.min(Math.max(1, Math.floor(askedTier) || 1), tiers)
 }
 
 const NO_STARS = { win: false, crisp: false, dare: false }
@@ -670,17 +781,29 @@ const ALSO_CARD = card({
   ],
 })
 
-/** The card of the selected plant (inspectSelection): everything the docked sheet has no room for. */
+/**
+ * The card of the selected plant (inspectSelection): everything the docked sheet has no room for. A
+ * Lancegrass at tier 2 unless the page is asked for another attacker (&plant) or tier (&tier).
+ */
 function statsCard(): ArrivalCard {
-  const def = PLANTS.lancegrass
+  const kind = askedPlant
+  const def = PLANTS[kind]
+  const tier = Math.min(Math.max(1, Math.floor(askedTier) || 2), def.tiers.length)
+  const next = Math.min(tier + 1, def.tiers.length)
   return card({
-    key: 'plant:lancegrass',
-    icon: { kind: 'plant', plant: 'lancegrass' },
+    key: `plant:${kind}`,
+    icon: { kind: 'plant', plant: kind },
     kicker: 'Plant',
     title: def.name,
-    tag: 'Tier 2 of 3',
-    lines: [def.blurb, def.tiers[2]?.note ?? '', FINAL_NOTE, SELL_NOTE_WAVE].filter((line) => line !== ''),
-    stats: STATS.lancegrass?.(2, 3) ?? [],
+    tag: tierText(tier, def.tiers.length),
+    // the perk of the tier on offer, where there is one: a plant at its top tier has none
+    lines: [
+      def.blurb,
+      next > tier ? (def.tiers[next - 1]?.note ?? '') : '',
+      FINAL_NOTE,
+      SELL_NOTE_WAVE,
+    ].filter((line) => line !== ''),
+    stats: askedStats ?? statsOf(kind, tier, next),
   })
 }
 
@@ -859,7 +982,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
         screen: 'playing',
         hud: fighting({
           dew: 50,
-          plants: PLANT_IDS.map((id) => ({ ...plant(id, 50, null), breaksDare: true })),
+          plants: LEVEL_TRAY.map((id) => ({ ...plant(id, 50, null), breaksDare: true })),
           selection: {
             ...wall,
             grow: wall.grow.map((g) => ({ ...g, breaksDare: true })),
@@ -905,7 +1028,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
           goals: goals({
             dare: { kind: 'maxPlants', text: DARE_TEXT, state: 'open', progress: '10/9', over: true },
           }),
-          plants: PLANT_IDS.map((id) => ({ ...plant(id, 185, null), breaksDare: true })),
+          plants: LEVEL_TRAY.map((id) => ({ ...plant(id, 185, null), breaksDare: true })),
           call: { kind: 'call', enabled: true, bonus: 0, breaksDare: true },
         }),
       }
@@ -1024,7 +1147,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
     case 'calm':
       return {
         screen: 'playing',
-        hud: playing({ plants: PLANT_IDS.map((id) => plant(id, 185, 'coilvine')) }),
+        hud: playing({ plants: LEVEL_TRAY.map((id) => plant(id, 185, 'coilvine')) }),
       }
     case 'wave':
       return { screen: 'playing', hud: fighting() }
@@ -1071,7 +1194,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
         screen: 'playing',
         hud: playing({
           goals: goals(),
-          plants: PLANT_IDS.map((id) => ({ ...plant(id, 185, null), fresh: id === 'gumweed' })),
+          plants: LEVEL_TRAY.map((id) => ({ ...plant(id, 185, null), fresh: id === 'gumweed' })),
           bonuses: [
             bonus('spray', { charges: 2, max: 3 }),
             bonus('fire', { charges: 1, max: 2, fresh: true }),
@@ -1091,7 +1214,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
             dare: { kind: 'maxPlants', text: DARE_TEXT, state: 'broken', progress: '10/9', over: false },
             have: NO_STARS,
           }),
-          plants: PLANT_IDS.map((id) => ({ ...plant(id, 42, null), breaksDare: true })),
+          plants: LEVEL_TRAY.map((id) => ({ ...plant(id, 42, null), breaksDare: true })),
           // (the review page shows every mark at once: a real Dare cracks under one kind of act)
           bonuses: [
             bonus('spray', { charges: 1, max: 3, cooldown: 0.65, breaksDare: true }),
@@ -1104,6 +1227,20 @@ export function buildScreen(state: StateId, field: Rect): Screen {
       }
     case 'selection-upgrade':
       return { screen: 'playing', hud: playing({ selection: upgradable(anchor, 1, false, {}) }) }
+    case 'selection-scatterpod':
+    case 'selection-hitchburr':
+    case 'selection-arrowleaf':
+    case 'selection-duskbloom': {
+      // a plant of slice 1 in calm, its next tier on offer: its longest stat lines and what they become
+      const kind = state.slice('selection-'.length) as PlantId
+      return {
+        screen: 'playing',
+        hud: playing({
+          plants: eightPlants(185, null),
+          selection: upgradable(anchor, shownTier(kind), false, {}, kind),
+        }),
+      }
+    }
     case 'selection-upgrade-wave':
       // a tier bought under fire is final: the padlock on the button and its words
       return {
@@ -1141,7 +1278,7 @@ export function buildScreen(state: StateId, field: Rect): Screen {
       return {
         screen: 'playing',
         hud: playing({
-          plants: PLANT_IDS.map((id) => plant(id, 185, 'lancegrass')),
+          plants: LEVEL_TRAY.map((id) => plant(id, 185, 'lancegrass')),
           hint: {
             title: `${PLANTS.lancegrass.name}, ${PLANTS.lancegrass.role}`,
             text: PLANTS.lancegrass.blurb,

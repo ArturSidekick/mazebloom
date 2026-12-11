@@ -438,6 +438,7 @@ describe('a ghost that would break the Dare wears the cracked star', () => {
       grow: false,
       growOk: false,
       breaksDare,
+      blinds: [],
     }
   }
 
@@ -690,6 +691,7 @@ describe('paving', () => {
         grow: false,
         growOk: false,
         breaksDare: false,
+        blinds: [],
       }
       const rec = recorder()
       createGhostLayer(() => null).drawOver(rec.ctx, world, view(world, { camera: cam, ghost }), 800, 600, 1)

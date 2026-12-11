@@ -65,6 +65,42 @@ export function validateDefs(defs: GameDefs): string[] {
       if (!isNumber(a.factor) || a.factor < 0.1 || a.factor > 1) {
         bad(`${at}: factor ${a.factor} is not within 0.1 to 1`)
       }
+    } else if (a.kind === 'shot') {
+      if (!isNumber(a.damage) || a.damage < 1) bad(`${at}: damage ${a.damage} is not a number >= 1`)
+      seconds(`${at}: interval`, a.interval)
+      if (!isNumber(a.minRange) || a.minRange < 0) bad(`${at}: minRange ${a.minRange} is not a number >= 0`)
+      // A band of no width covers no cell.
+      if (!isNumber(a.maxRange) || !(a.maxRange > a.minRange)) {
+        bad(`${at}: maxRange ${a.maxRange} is not above minRange ${a.minRange}`)
+      }
+      reach(`${at}: maxRange`, a.maxRange)
+      const splash = a.splash ?? 0
+      if (!isNumber(splash) || splash < 0) bad(`${at}: splash ${splash} is not a number >= 0`)
+      if (a.travel !== undefined) seconds(`${at}: travel`, a.travel, true)
+      // A multiplier below 1 would make limping insects harder to finish, not easier.
+      if (a.limp !== undefined && (!isNumber(a.limp) || a.limp < 1)) {
+        bad(`${at}: limp ${a.limp} is not a number >= 1`)
+      }
+      // A cell-aimed shot and a shot in the air land on a point, not on an insect: only a burst can hit there.
+      const bursts = isNumber(splash) && splash > 0
+      if (a.target === 'fullest' && !bursts) bad(`${at}: the target 'fullest' needs a splash above 0`)
+      if (a.travel !== undefined && a.travel > 0 && !bursts)
+        bad(`${at}: a travel time needs a splash above 0`)
+      if (a.maxTargets !== undefined) {
+        targets(`${at}: maxTargets`, a.maxTargets)
+        if (!bursts) bad(`${at}: maxTargets needs a splash above 0`)
+      }
+    } else if (a.kind === 'burr') {
+      if (!isNumber(a.range) || a.range <= 0) bad(`${at}: range ${a.range} is not a number above 0`)
+      reach(`${at}: range`, a.range)
+      seconds(`${at}: interval`, a.interval)
+      if (!isNumber(a.perCell) || a.perCell <= 0) bad(`${at}: perCell ${a.perCell} is not a number above 0`)
+      targets(`${at}: targets`, a.targets)
+      whole(`${at}: hops`, a.hops, 0)
+      // Absent means a burr that never wears off; a burr that is worn off before it starts is no burr.
+      if (a.cells !== undefined && (!isNumber(a.cells) || a.cells <= 0)) {
+        bad(`${at}: cells ${a.cells} is not a number above 0`)
+      }
     }
   }
 
@@ -147,5 +183,11 @@ export function validateDefs(defs: GameDefs): string[] {
   whole('rules: jarPerWave', r.jarPerWave, 0)
   seconds('rules: rootingSeconds', r.rootingSeconds, true)
   seconds('rules: bonusCooldownSeconds', r.bonusCooldownSeconds, true)
+  // At 0 nobody would ever limp; above 1 an insect at full hp would.
+  if (!isNumber(r.limpShare) || r.limpShare <= 0 || r.limpShare > 1) {
+    bad(`rules: limpShare ${r.limpShare} is not above 0 and at most 1`)
+  }
+  // 0 is sound: a burr then hops only to an insect on its host's very spot.
+  amount('rules: burrHopRadius', r.burrHopRadius)
   return problems
 }

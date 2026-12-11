@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TEST_DEFS } from '../sim/fixtures.ts'
 import type { SimEvent } from '../sim/types.ts'
 import { createAudio, MASTER_LEVEL, outputLevel } from './engine.ts'
+import { LIMP_PITCH, rateLimitOf } from './events.ts'
 import { stepRatio } from './scale.ts'
 import type { SoundId } from './types.ts'
 
@@ -334,5 +335,53 @@ describe('upgrade events through the engine', () => {
       ['upgrade', 1],
       ['upgrade', stepRatio(1)],
     ])
+  })
+})
+
+describe('the shot and burr plants through the engine', () => {
+  beforeEach(() => {
+    rendered.length = 0
+    gains.length = 0
+    FakeContext.now = 1
+    vi.stubGlobal('AudioContext', FakeContext)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const hit = (limp: boolean): SimEvent => ({
+    type: 'hit',
+    insect: 1,
+    plant: 1,
+    x: 0,
+    y: 0,
+    damage: 6,
+    blocked: 0,
+    limp,
+  })
+  const burred: SimEvent = { type: 'burred', insect: 1, plant: 2, perCell: 1, hops: 0, cells: 16 }
+
+  it('a hit on a limping insect reaches the voice a major third up', () => {
+    const audio = unlocked()
+    audio.onEvents([hit(false)], TEST_DEFS)
+    FakeContext.now = 1.5
+    audio.onEvents([hit(true)], TEST_DEFS)
+    expect(rendered.map((r) => [r.id, r.pitch])).toEqual([
+      ['hit', 1],
+      ['hit', LIMP_PITCH],
+    ])
+  })
+
+  it('reset clears the longer gap of a volley sound too', () => {
+    const audio = unlocked()
+    audio.onEvents([burred], TEST_DEFS)
+    FakeContext.now = 1 + rateLimitOf('burr') / 2
+    audio.onEvents([burred], TEST_DEFS)
+    expect(rendered.map((r) => r.id)).toEqual(['burr'])
+    audio.reset()
+    audio.onEvents([burred], TEST_DEFS)
+    expect(rendered.map((r) => r.id)).toEqual(['burr', 'burr'])
   })
 })

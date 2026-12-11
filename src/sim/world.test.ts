@@ -186,6 +186,7 @@ describe('createWorld', () => {
     expect(world.plants).toEqual([])
     expect(world.insects).toEqual([])
     expect(world.zones).toEqual([])
+    expect(world.shots).toEqual([])
     expect(world.pending).toEqual([])
     expect(world.events).toEqual([])
     expect(world.waveRemaining).toEqual([0, 0, 0, 0, 0, 0])
@@ -198,6 +199,7 @@ describe('createWorld', () => {
       plantsSold: 0,
       bonusesUsed: 0,
       spawned: 0,
+      shotsFired: 0,
       upgrades: 0,
       rushes: 0,
       wavesCleared: 0,
@@ -207,9 +209,10 @@ describe('createWorld', () => {
       dewCommitted: 0,
       // One entry per offered bonus (First Furrow offers one) and per offered plant (two).
       bonusUses: [0],
-      damageBySource: { plant: 0, spray: 0, fire: 0 },
+      damageBySource: { plant: 0, spray: 0, fire: 0, burr: 0 },
       damageByPlant: [0, 0],
       hpLeaked: 0,
+      shotsWasted: 0,
       peakInsects: 0,
     })
     expect(createWorld(firstFurrow).seed).toBe(1)
@@ -466,13 +469,80 @@ describe('cloneWorld and hashWorld', () => {
   it('reads the damage of each source by its name: the order of the keys is no part of the hash', () => {
     const world = busy()
     const copy = cloneWorld(world)
-    const { plant, spray, fire } = copy.stats.damageBySource
-    copy.stats.damageBySource = { fire, spray, plant }
+    const { plant, spray, fire, burr } = copy.stats.damageBySource
+    copy.stats.damageBySource = { burr, fire, spray, plant }
     expect(Object.keys(copy.stats.damageBySource)).not.toEqual(Object.keys(world.stats.damageBySource))
     expect(hashWorld(copy)).toBe(hashWorld(world))
     // Two sources with their totals swapped are another world.
-    copy.stats.damageBySource = { plant: fire, spray, fire: plant }
+    copy.stats.damageBySource = { plant: fire, spray, fire: plant, burr }
     expect(hashWorld(copy)).not.toBe(hashWorld(world))
+  })
+
+  /** A fight with a pod in the air and a burr on an insect: a Scatterpod and a Hitchburr by a long trail. */
+  const podsAndBurrs = () => {
+    const world = createWorld(
+      drawLevel(['E.............', '..............', '.............A'], {
+        plants: ['bramblet', 'scatterpod', 'hitchburr'],
+        waves: [wave('8A@0.3', '2S@1')],
+      }),
+    )
+    run(world, 1, [
+      { type: 'place', plant: 'hitchburr', x: 2, y: 1 },
+      { type: 'place', plant: 'scatterpod', x: 8, y: 2 },
+      { type: 'call' },
+    ])
+    for (let t = 0; t < 2000; t++) {
+      if (world.shots.length > 0 && world.insects.some((i) => i.burr > 0 && i.burrLeft > 0)) return world
+      run(world, 1)
+    }
+    throw new Error('no pod in the air beside a burr')
+  }
+
+  it('covers every shot in the air, field by field, every burr an insect carries, and their counters', () => {
+    const world = podsAndBurrs()
+    const hash = hashWorld(world)
+    const burred = world.insects.findIndex((i) => i.burr > 0)
+    const changes: [string, (w: World) => void][] = [
+      ['one shot fewer', (w) => w.shots.pop()],
+      ['one shot more', (w) => w.shots.push({ ...w.shots[0]!, id: w.shots[0]!.id + 1 })],
+      ['shot.id', (w) => (w.shots[0]!.id += 1)],
+      ['shot.plant', (w) => (w.shots[0]!.plant += 1)],
+      ['shot.kind', (w) => (w.shots[0]!.kind = 'arrowleaf')],
+      ['shot.tier', (w) => (w.shots[0]!.tier += 1)],
+      ['shot.x0', (w) => (w.shots[0]!.x0 += 1e-9)],
+      ['shot.y0', (w) => (w.shots[0]!.y0 += 1e-9)],
+      ['shot.x', (w) => (w.shots[0]!.x += 1e-9)],
+      ['shot.y', (w) => (w.shots[0]!.y += 1e-9)],
+      ['shot.launchTick', (w) => (w.shots[0]!.launchTick -= 1)],
+      ['shot.landTick', (w) => (w.shots[0]!.landTick += 1)],
+      ['shot.damage', (w) => (w.shots[0]!.damage += 1e-9)],
+      ['shot.splash', (w) => (w.shots[0]!.splash += 1e-9)],
+      ['shot.maxTargets', (w) => (w.shots[0]!.maxTargets += 1)],
+      ['shot.limp', (w) => (w.shots[0]!.limp += 1e-9)],
+      ['insect.burr', (w) => (w.insects[burred]!.burr += 1e-9)],
+      ['insect.burrHops', (w) => (w.insects[burred]!.burrHops += 1)],
+      ['insect.burrLeft', (w) => (w.insects[burred]!.burrLeft -= 1e-9)],
+      ['insect.burrKind', (w) => (w.insects[burred]!.burrKind = 'scatterpod')],
+      ['stats.shotsFired', (w) => (w.stats.shotsFired += 1)],
+      ['stats.shotsWasted', (w) => (w.stats.shotsWasted += 1)],
+      ['stats.damageBySource.burr', (w) => (w.stats.damageBySource.burr += 1e-9)],
+    ]
+    for (const [name, change] of changes) {
+      const copy = cloneWorld(world)
+      expect(hashWorld(copy), name).toBe(hash)
+      change(copy)
+      expect(hashWorld(copy), name).not.toBe(hash)
+    }
+    // The run behind it was worth hashing.
+    expect(world.stats.damageBySource.burr).toBeGreaterThan(0)
+    expect(world.stats.shotsFired).toBeGreaterThan(0)
+  })
+
+  it('leaves burrTotal out: it is for drawing the burr as it wears', () => {
+    const world = podsAndBurrs()
+    const copy = cloneWorld(world)
+    copy.insects.find((i) => i.burr > 0)!.burrTotal += 1
+    expect(hashWorld(copy)).toBe(hashWorld(world))
   })
 
   it('leaves deathBy out: nothing reads it across a tick', () => {
@@ -509,7 +579,7 @@ describe('cloneWorld and hashWorld', () => {
 
     expect(JSON.stringify(world.stats)).toBe(stats)
     expect(world.stats.bonusUses).toEqual([0, 0])
-    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 0 })
+    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 0, burr: 0 })
     expect(world.stats.damageByPlant).toEqual([0, 0, 0, 0])
     expect(dareStatus(world)).toEqual({ state: 'open', value: 0, limit: 0 })
     expect(hashWorld(world)).toBe(hash)

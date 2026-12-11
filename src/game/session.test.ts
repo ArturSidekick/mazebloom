@@ -16,7 +16,7 @@ import {
   type Session,
   type SessionDeps,
 } from './session.ts'
-import { FIRST, LONE_ANTS, TEST_DEFS, TWIN } from './testkit.ts'
+import { BURRS, FIRST, LONE_ANTS, TEST_DEFS, TWIN } from './testkit.ts'
 
 const FRAME = TICK_DT
 
@@ -454,6 +454,21 @@ describe('the end of a level in real time', () => {
     // nothing can be picked up or selected any more
     r.session.arm({ kind: 'plant', plant: 'bramblet' })
     expect(r.session.armed).toBeNull()
+  })
+
+  it('a selected burr plant is let go when the level ends, so its specks never show behind the result', () => {
+    const r = rig(BURRS)
+    r.session.command({ type: 'place', plant: 'hitchburr', x: 2, y: 0 })
+    r.session.frame(FRAME, true)
+    const id = plantAtCell(r.session.world, 2, 0)!.id
+    r.session.select(id)
+    expect(r.session.selected).toBe(id)
+    r.session.command({ type: 'call' })
+    for (let i = 0; i < 30000 && !r.session.outcome; i++) r.session.frame(FRAME * 3, true)
+    expect(r.session.outcome).not.toBeNull()
+    expect(r.session.selected).toBe(-1)
+    r.session.select(id)
+    expect(r.session.selected).toBe(-1)
   })
 })
 

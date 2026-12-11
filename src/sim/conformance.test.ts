@@ -679,6 +679,11 @@ describe('conformance: plant attacks (3g)', () => {
           arm: 3,
           reach: 4,
           targets: [0],
+          // A line strikes from the plant's centre and fires no shot.
+          x: 7.5,
+          y: 0.5,
+          shot: -1,
+          travel: 0,
         },
       },
       {
@@ -692,6 +697,10 @@ describe('conformance: plant attacks (3g)', () => {
           arm: 3,
           reach: 3,
           targets: [0],
+          x: 7.5,
+          y: 0.5,
+          shot: -1,
+          travel: 0,
         },
       },
       {
@@ -705,6 +714,10 @@ describe('conformance: plant attacks (3g)', () => {
           arm: 3,
           reach: 2,
           targets: [0],
+          x: 7.5,
+          y: 0.5,
+          shot: -1,
+          travel: 0,
         },
       },
     ])
@@ -966,6 +979,10 @@ describe('conformance: plant attacks (3g)', () => {
         arm: 3,
         reach: 2,
         targets: [0, 1, 2],
+        x: 7.5,
+        y: 0.5,
+        shot: -1,
+        travel: 0,
       },
     ])
     expect(ofType(events, 'hit').map((e) => [e.insect, e.damage, e.blocked])).toEqual([
@@ -1046,7 +1063,20 @@ describe('conformance: plant attacks (3g)', () => {
     expect(plantCoverage(wet, 'lancegrass', 0, 0, 1)).toEqual([1, 2, 3, 4, 6])
     const wetEvents = tick(wet, [place('lancegrass', 0, 0), CALL])
     expect(ofType(wetEvents, 'attack')).toEqual([
-      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 0, arm: 1, reach: 4, targets: [0] },
+      {
+        type: 'attack',
+        plant: 0,
+        kind: 'lancegrass',
+        tier: 1,
+        cell: 0,
+        arm: 1,
+        reach: 4,
+        targets: [0],
+        x: 0.5,
+        y: 0.5,
+        shot: -1,
+        travel: 0,
+      },
     ])
     // A rock on (1,0): the arm has no cells.
     const dry = createWorld(lab(['.#~...', '......'], base))
@@ -1103,8 +1133,21 @@ describe('conformance: deaths, wave clears and the jar (3h, 3i)', () => {
       { type: 'placed', plant: 0, kind: 'lancegrass', cell: 0, midWave: false },
       { type: 'waveStarted', wave: 0, rush: false, bonus: 0 },
       { type: 'spawned', insect: 0, kind: 'aphid', entrance: 0 },
-      { type: 'attack', plant: 0, kind: 'lancegrass', tier: 1, cell: 0, arm: 2, reach: 1, targets: [0] },
-      { type: 'hit', insect: 0, plant: 0, x: 0.525, y: 1.5, damage: 10, blocked: 0 },
+      {
+        type: 'attack',
+        plant: 0,
+        kind: 'lancegrass',
+        tier: 1,
+        cell: 0,
+        arm: 2,
+        reach: 1,
+        targets: [0],
+        x: 0.5,
+        y: 0.5,
+        shot: -1,
+        travel: 0,
+      },
+      { type: 'hit', insect: 0, plant: 0, x: 0.525, y: 1.5, damage: 10, blocked: 0, limp: false },
       { type: 'died', insect: 0, kind: 'aphid', x: 0.525, y: 1.5, bounty: 1, source: 'plant' },
       { type: 'waveCleared', wave: 0, bonus: 12, jar: 40 },
     ])
@@ -2200,5 +2243,44 @@ describe('conformance: bites and losing (3c)', () => {
     expect(world.tick).toBe(lostTick + 1)
     expect(world.insects.length).toBe(1)
     expect(world.plants).toEqual([])
+  })
+})
+
+// --- formulas exactly as written (section 9): one value per formula of slice 1 -----------------------
+
+describe('conformance: the burr and the limp hit, evaluated as written', () => {
+  const TRAY: PlantId[] = [...ALL_PLANTS, 'hitchburr', 'duskbloom']
+
+  it('burr damage is burr * d: a tier 2 Hitchburr (1.4 a cell) on a Shield Bug (1/75 cell a tick)', () => {
+    // The Hitchburr at (1,0) reaches the entrance (0,1): dx = -1, dy = 1, 2 <= 1.5 * 1.5.
+    const world = createWorld(corridor({ plants: TRAY, waves: [{ groups: [grp('shield')] }] }))
+    const events = tick(world, [place('hitchburr', 1, 0), { type: 'upgrade', x: 1, y: 0 }, CALL])
+    expect(ofType(events, 'burred')).toEqual([
+      { type: 'burred', insect: 0, plant: 0, perCell: 1.4, hops: 0, cells: 16 },
+    ])
+    tick(world)
+    // 1.4 * (0.8 * 1 * TICK_DT). (1.4 * 0.8) * TICK_DT would be 0.018666666666666665.
+    expect(world.stats.damageBySource.burr).toBe(0.018666666666666668)
+    expect(insect(world, 0).hp).toBe(119.98133333333334)
+    expect(insect(world, 0).burrLeft).toBe(16 - 0.013333333333333334)
+  })
+
+  it('the limp hit multiplies first and subtracts armour after: 17 * 3 - 6 = 45 on a limping Shield Bug', () => {
+    // A tier 3 Duskbloom at (2,0) sees the entrance (0,1): dx = -2, dy = 1, 5 <= 2.5 * 2.5.
+    const world = createWorld(corridor({ plants: TRAY, waves: [{ groups: [grp('shield')] }] }))
+    const upgrade: Command = { type: 'upgrade', x: 2, y: 0 }
+    const first = tick(world, [place('duskbloom', 2, 0), upgrade, upgrade, CALL])
+    // At full hp it is no limp hit: 17 - 6.
+    expect(ofType(first, 'hit')).toEqual([
+      { type: 'hit', insect: 0, plant: 0, x: 1 / 75 + 0.5, y: 1.5, damage: 11, blocked: 6, limp: false },
+    ])
+    // Under half its 120 hp it limps. (17 - 6) * 3 would be 33.
+    insect(world, 0).hp = 50
+    const log: Logged[] = []
+    runTo(world, 49, log)
+    expect(logged(log, 'hit').map((l) => [l.tick, l.event.damage, l.event.blocked, l.event.limp])).toEqual([
+      [48, 45, 6, true],
+    ])
+    expect(insect(world, 0).hp).toBe(5)
   })
 })

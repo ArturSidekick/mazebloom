@@ -18,7 +18,11 @@
         | arrival-also | arrival-stats | arrival-stars | guide | guide-menu | settings
         | settings-reset-armed | paused-wave-list | menu-areas | won-stars | selection-dare-wave
         | selection-dare-upgrade | selection-capped | goals-over | lost-kept | menu-area-next
-      &tray=crowded shows any state over the fullest tray (src/ui/fixtures.ts lists the other parameters)
+        | selection-scatterpod | selection-hitchburr | selection-arrowleaf | selection-duskbloom
+      &tray=crowded shows any state over the fullest tray: every plant of the game, five bonuses
+      &plant=hitchburr&tier=1 is the plant whose card arrival-stats shows (&tier also sets the tier of
+      the four selection states of the new plants)
+      (src/ui/fixtures.ts lists the other parameters)
     -->
     <div id="app">
       <canvas id="field" aria-label="Game field"></canvas>

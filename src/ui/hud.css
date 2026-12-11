@@ -1246,7 +1246,10 @@
 }
 
 /* its numbers at this tier, and behind an arrow what the tier on offer would make them: two to a row,
-   and a line too long for half the row (a wide font, a long label) takes the whole of it */
+   and a line too long for half the row (a wide font, a long label, a worded value such as "1 a cell for
+   16 cells") takes the whole of it. A line too long for the whole row breaks between its parts first:
+   the arrow and the next tier's value go on under the label and the value. Only a part wider than the
+   whole row breaks between its own words; nothing is ever cut. */
 .mb-sel__stats {
   display: flex;
   flex-wrap: wrap;
@@ -1261,16 +1264,32 @@
 .mb-statline {
   display: flex;
   flex: 1 0 calc(50% - 6px);
+  flex-wrap: wrap;
+  /* A line is never narrower than all of it on one line, or the row where that is more: so a long line
+     takes a row of its own instead of folding into half of one. */
+  min-width: fit-content;
+  /* a line that wraps goes on right under itself, though the line beside it in the row is taller */
+  align-self: flex-start;
+  align-content: flex-start;
   align-items: baseline;
-  gap: 5px;
+  gap: 0 5px;
   font-size: 12.5px;
   line-height: 1.25;
-  white-space: nowrap;
+}
+
+/* each part is whole on its line, unless it alone is wider than the row */
+.mb-statline > * {
+  max-width: 100%;
 }
 
 .mb-statline__label {
   color: var(--ink-soft);
   font-weight: 700;
+}
+
+/* a line worded whole in its value ("Double to the limping") starts where the others do */
+.mb-statline__label:empty {
+  display: none;
 }
 
 .mb-statline__value {
@@ -2010,18 +2029,20 @@
   font-size: 16px;
 }
 
-/* the narrow band of the smallest phones on their side: smaller type, so the words still fit a line */
+/* The narrow band of the smallest phones on their side (CAPTION_SIDE_BAND_MIN, 120 px, as the bed's
+   cells allow): smaller type and slimmer sides, so its longest word ("Lancegrass") still fits a line in
+   a font as wide as Linux gives. Breaking inside a word is the last resort of a longer one. */
 .mb-caption[data-narrow] {
   padding: 0 4px 0 6px;
 }
 
 .mb-caption[data-narrow] .mb-bubble {
-  padding: 8px 7px 9px;
+  padding: 8px 5px 9px;
 }
 
 .mb-caption[data-narrow] .mb-bubble__text {
-  padding: 0 1px;
-  font-size: 14px;
+  padding: 0;
+  font-size: 13.5px;
   line-height: 1.22;
   overflow-wrap: anywhere;
 }
@@ -2635,8 +2656,13 @@
   line-height: 1.35;
 }
 
-.mb-arrival__line:first-child {
+/* the blurb (the other lines follow the numbers, in .mb-arrival__more) */
+.mb-arrival__lines:first-child > .mb-arrival__line:first-child {
   font-weight: 800;
+}
+
+.mb-stats:not([hidden]) + .mb-arrival__more {
+  margin-top: 10px;
 }
 
 .mb-stats {
@@ -2652,17 +2678,34 @@
 
 .mb-stats__row {
   display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 0 10px;
   font-size: 14px;
   font-weight: 700;
 }
 
+/* The value and, behind the arrow, the next tier's, held to the right edge. A flex line breaks between
+   whole parts before any part breaks inside itself: the next tier's value goes under the value, and in
+   a font too wide even for that, the value goes under the label. Only a part wider than the whole row
+   breaks between its words. */
 .mb-stats__value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0 6px;
+  min-width: 0;
+  margin-left: auto;
+  font-weight: 900;
+  text-align: right;
+}
+
+.mb-stats__then {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-weight: 900;
 }
 
 /* what the tier on offer would make it: after an arrow, so not only its colour says so */
@@ -3667,6 +3710,45 @@
     width: min(620px, 100%);
   }
 
+  /* A card lies on its side too: the picture, the name and the tag at the left, the words and the
+     numbers at the right. Stacked, they left the words a fold some 100 px high, and the numbers below it. */
+  .mb-arrival:not([data-list]) .mb-sheet {
+    display: grid;
+    grid-template-columns: 168px minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+    grid-template-areas: 'top body' 'icon body' 'title body' 'tag body' 'actions actions';
+    column-gap: 18px;
+  }
+
+  .mb-arrival:not([data-list]) .mb-arrival__top {
+    grid-area: top;
+  }
+
+  .mb-arrival:not([data-list]) .mb-arrival__icon {
+    grid-area: icon;
+    margin-top: 4px;
+  }
+
+  .mb-arrival:not([data-list]) .mb-arrival__title {
+    grid-area: title;
+    font-size: 26px;
+    overflow-wrap: break-word;
+  }
+
+  .mb-arrival:not([data-list]) .mb-arrival__tagline {
+    grid-area: tag;
+    align-self: start;
+  }
+
+  .mb-arrival:not([data-list]) .mb-arrival__body {
+    grid-area: body;
+    margin-top: 0;
+  }
+
+  .mb-arrival:not([data-list]) .mb-sheet__actions {
+    grid-area: actions;
+  }
+
   .mb-sheet--tall .mb-sheet__actions {
     margin-top: 10px;
   }
@@ -3901,22 +3983,30 @@
     justify-content: center;
   }
 
+  /* The compact bonus card of a crowded tray, also beside two rows of plants with only a bonus or two:
+     the full-size card, its name wrapped in a wide font, stood taller than the plants' block beside
+     the Call button and stretched the whole tray (a bar's height may not follow the font). */
+  .mb-tray[data-plant-rows='2'] .mb-tray__bonuses,
   .mb-tray[data-many-tools] .mb-tray__bonuses {
     gap: 6px;
   }
 
+  .mb-tray[data-plant-rows='2'] .mb-bonus,
   .mb-tray[data-many-tools] .mb-bonus {
     width: 70px;
     min-height: 74px;
     padding: 3px;
   }
 
+  .mb-tray[data-plant-rows='2'] .mb-bonus .mb-card__name,
   .mb-tray[data-many-tools] .mb-bonus .mb-card__name {
     font-size: 11.5px;
     text-align: center;
     white-space: normal;
   }
 
+  .mb-tray[data-plant-rows='2'] .mb-bonus__icon,
+  .mb-tray[data-plant-rows='2'] .mb-bonus__icon canvas,
   .mb-tray[data-many-tools] .mb-bonus__icon,
   .mb-tray[data-many-tools] .mb-bonus__icon canvas {
     width: 36px;

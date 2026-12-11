@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { step } from '../sim/index.ts'
-import type { World } from '../sim/types.ts'
+import { plantAtCell, plantCoverage, sightLost, step } from '../sim/index.ts'
+import type { Command, World } from '../sim/types.ts'
 import { commandFor, ghostFor, itemForKey, sameItem, wouldGrow } from './input.ts'
-import { createWorld, DARE_PLANTS, TEST_LEVELS } from './testkit.ts'
+import { createWorld, DARE_PLANTS, SHOTS, TEST_DEFS, TEST_LEVELS } from './testkit.ts'
 
 /** A fixture level (0 First Furrow, 1 Twin Burrows, 2 Rockery) on the fixture definitions. */
 function world(level = 0): World {
@@ -35,6 +35,15 @@ describe('what is in hand', () => {
     expect(itemForKey(first, '3', 'Digit3')).toBeNull()
     expect(itemForKey(first, 'w', 'KeyW')).toBeNull()
     expect(itemForKey(first, 'q', 'KeyQ')).toEqual({ kind: 'bonus', bonus: 'spray' })
+  })
+
+  it('a tray of eight plants is picked up by 1 to 8', () => {
+    const shots = createWorld(SHOTS, 1)
+    SHOTS.plants.forEach((plant, i) => {
+      expect(itemForKey(shots, String(i + 1), `Digit${i + 1}`)).toEqual({ kind: 'plant', plant })
+    })
+    expect(itemForKey(shots, '9', 'Digit9')).toBeNull()
+    expect(itemForKey(shots, '0', 'Digit0')).toBeNull()
   })
 })
 
@@ -177,5 +186,131 @@ describe('the ghost and the Dare', () => {
     const w = atTheLimit()
     const grow = ghostFor(w, { kind: 'plant', plant: 'lancegrass' }, 7, 7, true)
     expect(grow).toMatchObject({ kind: 'plant', grow: true, growOk: true, breaksDare: false })
+  })
+})
+
+describe('the ghost and the plants that need a clear line (Ghost.blinds)', () => {
+  const ARROW = { type: 'place', plant: 'arrowleaf', x: 1, y: 2 } as const
+  const LANCE = { type: 'place', plant: 'lancegrass', x: 3, y: 4 } as const
+  const POD = { type: 'place', plant: 'scatterpod', x: 1, y: 0 } as const
+  const WALL = { kind: 'plant', plant: 'bramblet' } as const
+
+  /** SHOTS with the commands of `setup`, one a tick, each of them taken. */
+  function built(setup: Command[], dew = SHOTS.startDew): World {
+    const w = createWorld({ ...SHOTS, startDew: dew }, 1)
+    for (const command of setup) step(w, [command])
+    expect(w.plants).toHaveLength(setup.length)
+    return w
+  }
+
+  /** The cells each standing plant really loses once a wall stands on (x, y), in id order. */
+  function lostByPlacing(setup: Command[], x: number, y: number): { plant: number; cells: number[] }[] {
+    const before = built(setup)
+    const after = built(setup)
+    step(after, [{ type: 'place', plant: 'bramblet', x, y }])
+    expect(plantAtCell(after, x, y)?.kind).toBe('bramblet')
+    return before.plants
+      .map((p) => {
+        const now = plantCoverage(after, p.kind, p.x, p.y, p.tier)
+        const cells = plantCoverage(before, p.kind, p.x, p.y, p.tier).filter((c) => !now.includes(c))
+        return { plant: p.id, cells }
+      })
+      .filter((lost) => lost.cells.length > 0)
+  }
+
+  const sorted = (blinds: { plant: number; cells: number[] }[]) =>
+    blinds.map((b) => ({ plant: b.plant, cells: [...b.cells].sort((a, c) => a - c) }))
+
+  it('a wall in front of an Arrowleaf and across a Lancegrass arm crosses out what each would lose', () => {
+    const setup = [ARROW, POD, LANCE]
+    const w = built(setup)
+    const ghost = ghostFor(w, WALL, 3, 2)
+    if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(ghost.check.ok).toBe(true)
+    const expected = lostByPlacing(setup, 3, 2)
+    // the sniper and the piercer lose cells; the mortar lobs over walls and loses none
+    expect(expected.map((b) => w.plants.find((p) => p.id === b.plant)!.kind)).toEqual([
+      'arrowleaf',
+      'lancegrass',
+    ])
+    expect(sorted(ghost.blinds)).toEqual(sorted(expected))
+  })
+
+  it('any plant aimed there shows it, an attacker as well as a wall', () => {
+    const w = built([ARROW])
+    const ghost = ghostFor(w, { kind: 'plant', plant: 'duskbloom' }, 3, 2)
+    if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(ghost.blinds).toEqual(sightLost(w, 3, 2))
+    expect(ghost.blinds.length).toBe(1)
+  })
+
+  it('a cell that hides nothing costs nothing', () => {
+    const w = built([ARROW])
+    const ghost = ghostFor(w, WALL, 8, 4)
+    if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(ghost.check.ok).toBe(true)
+    expect(ghost.blinds).toEqual([])
+  })
+
+  it('a placement the purse cannot pay for yet still shows its cost', () => {
+    const setup = [ARROW]
+    const w = built(setup, TEST_DEFS.plants.arrowleaf.tiers[0]!.cost + 5)
+    const ghost = ghostFor(w, WALL, 3, 2)
+    if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(ghost.check).toMatchObject({ ok: false, reason: 'dew' })
+    expect(ghost.blinds).toEqual(sightLost(w, 3, 2))
+    expect(ghost.blinds.length).toBe(1)
+  })
+
+  it('a placement the maze refuses still shows its cost, like its trail', () => {
+    // a wall across the bed but for (3, 2): a plant there would cut the bugs off
+    const column = [0, 1, 3, 4].map((y) => ({ type: 'place', plant: 'bramblet', x: 3, y }) as const)
+    const w = built([ARROW, ...column])
+    const ghost = ghostFor(w, WALL, 3, 2)
+    if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(ghost.check).toMatchObject({ ok: false, reason: 'blocks' })
+    expect(ghost.blinds.length).toBeGreaterThan(0)
+    expect(ghost.blinds).toEqual(sightLost(w, 3, 2))
+  })
+
+  it('mid-wave, the crosses hold while bugs walk over and past the aimed cell', () => {
+    // (2, 1) is on the trail: free on some ticks, under a bug on others, and on others again a wall
+    // there would bend a bug still walking. The cost of the wall is the same throughout.
+    const w = built([ARROW])
+    step(w, [{ type: 'call' }])
+    const reasons = new Set<string | null>()
+    for (let t = 0; t < 1500 && w.phase === 'wave'; t++, step(w, [])) {
+      const ghost = ghostFor(w, WALL, 2, 1)
+      if (ghost.kind !== 'plant') throw new Error('not a plant ghost')
+      reasons.add(ghost.check.reason)
+      expect(ghost.blinds.length).toBeGreaterThan(0)
+      expect(ghost.blinds).toEqual(sightLost(w, 2, 1))
+    }
+    expect([...reasons].sort()).toEqual(['insect', 'reroutes', null].sort())
+  })
+
+  it('where no plant can ever stand, nothing is crossed out', () => {
+    // an Arrowleaf and a Lancegrass whose lines pass over the burrow
+    const w = built([
+      { type: 'place', plant: 'arrowleaf', x: 0, y: 0 },
+      { type: 'place', plant: 'lancegrass', x: 0, y: 4 },
+    ])
+    const [entrance] = SHOTS.entrances
+    expect(sightLost(w, entrance!.x, entrance!.y).length).toBeGreaterThan(0)
+    const burrow = ghostFor(w, WALL, entrance!.x, entrance!.y)
+    if (burrow.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(burrow.check.reason).toBe('terrain')
+    expect(burrow.blinds).toEqual([])
+    // and on a plant's own cell
+    const occupied = ghostFor(w, WALL, 0, 0)
+    if (occupied.kind !== 'plant') throw new Error('not a plant ghost')
+    expect(occupied.check.reason).toBe('occupied')
+    expect(occupied.blinds).toEqual([])
+  })
+
+  it('a grow stands where a wall already blocks the view: it blinds nobody new', () => {
+    const w = built([ARROW, { type: 'place', plant: 'bramblet', x: 3, y: 2 }])
+    const ghost = ghostFor(w, { kind: 'plant', plant: 'lancegrass' }, 3, 2)
+    expect(ghost).toMatchObject({ kind: 'plant', grow: true, growOk: true, blinds: [] })
   })
 })

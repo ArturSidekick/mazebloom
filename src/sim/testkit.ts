@@ -26,6 +26,7 @@ export function validateLevel(level: LevelDef, defs: GameDefs = TEST_DEFS): stri
  * reading order) and 'A' for the apple, both on soil; to stand one on paving, pass `terrain` in `over`.
  * Defaults are generous so a test only states what it is about: plenty of dew, every plant, both
  * bonuses, rushing allowed, no tier cap, one wave of one ant, area 1, Crisp at 17 bites, no Dare.
+ * "Every plant" is the MVP four: tests read stats by tray index, so a test of a newer plant names its tray.
  */
 export function drawLevel(rows: string[], over: Partial<LevelDef> = {}): LevelDef {
   const entrances: Cell[] = []
@@ -93,6 +94,7 @@ export function only<T extends SimEvent['type']>(
   return events.filter((e): e is Extract<SimEvent, { type: T }> => e.type === type)
 }
 
+// The MVP four only: a longer list would change every random script, and the hashes pinned on them.
 const ANY_PLANT: readonly PlantId[] = [
   'bramblet',
   'bramblet',

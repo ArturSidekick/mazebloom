@@ -24,13 +24,18 @@ import {
   dewIcon,
   drawApple,
   drawBonusIcon,
+  BURR_HOOKS,
+  drawBurr,
   drawBurrow,
   drawDew,
   drawInsect,
+  drawLandingMark,
   drawLeafBit,
   drawPaving,
   drawPlant,
+  drawPod,
   drawRock,
+  drawShadow,
   drawStar,
   drawTierPips,
   featureIcon,
@@ -82,12 +87,23 @@ function cycle(t: number, period: number, still: number): number {
 }
 
 function plantPose(px: number, t: number, over: Partial<PlantPose> = {}): PlantPose {
-  return { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1, ...over }
+  return { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1, ready: 1, ...over }
 }
 
 function insectPose(kind: InsectId, px: number, t: number, over: Partial<InsectPose> = {}): InsectPose {
   const walked = t * INSECTS[kind].speed
-  return { px, t, walked, hp: 1, slowed: false, burning: false, sprayed: false, ...over }
+  return {
+    px,
+    t,
+    walked,
+    hp: 1,
+    slowed: false,
+    burning: false,
+    sprayed: false,
+    limping: false,
+    burr: 0,
+    ...over,
+  }
 }
 
 // --- plants ----------------------------------------------------------------------------------------
@@ -128,6 +144,39 @@ function plantTiles(kind: PlantId): Tile[] {
         draw: (ctx, px, t) => drawPlant(ctx, kind, plantPose(px, t, { attack: cycle(t, 1.8, still) })),
       })
     }
+  }
+  if (kind === 'scatterpod' || kind === 'hitchburr' || kind === 'duskbloom') {
+    // A shot or a burr toward the lower right: the pod squashes toward it, the burr on that side is
+    // thrown and grows back, the petals flare.
+    for (const still of [0.1, 0.35, 0.7]) {
+      tiles.push({
+        label: `strike ${still}`,
+        w: 1.3,
+        h: 1.3,
+        draw: (ctx, px, t) =>
+          drawPlant(ctx, kind, plantPose(px, t, { attack: cycle(t, 1.2, still), attackAngle: Math.PI / 4 })),
+      })
+    }
+  }
+  if (kind === 'arrowleaf') {
+    // It draws back as its cooldown runs (ready 0 -> 1), and on the blow the leaf toward the target
+    // is thrown out while the rest spring back.
+    for (const ready of [0, 0.5, 1]) {
+      tiles.push({
+        label: `ready ${ready}`,
+        w: 1.3,
+        h: 1.3,
+        draw: (ctx, px, t) =>
+          drawPlant(ctx, kind, plantPose(px, t, { ready: frozen ? ready : (t % 2.5) / 2.5 })),
+      })
+    }
+    tiles.push({
+      label: 'loosed, toward the right',
+      w: 1.3,
+      h: 1.3,
+      draw: (ctx, px, t) =>
+        drawPlant(ctx, kind, plantPose(px, t, { ready: 0, attack: cycle(t, 1, 0.2), attackAngle: 0 })),
+    })
   }
   if (kind === 'bramblet' || kind === 'gumweed') {
     // Neither strikes (a wall, an aura), so an attack pose must leave them exactly as they idle.
@@ -322,8 +371,8 @@ function wallTiles(): Tile[] {
       },
     },
     {
-      label: 'all four side by side',
-      w: 4.4,
+      label: 'all eight side by side',
+      w: 8.4,
       h: 1.4,
       ox: 0.7,
       draw: (ctx, px, t) => {
@@ -357,6 +406,10 @@ function insectTiles(kind: InsectId): Tile[] {
     ['burning', { burning: true }],
     ['sprayed', { sprayed: true }],
     ['all three', { slowed: true, burning: true, sprayed: true }],
+    ['limping', { limping: true }],
+    ['burred, whole', { burr: 1 }],
+    ['burred, worn to 0.3', { burr: 0.3 }],
+    ['limping, burred, slowed', { limping: true, burr: 0.6, slowed: true }],
   ]
   for (const [label, over] of states) {
     tiles.push({
@@ -522,6 +575,55 @@ function markTiles(): Tile[] {
       at(ctx, 2.6, 1, () => drawInsect(ctx, 'aphid', INSECTS.aphid.size, insectPose('aphid', px, t)))
     },
   })
+  // The marks of slice 1: a burr wearing down hook by hook, then the husk it drops.
+  for (let hooks = BURR_HOOKS; hooks >= 0; hooks -= hooks > 4 ? 2 : 1) {
+    tiles.push({
+      label: hooks === 0 ? 'husk' : `burr ${hooks} hooks`,
+      w: 0.8,
+      h: 0.8,
+      draw: (ctx, px) => drawBurr(ctx, px, hooks / BURR_HOOKS),
+    })
+  }
+  for (const [label, radius, close, pips] of [
+    ['landing, splash 1, 4 bugs, opening', 1, 0.2, 4],
+    ['landing, closed', 1, 1, 4],
+    ['landing, splash 1.5, 6 bugs', 1.5, 0.7, 6],
+    ['landing, no cap', 1, 0.7, 0],
+  ] as const) {
+    tiles.push({
+      label,
+      w: radius * 2 + 0.6,
+      h: radius * 2 + 0.6,
+      draw: (ctx, px) => drawLandingMark(ctx, px, radius, close, pips),
+    })
+  }
+  // On the smallest bugs, at the smallest cell: the burr and the notch keep their floor.
+  for (const kind of INSECT_IDS) {
+    for (const [label, over] of [
+      ['limping', { limping: true }],
+      ['burred', { burr: 0.75 }],
+    ] as const) {
+      tiles.push({
+        label: `${INSECTS[kind].name} ${label}`,
+        w: 1,
+        h: 1,
+        draw: (ctx, px, t) => drawInsect(ctx, kind, INSECTS[kind].size, insectPose(kind, px, t, over)),
+      })
+    }
+  }
+  tiles.push({
+    label: 'pod in the air, over its shadow',
+    w: 1.4,
+    h: 1.8,
+    oy: 1.2,
+    draw: (ctx, px, t) => {
+      drawShadow(ctx, px, 0.3)
+      ctx.save()
+      ctx.translate(0, -0.7)
+      drawPod(ctx, px, frozen ? 0.6 : t * 5)
+      ctx.restore()
+    },
+  })
   for (const spin of [0, 0.9, 2.2]) {
     tiles.push({
       label: `leaf bit ${spin}`,
@@ -627,7 +729,7 @@ const SECTIONS: Section[] = [
   {
     id: 'plants',
     title: 'Plants',
-    note: 'Faceless and radially symmetric. The silhouette hints at the range: square wall, plus, coil, halo.',
+    note: 'Faceless and radially symmetric. The silhouette hints at the range: square wall, plus, coil, halo; a pod far inside its seed ring, a rosette of burrs, hollow-centred arrows, a wide bloom in a tight halo.',
     tiles: PLANT_IDS.flatMap(plantTiles),
   },
   {
@@ -678,8 +780,8 @@ const SECTIONS: Section[] = [
   { id: 'props', title: 'Rocks, burrow, bonuses, dew', note: '', tiles: propTiles() },
   {
     id: 'marks',
-    title: 'Tier pips, paving, leaf bits',
-    note: 'Marks keep a floor of 5 px on screen. Paving is flat ground told by its bond of stones: no shadow and no lump, unlike a rock.',
+    title: 'Tier pips, paving, burrs, landing rings, leaf bits',
+    note: 'Marks keep a floor of 5 px on screen. Paving is flat ground told by its bond of stones: no shadow and no lump, unlike a rock. A burr counts its wear in hooks, one lost at a time; a landing ring counts in seed pips the bugs its burst can hit.',
     tiles: markTiles(),
     sizes: [24, 32, 48],
   },

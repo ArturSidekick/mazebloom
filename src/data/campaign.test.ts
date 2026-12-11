@@ -207,7 +207,7 @@ describe('validateCampaign refuses, one rule at a time', () => {
   })
 
   it('a tray with more plants than CAMPAIGN.trayPlants', () => {
-    // DEFS has fewer plant kinds than the limit, so the limit is lowered under the widest tray instead.
+    // Every shipping tray is within the limit, so the limit is lowered under the widest tray instead.
     const widest = Math.max(...LEVELS.map((level) => level.plants.length))
     const rules = { ...CAMPAIGN, trayPlants: widest - 1 }
     const expected = LEVELS.filter((level) => level.plants.length === widest).map(

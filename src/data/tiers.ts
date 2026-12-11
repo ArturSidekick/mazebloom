@@ -17,6 +17,12 @@ import type { PlantAttack, PlantTier } from '../sim/types.ts'
 export const LINT = {
   /** The most insects one attack is credited with. */
   heads: 6,
+  /** The share of its life an insect is taken to spend limping. */
+  limpLife: 0.5,
+  /** A hop is worth this share of a fresh burr. */
+  hop: 0.25,
+  /** The cells a burr that never wears off is credited with. */
+  foreverCells: 30,
   /** Slack for the comparison of two real numbers. */
   epsilon: 1e-9,
 } as const
@@ -50,6 +56,16 @@ export function tierWorth(attack: PlantAttack): number {
     case 'slow':
       // the cells of its preview: every other cell whose centre is within the radius
       return (1 / attack.factor - 1) * (bandCells(0, attack.radius) - 1)
+    case 'shot': {
+      const hits = attack.splash ? Math.min(attack.maxTargets ?? LINT.heads, LINT.heads) : 1
+      const limp = 1 + ((attack.limp ?? 1) - 1) * LINT.limpLife
+      return ((attack.damage * hits * limp) / attack.interval) * bandCells(attack.minRange, attack.maxRange)
+    }
+    case 'burr': {
+      const cells = attack.cells ?? LINT.foreverCells
+      const heads = Math.min(attack.targets, LINT.heads)
+      return ((attack.perCell * cells * heads) / attack.interval) * (1 + attack.hops * LINT.hop)
+    }
   }
 }
 

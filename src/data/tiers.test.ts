@@ -18,6 +18,18 @@ describe('the tier lint on the shipping plants', () => {
     expect(problems, problems.join('; ')).toEqual([])
   })
 
+  it.each(Object.values(PLANTS).filter((plant) => !plant.wall))(
+    '$id: the lint judges it by a real worth, every tier above none',
+    (plant) => {
+      // A worth of 0 (a kind the measure has no case for) would make the bound vacuous: 0 per dew.
+      plant.tiers.forEach((tier, t) => {
+        const worth = tierWorth(tier.attack)
+        expect(Number.isFinite(worth), `${plant.id} tier ${t + 1}: a finite worth`).toBe(true)
+        expect(worth, `${plant.id} tier ${t + 1}: a worth above 0`).toBeGreaterThan(0)
+      })
+    },
+  )
+
   it.each(MVP_ATTACKERS)('%s: tiers 2 and 3 are the derivation from the live tier 1', (id) => {
     const tiers = PLANTS[id].tiers
     const first = tiers[0]
@@ -35,6 +47,18 @@ describe('the tier lint on the shipping plants', () => {
       plant.tiers.forEach((tier, t) => {
         expect(Number.isInteger(tier.cost), `${plant.id} tier ${t + 1}: a whole price`).toBe(true)
         expect(tier.cost, `${plant.id} tier ${t + 1}: a price of 1 dew or more`).toBeGreaterThanOrEqual(1)
+      })
+    },
+  )
+
+  it.each(Object.values(PLANTS))(
+    '$id: tier 1 has no note, and every later tier says what it adds',
+    (plant) => {
+      // PlantTier.note is the upgrade button's line: '' for tier 1, one short line for each step after it.
+      // The rule table writes it for the MVP attackers; the hand-written tiers must keep it as well.
+      plant.tiers.forEach((tier, t) => {
+        if (t === 0) expect(tier.note, `${plant.id} tier 1: no note`).toBe('')
+        else expect(tier.note.trim(), `${plant.id} tier ${t + 1}: a note for its upgrade`).not.toBe('')
       })
     },
   )
@@ -161,5 +185,55 @@ describe('the measure', () => {
     expect(tierWorth({ kind: 'ring', damage: 5, interval: 0.5, targets: 10 })).toBe(60)
     // (1 / 0.8 - 1) x (21 - 1) other cells within radius 2.5
     expect(tierWorth({ kind: 'slow', radius: 2.5, factor: 0.8 })).toBe(5)
+  })
+
+  it('tierWorth of a made-up shot is the number worked out by hand: splash, heads and limp', () => {
+    const shot = {
+      kind: 'shot',
+      minRange: 1,
+      maxRange: 2,
+      damage: 10,
+      interval: 2,
+      target: 'fullest',
+      wallsBlock: false,
+    } as const
+    // without a splash one bug is hit: damage 10 x 1 / 2 s x the 12 cells from 1 to 2
+    expect(tierWorth(shot)).toBe(60)
+    // a burst of up to 3 bugs: 10 x 3 / 2 x 12
+    expect(tierWorth({ ...shot, splash: 1, maxTargets: 3 })).toBe(180)
+    // a burst with no cap, or a cap past the heads, is credited with 6 bugs: 10 x 6 / 2 x 12
+    expect(tierWorth({ ...shot, splash: 1 })).toBe(360)
+    expect(tierWorth({ ...shot, splash: 1, maxTargets: 10 })).toBe(360)
+    // maxTargets without a splash still hits one bug
+    expect(tierWorth({ ...shot, maxTargets: 3 })).toBe(60)
+    // limp 3 counts for half a life: x (1 + (3 - 1) x 0.5) = x 2. Damage 6 x 1 x 2 / 1 s x the 9 cells within 1.5
+    const sting = { ...shot, minRange: 0, maxRange: 1.5, damage: 6, interval: 1, target: 'weakest' } as const
+    expect(tierWorth({ ...sting, limp: 3 })).toBe(108)
+    // no limp, or a limp of 1, is no bonus
+    expect(tierWorth(sting)).toBe(54)
+    expect(tierWorth({ ...sting, limp: 1 })).toBe(54)
+    // travel and wallsBlock do not enter the measure
+    expect(tierWorth({ ...sting, travel: 0.5, wallsBlock: true })).toBe(54)
+  })
+
+  it('tierWorth of a made-up burr is the number worked out by hand: cells, heads and hops', () => {
+    const burr = {
+      kind: 'burr',
+      range: 1.5,
+      interval: 0.5,
+      perCell: 2,
+      targets: 1,
+      target: 'toughest',
+      hops: 0,
+      cells: 5,
+    } as const
+    // 2 a cell x 5 cells x 1 bug / 0.5 s
+    expect(tierWorth(burr)).toBe(20)
+    // two hops add a quarter of a fresh burr each: x 1.5
+    expect(tierWorth({ ...burr, hops: 2 })).toBe(30)
+    // a burr that never wears off is credited with 30 cells: 2 x 30 x 1 / 0.5
+    expect(tierWorth({ ...burr, cells: undefined })).toBe(120)
+    // the heads cap at 6: 2 x 5 x 6 / 0.5; the reach does not enter the measure
+    expect(tierWorth({ ...burr, targets: 9, range: 3 })).toBe(120)
   })
 })

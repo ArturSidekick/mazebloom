@@ -7,6 +7,10 @@
  * move them): tiers 2 and 3 of the attackers, the levels' area and Crisp threshold, TEST_AREAS and
  * TEST_CAMPAIGN.
  *
+ * Added when the shot and burr attacks came in (slice 1): Scatterpod, Hitchburr, Arrowleaf and Duskbloom
+ * as the frozen contract first numbered them (data/plants.new.ts), and the rule numbers limpShare and
+ * burrHopRadius. From then on these copies are frozen too; the shipping entries are free to move.
+ *
  * Tests only: index.ts does not export this file and no non-test code may import it. Never edit a number
  * here to follow a balance change; change one only to write a new rule test, and then expect to update
  * the expectations that hang on it.
@@ -88,6 +92,215 @@ const PLANTS: Record<PlantId, PlantDef> = {
       { cost: 50, attack: { kind: 'slow', radius: 2, factor: 0.4 }, note: 'Sap spreads wider' },
     ],
   },
+  scatterpod: {
+    id: 'scatterpod',
+    name: 'Scatterpod',
+    role: 'Mortar',
+    blurb:
+      'Lobs a seed pod over walls onto the fullest cell far away. A burst catches four bugs. Blind up close.',
+    wall: false,
+    tiers: [
+      {
+        cost: 100,
+        attack: {
+          kind: 'shot',
+          minRange: 2,
+          maxRange: 4.5,
+          damage: 22,
+          interval: 2.2,
+          target: 'fullest',
+          wallsBlock: false,
+          splash: 1,
+          maxTargets: 4,
+          travel: 0.6,
+        },
+        note: '',
+      },
+      {
+        cost: 60,
+        attack: {
+          kind: 'shot',
+          minRange: 2,
+          maxRange: 4.5,
+          damage: 31,
+          interval: 2.2,
+          target: 'fullest',
+          wallsBlock: false,
+          splash: 1,
+          maxTargets: 4,
+          travel: 0.6,
+        },
+        note: 'Heavier pods',
+      },
+      {
+        cost: 100,
+        attack: {
+          kind: 'shot',
+          minRange: 2,
+          maxRange: 4.5,
+          damage: 31,
+          interval: 2.2,
+          target: 'fullest',
+          wallsBlock: false,
+          splash: 1.5,
+          maxTargets: 6,
+          travel: 0.6,
+        },
+        note: 'Wider burst, six bugs',
+      },
+    ],
+  },
+  hitchburr: {
+    id: 'hitchburr',
+    name: 'Hitchburr',
+    role: 'Burr',
+    blurb:
+      'Sticks a burr on a passing bug. Each cell it walks costs it, armour or not, until the burr wears off.',
+    wall: false,
+    tiers: [
+      {
+        cost: 70,
+        attack: {
+          kind: 'burr',
+          range: 1.5,
+          interval: 0.8,
+          perCell: 1,
+          targets: 1,
+          target: 'toughest',
+          hops: 0,
+          cells: 16,
+        },
+        note: '',
+      },
+      {
+        cost: 42,
+        attack: {
+          kind: 'burr',
+          range: 1.5,
+          interval: 0.8,
+          perCell: 1.4,
+          targets: 1,
+          target: 'toughest',
+          hops: 0,
+          cells: 16,
+        },
+        note: 'Sharper burrs',
+      },
+      {
+        cost: 70,
+        attack: {
+          kind: 'burr',
+          range: 1.5,
+          interval: 0.8,
+          perCell: 1.4,
+          targets: 1,
+          target: 'toughest',
+          hops: 2,
+          cells: 16,
+        },
+        note: 'Burrs hop on',
+      },
+    ],
+  },
+  arrowleaf: {
+    id: 'arrowleaf',
+    name: 'Arrowleaf',
+    role: 'Sniper',
+    blurb: 'One heavy dart at the toughest bug it can see, far away. Walls and rocks block its view.',
+    wall: false,
+    tiers: [
+      {
+        cost: 130,
+        attack: {
+          kind: 'shot',
+          minRange: 3,
+          maxRange: 5.5,
+          damage: 60,
+          interval: 2.5,
+          target: 'toughest',
+          wallsBlock: true,
+        },
+        note: '',
+      },
+      {
+        cost: 78,
+        attack: {
+          kind: 'shot',
+          minRange: 3,
+          maxRange: 5.5,
+          damage: 84,
+          interval: 2.5,
+          target: 'toughest',
+          wallsBlock: true,
+        },
+        note: 'Heavier dart',
+      },
+      {
+        cost: 140,
+        attack: {
+          kind: 'shot',
+          minRange: 3,
+          maxRange: 7,
+          damage: 84,
+          interval: 2.5,
+          target: 'toughest',
+          wallsBlock: true,
+        },
+        note: 'Sees 7 cells',
+      },
+    ],
+  },
+  duskbloom: {
+    id: 'duskbloom',
+    name: 'Duskbloom',
+    role: 'Finisher',
+    blurb: 'Quick stings at the weakest bug it can see nearby. Limping bugs, under half health, take double.',
+    wall: false,
+    tiers: [
+      {
+        cost: 110,
+        attack: {
+          kind: 'shot',
+          minRange: 0,
+          maxRange: 2.5,
+          damage: 12,
+          interval: 0.8,
+          target: 'weakest',
+          wallsBlock: true,
+          limp: 2,
+        },
+        note: '',
+      },
+      {
+        cost: 66,
+        attack: {
+          kind: 'shot',
+          minRange: 0,
+          maxRange: 2.5,
+          damage: 17,
+          interval: 0.8,
+          target: 'weakest',
+          wallsBlock: true,
+          limp: 2,
+        },
+        note: 'Sharper stings',
+      },
+      {
+        cost: 110,
+        attack: {
+          kind: 'shot',
+          minRange: 0,
+          maxRange: 2.5,
+          damage: 17,
+          interval: 0.8,
+          target: 'weakest',
+          wallsBlock: true,
+          limp: 3,
+        },
+        note: 'Triple to the limping',
+      },
+    ],
+  },
 }
 
 const INSECTS: Record<InsectId, InsectDef> = {
@@ -162,6 +375,8 @@ const RULES: RulesDef = {
   jarFull: 100,
   jarPerWave: 40,
   bonusCooldownSeconds: 2,
+  limpShare: 0.5,
+  burrHopRadius: 1.5,
 }
 
 /** Plants, insects, bonuses and rules for tests. The testkit's createWorld uses it by default. */

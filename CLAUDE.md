@@ -15,6 +15,7 @@ npm run check        # typecheck + lint + unit tests + production build  (run be
 npm run e2e          # Playwright: desktop + mobile, against the dev server (CI uses the production build)
 npm run balance      # headless balance gates for every level (before every commit; CI runs it)
 npm run balance:search   # the search round: tries to beat the registered builds (about an hour a level)
+npm run perf         # the frame budget: production build, phone profile, CPU throttled 4x, alone
 npm run format       # prettier --write
 node scripts/shot.ts --url http://localhost:5173/ --out <file.png> [--mobile] [--eval "<js>"]   # screenshot
 scripts/e2e-linux.sh [playwright args]   # the browser suite in a Linux container, by CI's recipe
@@ -27,8 +28,26 @@ hour per level on one core, so run one process per level side by side
 holds". Anything a search finds that beats the registry is registered in `src/bot/builds.ts` and judged
 from then on.
 
+`npm run perf` (`e2e/perf.spec.ts`) times the game's frame callback on the phone profile with the CPU
+throttled 4x: twenty sighted plants and a crowd of forty ants on a fixture level, ten seconds at
+speed 1; the callback's 95th percentile must be under 16 ms and none over 50 ms. The gaps between frames
+and the frames the browser missed are printed beside it, not judged. It does not measure finish line 4.
+The callback only queues the canvas's draw calls; the headless browser rasterises the canvas afterwards,
+in software, and that time is not in the number. Measured with the raster on the same profile, Rockery's
+last wave with the sensible build takes 15.6 to 16.6 ms at the 95th percentile, the same as `v0.2.0`:
+at the edge of the 16 ms line, with at most about 1 ms to spare before the screen's 16.7 ms beat. The
+perf scene takes about 21 ms. Finish line 4 is to be measured at stage D on what the browser presents:
+the frames presented and the gaps between them, the raster included. `npm run perf` builds the game and
+drives `dist/` on the phone project with one worker (it stops if anything already holds its port), so
+run it alone on the developer's machine (nothing else busy, no balance search beside it) after any
+change to the sim's hot path or the renderer, and before a release tag. It is not in CI and
+`npm run e2e` lists it as skipped: a frame time taken beside other workers is not a measurement.
+
 CI runs on Linux, where the system fonts are wider than on a Mac: run `scripts/e2e-linux.sh` before
-pushing a HUD change (it needs only Docker). No HUD height may depend on where text wraps.
+pushing a HUD change (it needs only Docker). No HUD height may depend on where text wraps. Player-facing
+text in `src/data` (names, blurbs, notes) counts as a HUD change: a new or reworded blurb must fit the
+hint strip's two lines at 360 x 640 in the platform's font on the Mac and on Linux (the blurb test in
+`e2e/hud.spec.ts`).
 
 Use `E2E_PORT=<port>` when several runs share the machine. Stop servers you started by pid
 (`kill "$(cat file.pid)"`); `pkill` is blocked here. Vite allows one dev server per project folder:
@@ -55,8 +74,10 @@ src/sim/     deterministic, headless simulation. types.ts is the contract; index
              and its header comment is the rules specification.
 src/data/    plants (with their tiers), insects, bonuses, rules, levels as plain data in human units
              (seconds, cells). defs.ts bundles them as DEFS, the definitions the shipping game plays by.
-             levels.ts also holds AREAS and TAUGHT; tiers.ts derives tiers 2 and 3 from tier 1 and
-             lints them (gate L); campaign.ts holds validateCampaign and validateRelease.
+             levels.ts also holds AREAS and TAUGHT. tiers.ts derives tiers 2 and 3 of the MVP
+             attackers from tier 1 (MVP_TIER_RULES); the other plants' tiers are written by hand.
+             Its lint (lintTiers) runs on every plant's tiers in tiers.test.ts; gate L judges those of
+             each level's tray. campaign.ts holds validateCampaign and validateRelease.
 src/bot/     headless bots and balance gates. Runs in Node.
 src/render/  canvas renderer. camera.ts (grid <-> screen), palette.ts (every colour), art/ (sprites).
 src/audio/   synthesized sound.
@@ -145,8 +166,11 @@ Hard rules:
   `prefers-reduced-motion`.
 - **Reading a fight:** insects walk in stable lanes across the trail (render only; the sim position is the
   cell centre line), small species draw on top, and a health bar shows only for a moment after a blow. An
-  attack animation strikes on the frame the damage lands. Status effects never paint over an insect's body.
-  Screen shake moves by whole device pixels and never while paused.
+  attack animation strikes on the frame the damage lands. No status effect fills over a whole body: gum
+  trails a strand from under it, spray beads circle it, and the marks on it are the limp notch (a piece
+  missing from the rear of the shell), a burr hooked at the shoulder, counted by its hooks, and fire's
+  flames, which stream back across a burning bug. Screen shake moves by whole device pixels and never
+  while paused.
 
 ## Roadmap
 
@@ -213,8 +237,14 @@ Progress. Phase 2 is built in seven slices (0 to 6), each one commit and one tag
 is `v0.2.0`:** tiers and the `upgrade` command, the undo, paving, the stat counters, a wave's hp scale,
 the full level format, stars and Dares on the three MVP levels, save v2 with the migration of v1,
 settings, the Field guide and arrival cards. Upgrading and paving are proven on fixture levels; no
-campaign level offers them until slice 3 (the three MVP levels cap tiers at 1). Next: slice 1, the
-`shot` and `burr` attacks and the four new plants.
+campaign level offers them until slice 3 (the three MVP levels cap tiers at 1). **Slice 1, four
+plants, is `v0.3.0`:** the `shot` and `burr` attacks (line of sight, splash with a cap, limp, burrs that
+wear and hop) and Scatterpod, Hitchburr, Arrowleaf and Duskbloom, in the data at three tiers, drawn,
+sounded, worded in the HUD and played by the bots, with the frame budget's test and `npm run perf`.
+No new content reaches a player yet: no campaign level offers the new plants until slice 3, so the three
+MVP levels play exactly as in `v0.2.0`, game for game (a few things on them look different: see the
+CHANGELOG); the plants play on fixture levels (the browser suite) and are shown on the dev review pages.
+Next: slice 2, five abilities, wilt, the bosses, four insects and three bonuses.
 
 Release finish line. `v1.0.0` is tagged only when every line is true and checked by a command:
 
@@ -256,6 +286,9 @@ add signature elements of other games (no sun-economy flower, no pea-shooting pl
 - Code style: Prettier (no semicolons, single quotes, width 110). Named exports. Small pure functions.
   Comments explain why, not what.
 - Tests sit next to the code they test. Every sim rule has a test; every bug fix gets a regression test.
+- Every number a blurb or a note names has a claim in `src/data/text.test.ts`, which reads that number
+  from the data: a retune cannot leave the text behind. A number word that states no number of the data
+  ("hits one bug at a time") is listed there among the figures, with its reason.
 - Commits: imperative subject under 72 characters, a body when the why is not obvious. Work on `main`
   for now; tag releases (`v0.1.0-mvp`, ...).
 - Never commit secrets, personal details, absolute local paths, or screenshots from playtests.

@@ -88,3 +88,96 @@ export const FOUR_SPECIES: LevelDef = {
   name: 'Four Species',
   waves: [wave('1A/E1', '1R/E1', '1S/E1', '1P/E1', '1A/E2', '1R/E2', '1S/E2', '1P/E2')],
 }
+
+/**
+ * An 11 x 5 bed for the shot plants: the burrow and the apple at the two ends of the middle row, one rock
+ * in its centre, the tray of all eight plants, every tier open and dew for twenty sighted plants. The
+ * rock bends the trail and stands between a sighted plant and the cells behind it; a Scatterpod lobs
+ * over it. Twelve ants close behind one another (more than one burst can take) and two shield bugs; at
+ * most 18 bites against 20, so an unplanted bed still wins.
+ *
+ *   ...........
+ *   ...........
+ *   E....#....A
+ *   ...........
+ *   ...........
+ */
+export const SHOTS: LevelDef = {
+  id: 'shots',
+  name: 'Shots',
+  blurb: '',
+  area: 1,
+  cols: 11,
+  rows: 5,
+  terrain: ['...........', '...........', '.....#.....', '...........', '...........'],
+  entrances: [{ x: 0, y: 2 }],
+  apple: { x: 10, y: 2 },
+  startDew: 3000,
+  appleBites: 20,
+  plants: [
+    'bramblet',
+    'lancegrass',
+    'coilvine',
+    'gumweed',
+    'scatterpod',
+    'hitchburr',
+    'arrowleaf',
+    'duskbloom',
+  ],
+  bonuses: [
+    { id: 'spray', charges: 2 },
+    { id: 'fire', charges: 1 },
+  ],
+  maxTier: 3,
+  allowRush: true,
+  waves: [wave('12A@0.3', '2S@3+2')],
+  crispBites: 17,
+}
+
+/**
+ * A bed whose trail is a U of 24 cells (23 steps), forced by two rows of rock: east along row 1, down
+ * the last column, west along row 4. The rows outside the U are soil, so a Hitchburr can stand by the
+ * first cells and another by the cells a first burr has worn off on (16 cells on). Bramblet and
+ * Hitchburr, every tier open, three shield bugs: 9 bites against 20, so the burrs can be watched to the
+ * end.
+ *
+ *   ...........
+ *   E..........
+ *   ##########.
+ *   ##########.
+ *   A..........
+ *   ...........
+ */
+export const BURRS: LevelDef = {
+  id: 'burrs',
+  name: 'Burrs',
+  blurb: '',
+  area: 1,
+  cols: 11,
+  rows: 6,
+  terrain: ['...........', '...........', '##########.', '##########.', '...........', '...........'],
+  entrances: [{ x: 0, y: 1 }],
+  apple: { x: 0, y: 4 },
+  startDew: 1000,
+  appleBites: 20,
+  plants: ['bramblet', 'hitchburr'],
+  bonuses: [
+    { id: 'spray', charges: 2 },
+    { id: 'fire', charges: 1 },
+  ],
+  maxTier: 3,
+  allowRush: true,
+  waves: [wave('3S@3')],
+  crispBites: 17,
+}
+
+/**
+ * Shots with forty ants inside eight seconds, at eight times their hp so that they outlive the first
+ * volleys: the crowd of the frame budget test.
+ */
+export const CROWD: LevelDef = {
+  ...SHOTS,
+  id: 'crowd',
+  name: 'Crowd',
+  waves: [{ ...wave('40A@0.2'), hpScale: 8 }],
+}

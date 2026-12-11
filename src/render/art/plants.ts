@@ -1,7 +1,11 @@
 /**
- * The four plants. Faceless, radially symmetric, and each silhouette hints at the shape it covers:
+ * The eight plants. Faceless, radially symmetric, and each silhouette hints at the shape it covers:
  * Bramblet is a square clump (a wall), Lancegrass is a plus (rows and columns), Coilvine is a spiral
- * (the ring around it), Gumweed is a disc in a halo (an aura).
+ * (the ring around it), Gumweed is a disc in a halo (an aura). The four of the full game:
+ * Scatterpod is a pod in a ring of seeds set well away from it (a band far off, empty close by),
+ * Hitchburr a tight rosette of eight hooked burrs (one toward each cell round it), Arrowleaf eight thin
+ * arrow-headed spokes round a bare middle (long reach, hollow inside), Duskbloom a low, wide bloom in a
+ * dotted halo that hugs it (a short reach all round, its own cell included).
  *
  * A tier changes the sprite itself (PlantPose.tier): sturdier at tier 2, one more part at tier 3, each
  * a change of shape and never a tint. That is the flavour; the count a player reads is the bud pips at
@@ -10,6 +14,10 @@
  *   Lancegrass  thicker blades         then longer blades (it reaches further)
  *   Coilvine    a thicker coil         then a second coil end (it lashes two bugs)
  *   Gumweed     a larger sap bead      then a wider halo with droplets at its flanks (the sap spreads wider)
+ *   Scatterpod  a bigger pod           then the seed ring doubles (a wider burst)
+ *   Hitchburr   longer hooks           then each burr carries a second, smaller one (it hops)
+ *   Arrowleaf   broader arrowheads     then longer leaves (it sees further)
+ *   Duskbloom   a second petal row     then a third
  *   Bramblet    one tier
  */
 import type { PlantId } from '../../sim/types.ts'
@@ -47,11 +55,44 @@ export function drawPlant(ctx: Ctx, kind: PlantId, pose: PlantPose): void {
   if (rooting > 0) rootTimer(ctx, pose.px, rooting)
   ctx.scale(scale, scale)
   const tier = tierOf(pose)
-  if (kind === 'bramblet') bramblet(ctx, pose, scale)
-  else if (kind === 'lancegrass') lancegrass(ctx, pose, scale, tier)
-  else if (kind === 'coilvine') coilvine(ctx, pose, scale, tier)
-  else gumweed(ctx, pose, scale, tier)
+  switch (kind) {
+    case 'bramblet':
+      bramblet(ctx, pose, scale)
+      break
+    case 'lancegrass':
+      lancegrass(ctx, pose, scale, tier)
+      break
+    case 'coilvine':
+      coilvine(ctx, pose, scale, tier)
+      break
+    case 'gumweed':
+      gumweed(ctx, pose, scale, tier)
+      break
+    case 'scatterpod':
+      scatterpod(ctx, pose, scale, tier)
+      break
+    case 'hitchburr':
+      hitchburr(ctx, pose, scale, tier)
+      break
+    case 'arrowleaf':
+      arrowleaf(ctx, pose, scale, tier)
+      break
+    case 'duskbloom':
+      duskbloom(ctx, pose, scale, tier)
+      break
+    default: {
+      // Every id has its own sprite: a new one must be drawn, never shown as another plant.
+      const unknown: never = kind
+      throw new Error(`no sprite for plant ${String(unknown)}`)
+    }
+  }
   ctx.restore()
+}
+
+/** Where an attack is in its strike, 0..1, or -1 when the plant is not striking. */
+function striking(pose: PlantPose): number {
+  const k = pose.attack
+  return k > 0 && k < 1 ? k : -1
 }
 
 /** The tier a pose is drawn at: 1, 2 or 3, whatever number it was handed. */
@@ -464,4 +505,313 @@ function gumweed(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
   if (large) circle(ctx, -0.04, -0.045, 0.034)
   else circle(ctx, -0.085, -0.135, 0.02)
   fill(ctx, PALETTE.gumLight)
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Scatterpod: a squat seed pod on three round leaves, inside a loose ring of seeds drawn well away
+// from it. The straw between the pod and the ring is the hollow of its band: nothing close is hit.
+
+const POD_LEAVES = 3
+/** Seeds of the ring: their distance from the centre, and the turn that keeps one off the pip row. */
+const SEED_RING = 0.41
+const SEED_RING_INNER = 0.32
+const SEED_COUNT = 8
+const SEED_TURN = TAU / 16
+
+/** The pod seen from above: a ridged capsule with a dark lid and its seams. Shared with drawPod. */
+export function podShape(ctx: Ctx, r: number, w: number, thin: number): void {
+  const ridges = 6
+  ctx.beginPath()
+  for (let i = 0; i <= ridges; i++) {
+    const a = (i / ridges) * TAU
+    const b = ((i + 0.5) / ridges) * TAU
+    const x = Math.cos(a) * r
+    const y = Math.sin(a) * r
+    if (i === 0) ctx.moveTo(x, y)
+    else
+      ctx.quadraticCurveTo(Math.cos(b - TAU / ridges) * r * 1.16, Math.sin(b - TAU / ridges) * r * 1.16, x, y)
+  }
+  ctx.closePath()
+  fillInk(ctx, PALETTE.leafLight, w)
+  // The seams run from the lid to the rim between two ridges.
+  ctx.beginPath()
+  for (let i = 0; i < ridges; i++) {
+    const a = (i / ridges) * TAU
+    ctx.moveTo(Math.cos(a) * r * 0.42, Math.sin(a) * r * 0.42)
+    ctx.lineTo(Math.cos(a) * r * 0.86, Math.sin(a) * r * 0.86)
+  }
+  stroke(ctx, PALETTE.leafDark, thin)
+  circle(ctx, 0, 0, r * 0.4)
+  fillInk(ctx, PALETTE.leaf, thin)
+}
+
+/** One seed: a small dark grain, never under a pixel and a half across. */
+function seedDots(ctx: Ctx, count: number, ring: number, turn: number, r: number): void {
+  for (let i = 0; i < count; i++) {
+    const a = turn + (i / count) * TAU
+    const x = Math.cos(a) * ring
+    const y = Math.sin(a) * ring
+    ctx.moveTo(x + r, y)
+    ctx.ellipse(x, y, r, r * 0.72, a, 0, TAU)
+  }
+}
+
+function scatterpod(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
+  const w = plantW(pose.px, scale)
+  const thin = detailW(pose.px, scale)
+  const k = striking(pose)
+
+  // The seed ring drifts a little round the pod, like seed settling in wind.
+  const drift = 0.05 * Math.sin(pose.t * 0.7)
+  const seed = Math.max(0.034, 1.4 * pose.px) / scale
+  ctx.beginPath()
+  seedDots(ctx, SEED_COUNT, SEED_RING, SEED_TURN + drift, seed)
+  if (tier >= 3) seedDots(ctx, SEED_COUNT, SEED_RING_INNER, drift, seed * 0.9)
+  fillInk(ctx, PALETTE.wood, thin)
+
+  // Three round leaves under the pod: three-fold, unlike every other plant.
+  ctx.save()
+  ctx.rotate(-Math.PI / 2 + 0.04 * Math.sin(pose.t * 1.2))
+  ctx.beginPath()
+  for (let i = 0; i < POD_LEAVES; i++) {
+    const a = (i / POD_LEAVES) * TAU
+    const x = Math.cos(a) * 0.17
+    const y = Math.sin(a) * 0.17
+    ctx.moveTo(x + 0.13, y)
+    ctx.ellipse(x, y, 0.13, 0.09, a, 0, TAU)
+  }
+  fillInk(ctx, PALETTE.leaf, w)
+  ctx.restore()
+
+  // The fling: the pod squashes toward its target and springs back on the frame the pod leaves.
+  let r = tier >= 2 ? 0.2 : 0.17
+  ctx.save()
+  if (k >= 0) {
+    const kick = Math.sin(Math.min(1, k / 0.6) * Math.PI)
+    ctx.rotate(pose.attackAngle)
+    ctx.translate(0.07 * kick, 0)
+    ctx.scale(1 + 0.18 * kick, 1 - 0.14 * kick)
+    ctx.rotate(-pose.attackAngle)
+    r *= 1 - 0.08 * kick
+  }
+  ctx.rotate(0.08 * Math.sin(pose.t * 0.9))
+  podShape(ctx, r, w, thin)
+  ctx.restore()
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Hitchburr: a tight rosette with eight hooked burrs, one toward each cell round it. The burr toward the
+// bug it has just burred is gone for a moment and grows back.
+//
+// The burrs sit on the rosette's rim, not out on stalks: a ring of small inked balls standing apart from
+// the body would read as tier pips (its own, or the pips of the plant in the cell above).
+
+const BURR_ROSETTE = buildScallop(9, 0.13, 0.2)
+const BURR_ROSETTE_TOP = buildScallop(9, 0.06, 0.1, 2, TAU / 18)
+const BURR_RING = 0.285
+const BURR_BALL = 0.072
+/** Tier 3's hitchhiker: smaller, on the burr's shoulder, a little further round and out. */
+const BURR_RIDER = 0.045
+const BURR_RIDER_TURN = 0.2
+const BURR_RIDER_RING = 0.295
+
+/**
+ * Adds one burr ball's hooks to the current path: `hooks` spikes fanned round the outward side (the
+ * inner side is hidden by the rosette), each with a curl at the end.
+ */
+function burrHooks(ctx: Ctx, x: number, y: number, r: number, len: number, hooks: number, out: number): void {
+  for (let i = 0; i < hooks; i++) {
+    const a = out + (hooks === 1 ? 0 : (i / (hooks - 1) - 0.5) * 2.2)
+    const c = Math.cos(a)
+    const s = Math.sin(a)
+    const tipX = x + c * (r + len)
+    const tipY = y + s * (r + len)
+    ctx.moveTo(x + c * r * 0.8, y + s * r * 0.8)
+    ctx.lineTo(tipX, tipY)
+    // The hook bends back on itself: what holds on to a passing bug.
+    ctx.lineTo(tipX - c * len * 0.35 - s * len * 0.4, tipY - s * len * 0.35 + c * len * 0.4)
+  }
+}
+
+function hitchburr(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
+  const w = plantW(pose.px, scale)
+  const thin = detailW(pose.px, scale)
+  const k = striking(pose)
+  const hook = tier >= 2 ? 0.065 : 0.045
+  // Which of the eight burrs points at the bug it burred.
+  const gone = k >= 0 ? ((Math.round(pose.attackAngle / (TAU / 8)) % 8) + 8) % 8 : -1
+  const regrow = k >= 0 ? smoothstep(0.45, 1, k) : 1
+  const sway = 0.04 * Math.sin(pose.t * 1.4)
+
+  ctx.save()
+  ctx.rotate(sway * 0.5)
+  traceScallop(ctx, BURR_ROSETTE)
+  fillInk(ctx, PALETTE.leaf, w)
+  traceScallop(ctx, BURR_ROSETTE_TOP)
+  fill(ctx, PALETTE.leafLight)
+  ctx.restore()
+
+  // Burr i (or, `rider`, the one it carries): where it sits, its size, and how much of it has grown back.
+  const at = (i: number, rider: boolean): [number, number, number, number] => {
+    const g = i === gone ? regrow : 1
+    const a = (i / 8) * TAU + sway + (rider ? BURR_RIDER_TURN : 0)
+    const d = (rider ? BURR_RIDER_RING : BURR_RING) * g
+    return [Math.cos(a) * d, Math.sin(a) * d, g, a]
+  }
+  const burrs = (rider: boolean): void => {
+    const r = rider ? BURR_RIDER : BURR_BALL
+    ctx.beginPath()
+    for (let i = 0; i < 8; i++) {
+      const [x, y, g, a] = at(i, rider)
+      if (g > 0.05) burrHooks(ctx, x, y, r * g, hook * g * (rider ? 0.7 : 1), rider ? 2 : 3, a)
+    }
+    stroke(ctx, PALETTE.ink, thin)
+    ctx.beginPath()
+    for (let i = 0; i < 8; i++) {
+      const [x, y, g] = at(i, rider)
+      if (g <= 0.05) continue
+      ctx.moveTo(x + r * g, y)
+      ctx.arc(x, y, r * g, 0, TAU)
+    }
+    fillInk(ctx, PALETTE.burr, thin)
+  }
+  burrs(false)
+  // Tier 3: each burr carries a second, smaller one, the burr that hops on.
+  if (tier >= 3) burrs(true)
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Arrowleaf: eight narrow leaves with arrowheads, pointing outward from a bare collar: a long reach and
+// a hollow inside. A slow, heavy shot: while its cooldown runs it draws back (pose.ready), leaves pulled
+// in and the whole star wound a little, and on the blow it springs out with the leaf toward the target
+// thrown furthest.
+
+const ARROW_COLLAR = 0.1
+const ARROW_FROM = 0.13
+const ARROW_LENGTH = 0.41
+const ARROW_LENGTH_LONG = 0.47
+const ARROW_STALK = 0.03
+const ARROW_HEAD = 0.15
+const ARROW_HALF = 0.075
+const ARROW_HALF_BROAD = 0.105
+/** At ready = 1 the leaves are drawn back to this share of their length, and wound by this turn. */
+const ARROW_DRAWN = 0.84
+const ARROW_WIND = 0.12
+
+/** Adds the arrowhead of a leaf whose tip is at `len` along +x to the current path. */
+function arrowHead(ctx: Ctx, len: number, half: number): void {
+  const neck = len - ARROW_HEAD
+  // The barbs reach back past the neck, which is what makes it an arrowhead and not a lance.
+  ctx.moveTo(neck + 0.03, 0)
+  ctx.lineTo(neck - 0.03, -half)
+  ctx.lineTo(len, 0)
+  ctx.lineTo(neck - 0.03, half)
+  ctx.closePath()
+}
+
+function arrowleaf(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
+  const thin = detailW(pose.px, scale)
+  const k = striking(pose)
+  const ready = clamp01(pose.ready)
+  const full = tier >= 3 ? ARROW_LENGTH_LONG : ARROW_LENGTH
+  const half = tier >= 2 ? ARROW_HALF_BROAD : ARROW_HALF
+  const drawn = lerp(1, ARROW_DRAWN, smoothstep(0, 1, ready))
+  const wind = ARROW_WIND * smoothstep(0, 1, ready) + 0.025 * Math.sin(pose.t * 1.1)
+  // The leaf facing the target, and how far it is thrown out on the blow.
+  const aim = k >= 0 ? ((Math.round(pose.attackAngle / (TAU / 8)) % 8) + 8) % 8 : -1
+  const thrown = k >= 0 ? 0.09 * Math.sin(Math.min(1, k / 0.5) * Math.PI) : 0
+  const length = (i: number): number => full * drawn + (i === aim ? thrown : 0)
+
+  ctx.save()
+  ctx.rotate(wind)
+  // The stalks: one path stroked twice, ink under leaf, so eight thin stalks do not turn to solid ink.
+  ctx.beginPath()
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * TAU
+    ctx.moveTo(Math.cos(a) * ARROW_FROM, Math.sin(a) * ARROW_FROM)
+    const to = length(i) - ARROW_HEAD + 0.02
+    ctx.lineTo(Math.cos(a) * to, Math.sin(a) * to)
+  }
+  stroke(ctx, PALETTE.ink, ARROW_STALK + 2 * thin)
+  stroke(ctx, PALETTE.leaf, ARROW_STALK)
+  ctx.beginPath()
+  for (let i = 0; i < 8; i++) {
+    arrowHead(ctx, length(i), half)
+    ctx.rotate(TAU / 8)
+  }
+  fillInk(ctx, PALETTE.leafLight, thin)
+  ctx.restore()
+
+  // The bare collar: a ring, with the straw showing through it.
+  circle(ctx, 0, 0, ARROW_COLLAR)
+  stroke(ctx, PALETTE.ink, 0.045 + 2 * thin)
+  stroke(ctx, PALETTE.leaf, 0.045)
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Duskbloom: a low, wide bloom of many pale petals on a ring of leaves, in a dotted halo close round it.
+// Tier 2 and 3 add a petal row each. On a sting the petals flare.
+
+const DUSK_LEAVES = buildScallop(12, 0.3, 0.4)
+const DUSK_HALO = 0.445
+const DUSK_HALO_DOTS = 16
+/** Petal rows, outermost first: [count, from, to, half width, turn]. */
+const DUSK_ROWS: readonly (readonly [number, number, number, number, number])[] = [
+  [10, 0.07, 0.35, 0.075, 0],
+  [7, 0.05, 0.25, 0.07, TAU / 14],
+  [5, 0.04, 0.16, 0.06, 0],
+]
+
+function petals(ctx: Ctx, count: number, from: number, to: number, half: number, turn: number): void {
+  ctx.beginPath()
+  const mid = (from + to) / 2
+  for (let i = 0; i < count; i++) {
+    const a = turn + (i / count) * TAU
+    const c = Math.cos(a)
+    const s = Math.sin(a)
+    ctx.moveTo(c * from, s * from)
+    ctx.quadraticCurveTo(c * mid - s * half * 2, s * mid + c * half * 2, c * to, s * to)
+    ctx.quadraticCurveTo(c * mid + s * half * 2, s * mid - c * half * 2, c * from, s * from)
+  }
+}
+
+function duskbloom(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
+  const w = plantW(pose.px, scale)
+  const thin = detailW(pose.px, scale)
+  const k = striking(pose)
+  const flare = k >= 0 ? Math.sin(Math.min(1, k / 0.7) * Math.PI) : 0
+
+  // The halo: a ring of fine dots that hugs the bloom. They are solid and unringed, and well under a
+  // tier pip's size: a ring of inked beads would read as pips, its own or the plant's above.
+  const dot = Math.max(0.022, 1.1 * pose.px) / scale
+  ctx.beginPath()
+  const turn = 0.06 * Math.sin(pose.t * 0.6)
+  for (let i = 0; i < DUSK_HALO_DOTS; i++) {
+    const a = turn + ((i + 0.5) / DUSK_HALO_DOTS) * TAU
+    const x = Math.cos(a) * DUSK_HALO
+    const y = Math.sin(a) * DUSK_HALO
+    ctx.moveTo(x + dot, y)
+    ctx.arc(x, y, dot, 0, TAU)
+  }
+  fill(ctx, PALETTE.leafDark)
+
+  traceScallop(ctx, DUSK_LEAVES)
+  fillInk(ctx, PALETTE.leaf, w)
+
+  ctx.save()
+  ctx.rotate(0.03 * Math.sin(pose.t * 0.8) + 0.12 * flare)
+  ctx.scale(1 + 0.08 * flare, 1 + 0.08 * flare)
+  const rows = tier >= 3 ? 3 : tier >= 2 ? 2 : 1
+  for (let r = 0; r < rows; r++) {
+    const [count, from, to, half, spin] = DUSK_ROWS[r]!
+    petals(ctx, count, from, to, half, spin)
+    // The inner rows are smaller, fewer and of another shade, so a tier reads as rows, not as clutter.
+    fillInk(ctx, r === 1 ? PALETTE.gumLight : PALETTE.cream, thin * (r === 0 ? 1 : 0.8))
+  }
+  ctx.restore()
+
+  circle(ctx, 0, 0, 0.065)
+  fillInk(ctx, PALETTE.leafDark, thin)
+  circle(ctx, -0.018, -0.02, 0.022)
+  fill(ctx, PALETTE.sprout)
 }

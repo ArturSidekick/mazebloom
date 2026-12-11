@@ -15,6 +15,7 @@ export type Armed = { kind: 'plant'; plant: PlantId } | { kind: 'bonus'; bonus: 
  *   this plant would be grown from (then `check` is irrelevant and `growOk` says whether it is allowed).
  * - bonus: `check` carries the centre, radius and burning cells to light up.
  * NEW: `breaksDare` on both kinds; a plant ghost is always tier 1 (coverage = plantCoverage(..., 1)).
+ * NEW: `blinds` on a plant ghost.
  */
 export type Ghost =
   | {
@@ -26,6 +27,14 @@ export type Ghost =
       coverage: number[]
       grow: boolean
       growOk: boolean
+      /**
+       * NEW. What this plant would cost the plants that need a clear line (sim.sightLost(world, x, y)):
+       * for each standing line attacker or wallsBlock shot plant that would lose cells, those cells.
+       * The renderer crosses the cells out and rings the plant, the way the trail badge shows
+       * "before > after". Empty for most cells. It is shown while ANY plant is aimed, a wall included:
+       * that is the moment the decision is made.
+       */
+      blinds: { plant: number; cells: number[] }[]
       /**
        * NEW. True when placing it here would go through AND break the Dare:
        * check.ok && sim.wouldBreakDare(world, { type: 'place', plant, x, y }), or for a grow

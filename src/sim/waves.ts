@@ -106,6 +106,9 @@ export function resolveWaves(world: World, cleared: number[]): void {
   world.wave += 1
   world.spawningDone = false
   world.zones.length = 0
+  // Shots still in the air have nothing left to hit: they vanish without an event, each a wasted shot.
+  world.stats.shotsWasted += world.shots.length
+  world.shots.length = 0
   world.bonusCooldown = 0
   for (const plant of world.plants) {
     plant.cooldown = 0

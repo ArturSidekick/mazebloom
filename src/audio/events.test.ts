@@ -1,19 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { TEST_DEFS } from '../sim/fixtures.ts'
-import type { GameDefs, SimEvent } from '../sim/types.ts'
+import type { GameDefs, PlantAttack, PlantId, SimEvent } from '../sim/types.ts'
 import {
   BATCH_CAP,
   createEventSoundState,
   eventsToSounds,
+  LIMP_PITCH,
+  RATE_LIMIT_S,
+  rateLimitOf,
   soundForEvent,
   STREAK_MAX,
   upgradePitch,
+  VOLLEY_GAP_S,
   type EventSoundState,
 } from './events.ts'
-import { stepRatio } from './scale.ts'
+import { stepRatio, stepSemitones } from './scale.ts'
+import { RECIPES } from './sounds.ts'
+import type { SoundId } from './types.ts'
 
 const died: SimEvent = { type: 'died', insect: 1, kind: 'ant', x: 0, y: 0, bounty: 1, source: 'plant' }
-const hit = (damage: number, blocked: number): SimEvent => ({
+const hit = (damage: number, blocked: number, limp = false): SimEvent => ({
   type: 'hit',
   insect: 1,
   plant: 1,
@@ -21,8 +27,9 @@ const hit = (damage: number, blocked: number): SimEvent => ({
   y: 0,
   damage,
   blocked,
+  limp,
 })
-const attack = (kind: 'lancegrass' | 'coilvine' | 'bramblet' | 'gumweed', tier = 1): SimEvent => ({
+const attack = (kind: PlantId, tier = 1, travel = 0): SimEvent => ({
   type: 'attack',
   plant: 1,
   kind,
@@ -30,7 +37,11 @@ const attack = (kind: 'lancegrass' | 'coilvine' | 'bramblet' | 'gumweed', tier =
   cell: 0,
   arm: 0,
   reach: 1,
-  targets: [1],
+  targets: travel > 0 ? [] : [1],
+  x: 0.5,
+  y: 0.5,
+  shot: travel > 0 ? 1 : -1,
+  travel,
 })
 const bite: SimEvent = { type: 'bite', insect: 1, kind: 'ant', bites: 1, bitesLeft: 3 }
 const upgraded = (tier: number): SimEvent => ({
@@ -270,5 +281,240 @@ describe('eventsToSounds', () => {
       expect(req.pitch).toBe(1)
       expect(req.volume).toBe(1)
     }
+  })
+})
+
+describe('the shot and burr plants', () => {
+  const burst: SimEvent = {
+    type: 'burst',
+    plant: 1,
+    kind: 'scatterpod',
+    shot: 1,
+    x: 4.5,
+    y: 2.5,
+    radius: 1,
+    targets: [1, 2],
+  }
+  const burred: SimEvent = { type: 'burred', insect: 1, plant: 2, perCell: 1, hops: 0, cells: 16 }
+  const dropped: SimEvent = { type: 'burrDropped', insect: 1, x: 3, y: 2 }
+  const hopped: SimEvent = {
+    type: 'burrHopped',
+    from: 1,
+    to: 2,
+    x0: 3,
+    y0: 2,
+    x1: 4,
+    y1: 2,
+    perCell: 1,
+    hops: 1,
+  }
+  /** A world whose `kind` fights at every tier with this shot. */
+  const withShot = (kind: PlantId, shot: Partial<Extract<PlantAttack, { kind: 'shot' }>>): GameDefs => {
+    const defs = structuredClone(TEST_DEFS) as GameDefs
+    for (const tier of defs.plants[kind].tiers) {
+      tier.attack = {
+        kind: 'shot',
+        minRange: 0,
+        maxRange: 3,
+        damage: 5,
+        interval: 1,
+        target: 'toughest',
+        wallsBlock: true,
+        ...shot,
+      }
+    }
+    return defs
+  }
+
+  it('each new event speaks with its sound, at every tier, and the silent ones stay silent', () => {
+    for (const tier of [1, 2, 3]) {
+      expect(soundForEvent(attack('scatterpod', tier, 36), TEST_DEFS), `pod ${tier}`).toBe('pod')
+      expect(soundForEvent(attack('arrowleaf', tier), TEST_DEFS), `dart ${tier}`).toBe('dart')
+      expect(soundForEvent(attack('duskbloom', tier), TEST_DEFS), `sting ${tier}`).toBe('sting')
+      // a burr plant's blow is heard when the burr sticks, once per insect burred
+      expect(soundForEvent(attack('hitchburr', tier), TEST_DEFS), `burr plant ${tier}`).toBeNull()
+    }
+    expect(soundForEvent(burst, TEST_DEFS)).toBe('podBurst')
+    expect(soundForEvent(burred, TEST_DEFS)).toBe('burr')
+    expect(soundForEvent(hopped, TEST_DEFS)).toBe('burrHop')
+    expect(soundForEvent(dropped, TEST_DEFS)).toBeNull()
+  })
+
+  it('a shot sounds like its shape: what flies is flung, a hollow band darts, a full one stings', () => {
+    // The sniper given a band that starts at its foot stings; the finisher given a hollow one darts.
+    expect(soundForEvent(attack('arrowleaf'), withShot('arrowleaf', { minRange: 0 }))).toBe('sting')
+    expect(soundForEvent(attack('duskbloom'), withShot('duskbloom', { minRange: 2 }))).toBe('dart')
+    // A lance that shoots is heard as the shot it fires, not as a thrust.
+    expect(soundForEvent(attack('lancegrass'), withShot('lancegrass', { minRange: 2 }))).toBe('dart')
+    // What the event says flew is a fling, whatever the band; with no flight a mortar's band decides.
+    const lobbed = withShot('arrowleaf', { minRange: 3, travel: 0.5 })
+    expect(soundForEvent(attack('arrowleaf', 1, 30), lobbed)).toBe('pod')
+    expect(soundForEvent(attack('duskbloom', 1, 30), TEST_DEFS)).toBe('pod')
+  })
+
+  it('how far a shot lands does not make it a dart: a band from the plant stings at any distance', () => {
+    // The fixture finisher strikes at the insect's centre, which can be past whole cells of its band.
+    // The attack helper's plant stands on (0, 0), centre (0.5, 0.5).
+    type Attack = Extract<SimEvent, { type: 'attack' }>
+    const landing = (e: SimEvent, x: number, y: number): SimEvent => ({ ...(e as Attack), x, y })
+    expect(soundForEvent(landing(attack('duskbloom', 3), 0.5 + 2.6, 0.5), TEST_DEFS)).toBe('sting')
+    expect(soundForEvent(landing(attack('arrowleaf', 1), 0.5, 0.5 + 1.2), TEST_DEFS)).toBe('dart')
+  })
+
+  it('a shot that bursts where it is fired is heard by its burst alone', () => {
+    // No flight and a splash: the 'burst' of the same tick speaks, the attack does not speak twice.
+    const instant = withShot('scatterpod', { minRange: 2, splash: 1, maxTargets: 4 })
+    expect(soundForEvent(attack('scatterpod'), instant)).toBeNull()
+    const heard = eventsToSounds(
+      [attack('scatterpod'), burst, hit(5, 0)],
+      createEventSoundState(),
+      1,
+      instant,
+    )
+    expect(heard.requests.map((r) => r.id)).toEqual(['podBurst', 'hit'])
+  })
+
+  it('a hit on a limping insect is raised a major third, armoured or not', () => {
+    expect(stepSemitones(2), 'two scale steps are a major third').toBe(4)
+    expect(LIMP_PITCH).toBe(stepRatio(2))
+    expect(LIMP_PITCH).toBeCloseTo(2 ** (4 / 12), 12)
+    const pitchOf = (e: SimEvent) => eventsToSounds([e], createEventSoundState(), 1, TEST_DEFS).requests[0]
+    expect(pitchOf(hit(6, 0, true))).toEqual({ id: 'hit', pitch: LIMP_PITCH, volume: 1 })
+    expect(pitchOf(hit(1, 3, true))).toEqual({ id: 'hitArmour', pitch: LIMP_PITCH, volume: 1 })
+    expect(pitchOf(hit(6, 0, false))).toEqual({ id: 'hit', pitch: 1, volume: 1 })
+    expect(pitchOf(hit(1, 3, false))).toEqual({ id: 'hitArmour', pitch: 1, volume: 1 })
+    // A batch holds one hit: when a plain blow took the slot, the finishing blow behind it on the same
+    // tick still raises it, so a limp hit is never heard as an ordinary one for coming second.
+    const both = (first: SimEvent, second: SimEvent) =>
+      eventsToSounds([first, second], createEventSoundState(), 1, TEST_DEFS).requests
+    expect(both(hit(6, 0, false), hit(6, 0, true))).toEqual([{ id: 'hit', pitch: LIMP_PITCH, volume: 1 }])
+    expect(both(hit(6, 0, true), hit(6, 0, false))).toEqual([{ id: 'hit', pitch: LIMP_PITCH, volume: 1 }])
+    expect(both(hit(1, 3, false), hit(1, 3, true))).toEqual([
+      { id: 'hitArmour', pitch: LIMP_PITCH, volume: 1 },
+    ])
+    // a hit from a log older than the field is an ordinary blow
+    const { limp: _limp, ...old } = hit(6, 0, true) as Extract<SimEvent, { type: 'hit' }>
+    expect(pitchOf(old as SimEvent)?.pitch).toBe(1)
+  })
+
+  it('a finishing blow a frame after a plain one is still heard, raised: the hit limit does not eat it', () => {
+    // Regression: a plain hit on one frame used to silence the limp hit on the next (17 ms < 40 ms).
+    const frame = 1 / 60
+    for (const [damage, blocked, id] of [
+      [6, 0, 'hit'],
+      [1, 3, 'hitArmour'],
+    ] as const) {
+      const plain = eventsToSounds([hit(damage, blocked)], createEventSoundState(), 1, TEST_DEFS)
+      const limp = eventsToSounds([hit(damage, blocked, true)], plain.state, 1 + frame, TEST_DEFS)
+      expect(limp.requests, id).toEqual([{ id, pitch: LIMP_PITCH, volume: 1 }])
+      // A raised hit counts for the plain limit, so the two streams together are no denser than one
+      expect(
+        eventsToSounds([hit(damage, blocked)], limp.state, 1 + 2 * frame, TEST_DEFS).requests,
+        id,
+      ).toEqual([])
+      // and finishing blows are held to the common limit among themselves
+      expect(
+        eventsToSounds([hit(damage, blocked, true)], limp.state, 1 + 2 * frame, TEST_DEFS).requests,
+        id,
+      ).toEqual([])
+      const later = 1 + frame + RATE_LIMIT_S
+      expect(eventsToSounds([hit(damage, blocked, true)], limp.state, later, TEST_DEFS).requests, id).toEqual(
+        [{ id, pitch: LIMP_PITCH, volume: 1 }],
+      )
+    }
+  })
+
+  it('a hit raised within its batch counts as a finishing blow heard, so the next frame does not raise again', () => {
+    const batch = eventsToSounds([hit(6, 0), hit(6, 0, true)], createEventSoundState(), 1, TEST_DEFS)
+    expect(batch.requests).toEqual([{ id: 'hit', pitch: LIMP_PITCH, volume: 1 }])
+    expect(eventsToSounds([hit(6, 0, true)], batch.state, 1 + 1 / 60, TEST_DEFS).requests).toEqual([])
+  })
+
+  it('a fresh state forgets the finishing blows heard (what reset() clears)', () => {
+    const state = eventsToSounds([hit(6, 0, true)], createEventSoundState(), 1, TEST_DEFS).state
+    expect(eventsToSounds([hit(6, 0, true)], state, 1.01, TEST_DEFS).requests).toEqual([])
+    expect(eventsToSounds([hit(6, 0, true)], createEventSoundState(), 1.01, TEST_DEFS).requests).toEqual([
+      { id: 'hit', pitch: LIMP_PITCH, volume: 1 },
+    ])
+  })
+
+  /** The event that asks for each volley sound. */
+  const volleyEvent: Record<string, SimEvent> = {
+    pod: attack('scatterpod', 1, 36),
+    podBurst: burst,
+    dart: attack('arrowleaf'),
+    sting: attack('duskbloom'),
+    burr: burred,
+    burrHop: hopped,
+  }
+
+  it('a volley sent one batch a frame is held to one sound per its own gap, longer than the common one', () => {
+    const volleyIds = Object.keys(VOLLEY_GAP_S) as SoundId[]
+    expect(volleyIds.sort()).toEqual(['burr', 'burrHop', 'dart', 'pod', 'podBurst', 'sting'])
+    for (const id of volleyIds) {
+      const gap = rateLimitOf(id)
+      expect(gap, id).toBeGreaterThan(RATE_LIMIT_S)
+      const e = volleyEvent[id]!
+      expect(soundForEvent(e, TEST_DEFS), id).toBe(id)
+      // one second of a field firing this sound on every frame
+      let state = createEventSoundState()
+      const heardAt: number[] = []
+      for (let frame = 0; frame < 60; frame++) {
+        const now = 1 + frame / 60
+        const r = eventsToSounds([e, e], state, now, TEST_DEFS)
+        state = r.state
+        if (r.requests.length > 0) heardAt.push(now)
+        expect(r.requests.length, `${id}: once per batch`).toBeLessThanOrEqual(1)
+      }
+      for (let i = 1; i < heardAt.length; i++) {
+        expect(heardAt[i]! - heardAt[i - 1]!, `${id}: gap`).toBeGreaterThanOrEqual(gap - 1e-9)
+      }
+      expect(heardAt.length, id).toBeLessThanOrEqual(Math.floor(1 / gap) + 1)
+      // and the volley is still heard: the first frame plays, and so does a frame a gap later
+      expect(heardAt[0], id).toBe(1)
+      expect(heardAt.length, id).toBeGreaterThanOrEqual(Math.floor(1 / (gap + 1 / 60)))
+    }
+  })
+
+  it('a volley sound never runs into the next of its kind: its gap is at least its own length', () => {
+    for (const [id, gap] of Object.entries(VOLLEY_GAP_S) as [SoundId, number][]) {
+      expect(gap, id).toBeGreaterThanOrEqual(RECIPES[id].duration)
+    }
+  })
+
+  it('other sounds keep the common limit', () => {
+    for (const id of ['hit', 'hitArmour', 'pop', 'lance', 'coil'] as const)
+      expect(rateLimitOf(id)).toBe(RATE_LIMIT_S)
+  })
+
+  it('a fresh state hears a volley sound at once: the gaps are part of what reset() clears', () => {
+    let state = eventsToSounds([burred], createEventSoundState(), 1, TEST_DEFS).state
+    expect(eventsToSounds([burred], state, 1.01, TEST_DEFS).requests).toEqual([])
+    state = createEventSoundState()
+    expect(eventsToSounds([burred], state, 1.01, TEST_DEFS).requests.map((r) => r.id)).toEqual(['burr'])
+  })
+
+  it('over the cap, burrs, stings and bursts are cut with the swarm, before flings, darts and hops', () => {
+    const batch: SimEvent[] = [
+      burred,
+      attack('duskbloom'),
+      burst,
+      attack('scatterpod', 1, 36),
+      attack('arrowleaf'),
+      hopped,
+      { type: 'sold', kind: 'gumweed', cell: 0, refund: 5 },
+      { type: 'chargeGained', bonus: 'spray' },
+    ]
+    expect(ids(batch)).toEqual(['burr', 'pod', 'dart', 'burrHop', 'sell', 'charge'])
+    // with a bite in the batch the bite stays and one more swarm sound goes
+    expect(ids([...batch, bite])).toEqual(['pod', 'dart', 'burrHop', 'sell', 'charge', 'bite'])
+  })
+
+  it('a pod that lands on four bugs is one burst and one hit, and a kill pops', () => {
+    expect(ids([burst, hit(22, 0), hit(22, 0), hit(22, 2), hit(22, 0), died])).toEqual([
+      'podBurst',
+      'hit',
+      'pop',
+    ])
   })
 })

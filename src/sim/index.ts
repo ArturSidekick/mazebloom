@@ -14,8 +14,9 @@
  *  - Tick: 1/60 s (TICK_DT). secondsToTicks(s) = max(1, floor(s * 60 + 0.5)); every duration in data is
  *    turned into whole ticks once, when it is used.
  *  - Live insect: listed in world.insects with hp > 0. An insect at hp <= 0 is dead: it stays listed
- *    until the deaths step of the same tick, but it does not move, bite, get targeted, get hurt again or
- *    count in any tally. Whatever damage first takes an insect to 0 writes its source into deathBy.
+ *    until the deaths step of the same tick, but it does not move, bite, get targeted, get burred, get
+ *    hurt again, take a hop or count in any tally. Whatever damage first takes an insect to 0 writes its
+ *    source into deathBy. (One exception to "the same tick": the losing bite, step c.)
  *  - An insect's cell (insect.cell): the cell holding its centre, `from` while progress < 0.5, else `to`.
  *    Distance left: flow[to] + 1 - progress.
  *  - The attack of a plant: defs.plants[kind].tiers[tier - 1].attack. Attacker: a plant whose attack
@@ -24,22 +25,45 @@
  *  - Maximum hp (insect.maxHp): fixed when the insect appears, def.hp * hpScale of its wave
  *    (level.waves[insect.wave].hpScale; exactly def.hp when the wave has none). Every rule that speaks
  *    of an insect's maximum reads this number, never def.hp.
+ *  - Limping: hp < maxHp * rules.limpShare, judged at the moment it matters (isLimping(world, insect)).
+ *    At exactly the share an insect does not limp.
  *  - Damage, one rule for every loss of hp: to hurt a live insect by `amount` from a source,
- *    taken = min(amount, hp), then hp -= amount; stats.damageBySource[source] += taken; for the source
- *    'plant' also stats.damageByPlant[i] += taken, i being the tray index (level.plants) of the attacking
- *    plant's kind; and if hp <= 0 now, deathBy = source. Only hp that was there is counted, so the
- *    totals add up to the hp insects actually lost. No rule reads these totals. createWorld starts
- *    stats.bonusUses with one 0 per offered bonus and stats.damageByPlant with one 0 per offered plant,
- *    both in tray order, and stats.damageBySource with every key of DamageSource (plant, spray, fire) at 0.
+ *    taken = min(amount, hp), then hp -= amount; stats.damageBySource[source] += taken; for the sources
+ *    'plant' and 'burr' also stats.damageByPlant[i] += taken, i being the tray index (level.plants) of
+ *    the kind that dealt it (the attacking plant's, the shot's, or insect.burrKind); and if hp <= 0 now,
+ *    deathBy = source. Only hp that was there is counted, so the totals add up to the hp insects
+ *    actually lost. No rule reads these totals. createWorld starts stats.bonusUses with one 0 per offered
+ *    bonus and stats.damageByPlant with one 0 per offered plant, both in tray order, and
+ *    stats.damageBySource with every key of DamageSource (plant, spray, fire, burr) at 0.
  *  - Geometry, two families, never mixed. Cell shapes select by the insect's cell: line arms, the ring,
- *    burning cells; the lit cells of a preview are exactly the cells where an insect is affected.
- *    Circles measure centre to centre and include the rim (dx*dx + dy*dy <= r*r): the slow aura (plant
- *    centre to insect centre) and the spray cloud (drop-cell centre to insect centre). Ring = the 8
+ *    shot and burr coverage, burning cells; the lit cells of a preview are exactly the cells where an
+ *    insect is affected. Circles measure centre to centre and include the rim (dx*dx + dy*dy <= r*r): the
+ *    slow aura (plant centre to insect centre), the spray cloud (drop-cell centre to insect centre), a
+ *    splash (impact point to insect centre) and a burr hop (insect centre to insect centre). Ring = the 8
  *    cells around a cell that are on the field, never the cell itself.
+ *  - Band: a shot's or a burr's shape, built from a distance. Cell c is in the band min..max of a plant
+ *    on cell p when min*min <= dx*dx + dy*dy <= max*max, dx and dy being the whole-cell differences
+ *    between the two cells (min is 0 for a burr). The sum is a whole number, so the test is exact. With
+ *    min 0 the plant's own cell is in the band; with min > 0 it is not, and it is in no other shape.
+ *  - Segment cells, segmentCells(cols, a, b): the cells the straight segment from the centre of cell a
+ *    to the centre of cell b passes through, a first and b last, in whole numbers only:
+ *      dx = bx - ax, dy = by - ay, nx = |dx|, ny = |dy|, sx = sign(dx), sy = sign(dy)
+ *      x = ax, y = ay, i = 0, j = 0, out = [a]
+ *      while i < nx or j < ny:
+ *        if j >= ny: step = x;  else if i >= nx: step = y
+ *        else: u = (2i + 1) * ny, v = (2j + 1) * nx; step = u < v ? x : u > v ? y : both
+ *        if step is x or both: x += sx, i += 1;  if step is y or both: y += sy, j += 1
+ *        out.push(cell(x, y))
+ *    Where the segment passes exactly through a corner it steps diagonally: the two cells that only
+ *    touch that corner are not on the list.
+ *  - Line of sight: a plant on cell p sees cell c when every cell of segmentCells(p, c) other than p
+ *    and c themselves is open (TERRAIN_OPEN) and holds no plant. Rocks and plants block; soil, water and
+ *    paving do not; c itself may hold anything. A plant always sees its own cell, and by the corner rule
+ *    a shot squeezes between two plants that touch only diagonally.
  *  - Terrain: soil is walkable and buildable, rock and water are neither, paving ('=') is walkable and
  *    not buildable. Fire burns and spreads on paving as on soil; nothing can be placed on it
- *    ('terrain'). Lines pass over paving and water, not over a rock or a plant. The apple and every
- *    entrance stand on soil or paving.
+ *    ('terrain'). Lines and line of sight pass over paving and water, not over a rock or a plant. The
+ *    apple and every entrance stand on soil or paving.
  *
  * Coverage: plantCoverage(world, plant, x, y, tier) returns the cells a plant of that kind and tier
  * standing on (x, y) could strike or slow on the grid as it is now, whether or not they are walkable.
@@ -48,7 +72,18 @@
  * before the first cell that is off the field, a rock or a plant; arms N, E, S, W, each from the plant
  * outwards. ring: the ring, row by row from the top left. slow: every other cell whose centre is within
  * `radius` of the plant's centre, row by row (a preview: the aura itself is a circle on insect centres).
- * An unknown plant id, a tier the plant does not have, or a cell off the field gives [].
+ * shot: the band minRange..maxRange, and with wallsBlock only the cells the plant sees, row by row.
+ * burr: the band 0..range, row by row (walls never stop a burr). An unknown plant id, a tier the plant
+ * does not have, or a cell off the field gives []. The battle strikes exactly the insects whose cell is
+ * in these cells: it reads this same function.
+ * plantBand(world, plant, x, y, tier) is the shape before anything blocks it: for a shot or a burr the
+ * whole band; for a line the four arms at full range, stopping only at the edge of the field; for the
+ * other kinds the same cells as plantCoverage. plantBand less plantCoverage is what walls cost a plant.
+ * sightLost(world, x, y): for every standing line attacker and every wallsBlock shot plant, in id order,
+ * that would lose cells if (x, y) held a plant, { plant: its id, cells: coverageOf now less its coverage
+ * with (x, y) blocked } (in the order of coverageOf). Empty for a cell off the field, the cell of a
+ * plant, and a cell that blocks nobody. For a line the cell itself and every arm cell beyond it are
+ * lost; for a shot only the cells it hides, never the cell itself (a target cell may hold anything).
  *
  * step(world, commands) does exactly this, in this order:
  *  1. If the phase is 'won' or 'lost': every command of a known type is rejected with reason 'over' and
@@ -61,7 +96,8 @@
  *     insects are skipped everywhere except step h.
  *     a. Spawn: every pending insect whose tick has come appears, in pending order. id = stats.spawned,
  *        then stats.spawned += 1. hp = maxHp = def.hp * hpScale of its wave; slow = 1; ablaze = 0;
- *        inSpray = inFire = false; deathBy = null; wave and entrance are those of the pending spawn;
+ *        inSpray = inFire = false; burr = burrHops = burrLeft = burrTotal = 0, burrKind = null (no
+ *        burr); deathBy = null; wave and entrance are those of the pending spawn;
  *        lane = nextRange(rng, -1, 1); walked = 0. It appears at the centre of its entrance cell with
  *        the entrance heading, from = the entrance cell, progress = 0, and takes its first step by the
  *        step rule. Emits 'spawned'. When the last pending spawn of the latest wave has appeared,
@@ -74,33 +110,89 @@
  *        closer to the apple, else the first of N, E, S, W that is). Arriving at the apple cell: the
  *        apple loses the insect's bites (not below 0), stats.leaks += 1, stats.hpLeaked += hp (what it
  *        still had), its wave's waveRemaining drops by one, 'bite' is emitted and the insect is removed
- *        (no bounty). If bites reach 0 the phase becomes 'lost' at once, 'lost' is emitted and the tick
- *        ends here: later insects do not move and steps d to i are skipped.
+ *        (no bounty, no burr hop). If bites reach 0 the phase becomes 'lost' at once, 'lost' is emitted
+ *        and the tick ends here: later insects do not move and steps d to i are skipped, and nothing
+ *        more happens at all: an insect a burr took to hp <= 0 earlier in this step stays listed as it
+ *        is (no 'died', no bounty, no kill counted, no hop). A lost world may therefore list insects at
+ *        hp <= 0; stats.kills does not include them.
+ *        Otherwise x, y and cell are updated, and then the burr, if burr > 0: d = distance, cut to
+ *        burrLeft when burrLeft >= 0 and distance >= burrLeft. It takes burr * d damage (armour
+ *        ignored; source 'burr', credited to burrKind). If burrLeft >= 0, burrLeft -= d, and when that
+ *        leaves 0 the burr has worn off: burr = burrHops = burrLeft = burrTotal = 0, burrKind = null,
+ *        'burrDropped' is emitted at the insect's (x, y). That happens even when that last stretch
+ *        killed the host, so a used-up burr has nothing to hop with; and the insect, if alive, is a
+ *        target for every burr plant again from step g of this same tick. An arrival wins over the burr:
+ *        an insect that reaches the apple bites, whatever its burr would have taken this tick.
  *     d. The crowd: stats.peakInsects = max(peakInsects, the number of live insects). (The abilities of
  *        later insects act in this step; this is its last line.)
- *     e. Zones: for each live insect inSpray = inFire = false, then: inside one or more clouds it takes
- *        the largest of their dps * TICK_DT (source 'spray'), inSpray = true; if its cell burns it takes
- *        the largest dps * TICK_DT of the fires on that cell and `ablaze` is refilled to that fire's
- *        ablazeDuration, else if ablaze > 0 it takes ablazeDps * TICK_DT and the timer runs down by
- *        one; either way inFire = true (source 'fire'). The cloud is applied before the fire. Several
- *        clouds (or fires) over one insect do not stack: the strongest applies. Then every zone's ttl
- *        drops by one, expired zones are removed, and bonusCooldown drops by one if above 0.
- *     f. (Shots land here once a plant fires them. Nothing in this game does yet.)
+ *     e. Zones: for each insect inSpray = inFire = false, then, if it is live: inside one or more
+ *        clouds it takes the largest of their dps * TICK_DT (source 'spray'), inSpray = true; if its
+ *        cell burns it takes the largest dps * TICK_DT of the fires on that cell and `ablaze` is
+ *        refilled to that fire's ablazeDuration, else if ablaze > 0 it takes ablazeDps * TICK_DT and
+ *        the timer runs down by one; either way inFire = true (source 'fire'). The cloud is applied
+ *        before the fire. Several clouds (or fires) over one insect do not stack: the strongest
+ *        applies. Then every zone's ttl drops by one, expired zones are removed, and bonusCooldown
+ *        drops by one if above 0.
+ *     f. Shots land: every shot of world.shots with landTick <= tick, in id order, goes off at its
+ *        (x, y) as a burst (below) with the shot's damage, limp, splash and maxTargets and no aimed
+ *        insect. Emits 'burst' (shot = its id, radius = its splash, targets = the insects hit, possibly
+ *        none) and one 'hit' each (plant = the shot's plant, credited to shot.kind, whether or not that
+ *        plant still stands or has changed). The shot is removed. A shot fired on tick T with a travel
+ *        of V ticks lands in step f of tick T + V.
+ *        A burst at a point: the live insects whose centre is within `splash` of it are taken in one
+ *        order, the aimed insect first if the burst has one (only an instant shot aimed by toughest or
+ *        weakest does, at the aimed insect's centre; it is hit even at a cap of 1 and even when another
+ *        insect stands on the very same point), then nearest the point (squared centre distance), then
+ *        the lower id. With a maxTargets above 0 only the first that many are hit; the rest are not
+ *        touched. They are hit in that order, each by the hit formula on its own armour and hp. A burst
+ *        that hits nobody adds one to stats.shotsWasted. A burst never harms a plant and nothing blocks
+ *        it.
  *     g. Plants, in id order: rooting and cooldown run down by one if above 0. If either is still above
  *        0, nothing more. Otherwise the plant attacks if its kind finds a target, and then cooldown =
- *        secondsToTicks(interval) and lastAttackTick = tick. With no target it stays ready and attacks
- *        on the first tick a target is in its shape, so a fast insect is never skipped.
+ *        secondsToTicks(interval), lastAttackTick = tick and lastArm = the arm (-1 for every kind but a
+ *        line). With no target it stays ready and attacks on the first tick a target is in its shape, so
+ *        a fast insect is never skipped. A wall and a slow plant never attack.
+ *        Target orders, each ending "then the lower id": toughest = the highest maxHp, then the smallest
+ *        distance left; weakest = the lowest hp, then the smallest distance left.
  *        line: the arm holding the most live insects (ties N, E, S, W); in it the maxTargets insects
- *        nearest the plant. ring: the live insects in the ring, toughest first (highest maxHp, then
- *        smallest distance left, then the lower id); the first `targets` of them.
- *        Each hit: dealt = max(1, damage - def.armour) and the insect takes `dealt` damage (source
- *        'plant', credited to the plant's kind). Emits one 'attack' (with the tier the plant attacked
- *        at), then one 'hit' per target (plant = the attacker's id, damage = dealt, blocked = damage -
- *        dealt). Hits land at once; a later plant in the same tick sees the reduced hp. Hp is a real
- *        number; nothing is rounded.
+ *        nearest the plant (squared centre distance, then the lower id). Each is hit.
+ *        ring: the live insects in the ring, toughest first; the first `targets` of them. Each is hit.
+ *        shot: the live insects whose cell it covers. toughest / weakest: the first of them in that
+ *        order is aimed at, and the impact point is its centre. fullest: the covered cell holding the
+ *        most live insects (ties to the cell holding the insect with the smallest distance left, then
+ *        the lower cell index), and the impact point is that cell's centre; it aims at no insect.
+ *        Then: with a travel time (travel > 0) a Shot is added to world.shots with every number copied
+ *        now (id = stats.shotsFired, then stats.shotsFired += 1; plant, kind, tier; x0, y0 = the plant's
+ *        centre; x, y = the impact point; launchTick = tick; landTick = tick + secondsToTicks(travel);
+ *        damage; splash; maxTargets, 0 for none; limp, 1 for none) and nobody is hit yet. Without one,
+ *        with a splash above 0 (or aimed at a cell), a burst goes off at the impact point now, with the
+ *        aimed insect first. Without either, the aimed insect is hit.
+ *        burr: the live insects with burr === 0 whose cell it covers, in the attack's order; the first
+ *        `targets` of them. On each: burr = perCell, burrHops = hops, burrLeft = burrTotal = cells (-1
+ *        when the attack has none), burrKind = the plant's kind. No damage now: the numbers are copied,
+ *        so a later upgrade changes no burr already out.
+ *        Hit formula (line, ring, shot): raw = damage * limp when the attack has a limp multiplier other
+ *        than 1 and the insect limps, else damage; dealt = max(1, raw - def.armour); the insect takes
+ *        `dealt` damage (source 'plant', credited to the plant's kind). Limping is judged just before
+ *        each hit, so an earlier hit of the same tick can make the next one a limp hit. Hits land at
+ *        once; a later plant in the same tick sees the reduced hp. Hp is a real number; nothing is
+ *        rounded.
+ *        Events of one attack, in order: 'attack' (with the tier the plant attacked at; (x, y) is the
+ *        plant's centre for a line or a ring, the impact point for a shot, the first burred insect's
+ *        centre for a burr; shot = the id of the Shot put in the air and travel = its flight in ticks,
+ *        else -1 and 0; targets = the insects hit, burred or, for a shot in the air, none), then 'burst'
+ *        (an instant burst only, shot -1), then one 'hit' per insect hit (plant = the attacker's id,
+ *        damage = dealt, blocked = raw - dealt, limp = whether the multiplier was applied) or one
+ *        'burred' per insect burred (perCell, hops, cells as stuck).
  *     h. Deaths, in insect id order: every insect at hp <= 0 is removed, its bounty is paid (dew,
  *        stats.dewEarned), stats.kills += 1, its wave's waveRemaining drops by one and 'died' is emitted
- *        with source = deathBy.
+ *        with source = deathBy. Then the burr hop: if it carries a burr (burr > 0) with burrHops > 0, the
+ *        nearest live insect with burr === 0 whose centre is within rules.burrHopRadius of the dead
+ *        one's (squared centre distance, then the lower id) takes it: the same burr, burrLeft, burrTotal
+ *        and burrKind, burrHops one less. A hop never renews a burr. 'burrHopped' is emitted (from, to,
+ *        both centres, perCell, the hops now left). With nobody in reach the burr is lost. A hop is
+ *        resolved when its host is, so two hosts dying on one tick hop in id order and the second
+ *        cannot pick the insect the first just burred.
  *     i. Waves: each started wave whose waveRemaining reached 0 during this tick is cleared, in index
  *        order: pay rules.waveClearBase + rules.waveClearPerWave * (index + 1), add rules.jarPerWave to
  *        the jar (capped at rules.jarFull), emit 'waveCleared', stats.wavesCleared += 1. After each
@@ -108,10 +200,11 @@
  *        bonus is below its cap, the jar empties into one charge of the bonus with the lowest charges /
  *        cap (ties: tray order) and 'chargeGained' is emitted.
  *        When no insect is listed and none is pending: if that was the last wave the phase becomes 'won'
- *        ('won' is emitted, wave = waves.length) and nothing is cleared: zones and plant timers stay as
- *        they were on the last tick. Otherwise the phase becomes 'calm', wave advances to the next
- *        index, spawningDone is false again, zones are removed and every plant's cooldown, rooting and
- *        the bonus cooldown are reset to 0 (rootingTotal is left as it was).
+ *        ('won' is emitted, wave = waves.length) and nothing is cleared: zones, shots in the air and
+ *        plant timers stay as they were on the last tick. Otherwise the phase becomes 'calm', wave
+ *        advances to the next index, spawningDone is false again, zones are removed, shots in the air
+ *        are removed without an event (each adds one to stats.shotsWasted) and every plant's cooldown,
+ *        rooting and the bonus cooldown are reset to 0 (rootingTotal is left as it was).
  *  4. tick += 1.
  *
  * In 'calm' only steps 2 and 4 happen: nothing moves, nothing spawns, no timer runs.
@@ -191,9 +284,27 @@
  * cooldown keep running into the next wave. Emits 'waveStarted'.
  *
  * WHERE RULES MEET (the numbers are stable names for tests)
- *  - 14: when the field empties and another wave remains, step i clears zones, the bonus cooldown and
- *    every plant's cooldown and rooting (rootingTotal stays). A rush gives no calm, so nothing resets. A
- *    win clears nothing.
+ *  - 14: when the field empties and another wave remains, step i clears zones, shots in the air, the
+ *    bonus cooldown and every plant's cooldown and rooting (rootingTotal stays). A rush gives no calm, so
+ *    nothing resets. A win clears nothing.
+ *  - 43: one burr per insect. A burred insect is no target for any burr plant, whatever the tiers.
+ *  - 44: a burr ignores armour: it is not a hit.
+ *  - 45: a burr's damage is per cell, so slows do not reduce what it deals over a stretch of trail. One
+ *    burr deals perCell times the cells its host still travels, at most perCell * cells.
+ *  - 46: a burr hops only when its host is killed (by anything, never when it bites), only with hops
+ *    left, to the nearest live unburred insect within rules.burrHopRadius, keeping its per-cell number,
+ *    its kind and what it had left of its wear, with one hop less.
+ *  - 47: an insect that arrives bites even if this tick's burr damage would have killed it.
+ *  - 48: every insect a burst hits is hit separately, through its own armour: full damage anywhere
+ *    inside the splash, none outside.
+ *  - 49: limp is judged per insect in a burst, each on its own hp at that moment.
+ *  - 50: a splash never harms plants.
+ *  - 51: a shot's impact point is fixed at launch. Insects that left the splash by then are missed,
+ *    insects that walked in are hit; with nobody in it the shot is spent ('burst' with no targets, one
+ *    more in stats.shotsWasted).
+ *  - 52: with wallsBlock, plants and rocks between a plant and a cell take that cell out of its
+ *    coverage: a wall placed later can blind it, a wall sold can open it. Without, nothing blocks. A
+ *    splash is never blocked.
  *  - 18: a grow or an upgrade during a wave sets cooldown = 0 and rooting = the full rooting time, even
  *    if the plant was already rooting. In calm: cooldown = 0, no rooting.
  *  - 53: a refund counts everything paid for the plant, upgrades included: spending of the current calm
@@ -203,12 +314,25 @@
  *    every tier (validateDefs), so any grow or upgrade made in calm leaves spentNow > 0 and can be undone.
  *  - 55: level.maxTier only limits the upgrade command; absent means no cap.
  *  - 62: paving is walkable ground: fire burns on it.
- *  - 63: lines pass over paving and water. Rocks and plants stop them.
+ *  - 63: lines and line of sight pass over paving and water. Rocks and plants stop them.
  *  - 65: burning cells are fixed at the drop. A plant may be placed on one (the usual checks apply); it
  *    is not harmed and the cell no longer holds insects.
  *  - 67: a rush gives no calm: zones and the bonus cooldown keep running into the next wave.
  *  - 68: fire spreads over paving like soil (it is walkable); nothing can be placed on paving
  *    ('terrain').
+ *  - 87: burr plants act in id order: the first sticks its burr; the second no longer sees a target in
+ *    that insect and picks the next, or stays ready.
+ *  - 88: a burr with `cells` deals perCell for exactly that many cells of travel (the last tick's move is
+ *    cut to what was left), then drops ('burrDropped'). Without `cells` a burr lasts until its host dies
+ *    or bites.
+ *  - 89: only a shot whose attack has a limp multiplier deals more to the limping. Lines, rings, burrs,
+ *    spray and fire do not.
+ *  - 90: limp and armour: multiply first, then subtract: max(1, damage * limp - armour).
+ *  - 92: one order for every burst, capped or not, instant or landed: the aimed insect if there is one,
+ *    then nearest the impact point, then the lower id. fullest shots and landed shots have no aimed
+ *    insect.
+ *  - 93: shots in the air are removed when the field goes calm, without an event; each counts as a
+ *    wasted shot.
  *  - 94: every coverage question takes the tier: plantCoverage requires it, coverageOf reads it.
  *  - 98: a grow adds no plant (peakPlants is unchanged) but adds an attacker (peakAttackers, at the next
  *    call or at once during a wave).
@@ -228,7 +352,24 @@
  *  - 119: dew per kill and per wave does not grow with hpScale.
  *  - 120: the entries of stats.damageBySource add up to the hp insects actually lost; overkill is in none.
  *  - 121: stats.damageByPlant counts what got through armour (dealt), not what armour stopped.
- *  - 123: stats.hpLeaked is the hp an insect had when it bit.
+ *  - 97: an insect a burr took to 0 earlier in step c is not removed when a later insect's bite loses
+ *    the level on that tick: it stays listed, uncounted.
+ *  - 123: stats.hpLeaked is the hp an insect had when it bit; a burr's damage on the arrival tick is not
+ *    applied (47), so it is the hp before that.
+ *  - 124: a burr that wears off on the tick its host dies drops in step c, whether or not that last
+ *    stretch killed the host; in step h the dead host carries no burr, so nothing hops.
+ *  - 125: from step g of the tick its burr wore off, an insect is a target again for every burr plant
+ *    whose band holds it, the one that burred it before included, and the new burr is whole.
+ *  - 126: an insect that received a hop is burred: no burr plant targets it until that burr wears off
+ *    or the insect dies.
+ *  - 127: burr damage is credited to stats.damageByPlant under insect.burrKind, the kind that stuck it,
+ *    also after a hop and after that plant was upgraded.
+ *  - 128: with maxTargets a burst hits only that many insects, the first in the order of 92; the rest of
+ *    the crowd inside the splash is untouched. Without it everyone inside is hit.
+ *  - 129: the cap counts heads and nothing else: an armoured insect near the impact point takes a place
+ *    like any other, and each insect hit is judged for armour and limp on its own (48, 49).
+ *  - 130: the cap is copied onto the Shot at launch with the other numbers, so an upgrade while the pod
+ *    flies changes nothing. Who is nearest is judged when it lands.
  *  - 131 to 135: the undo, as written under sell. One step back to the last call, however much was done
  *    (131); the second press is a sale and an uprooting (132); a plant placed in this calm is simply
  *    sold in full (133); spending made during a wave is never undone (134); the plant never leaves its
@@ -302,14 +443,19 @@
  * than one tier or an attack other than 'none'; a plant that is no wall and has the attack 'none'; an
  * attacker whose first tier does not cost more than a wall's; a line whose range or maxTargets is not a
  * whole number >= 1; a ring whose targets is not a whole number >= 1; maxTargets or targets above 99;
- * an interval <= 0; a line or ring damage < 1 (so `blocked` is never negative); a slow radius <= 0 or a
- * factor outside [0.1, 1]; a range or slow radius above 12; an insect with hp <= 0 or speed <= 0, bites
- * or bounty not a whole number >= 0, or armour < 0; a cloud with radius <= 0, a duration <= 0 or
- * dps < 0; a burn whose cells is not a whole number >= 1, with a duration <= 0, dps < 0,
- * ablazeDuration < 0 or ablazeDps < 0; any duration or interval above 600 seconds; rules with
- * sellRefund outside [0, 1], waveClearBase, waveClearPerWave, rushBonus or jarPerWave not a whole
- * number >= 0, jarFull not a whole number >= 1, midWaveDetourCap < 0, or rootingSeconds or
- * bonusCooldownSeconds outside [0, 600].
+ * an interval <= 0; a line, ring or shot damage < 1 (so `blocked` is never negative); a slow radius <= 0
+ * or a factor outside [0.1, 1]; a shot whose minRange < 0, maxRange is not above minRange, splash < 0,
+ * travel < 0 or limp < 1, a shot with the target 'fullest' or a travel time above 0 and no splash above
+ * 0, a shot maxTargets that is not a whole number in 1..99 or is given without a splash above 0; a burr
+ * whose range <= 0, perCell <= 0, targets is not a whole number in 1..99, hops is not a whole number
+ * >= 0, or cells is given and <= 0; a range, maxRange or slow radius above 12; an insect with hp <= 0
+ * or speed <= 0, bites or bounty not a whole number >= 0, or armour < 0; a cloud with radius <= 0, a
+ * duration <= 0 or dps < 0; a burn whose cells is not a whole number >= 1, with a duration <= 0,
+ * dps < 0, ablazeDuration < 0 or ablazeDps < 0; any duration, interval or travel time above 600
+ * seconds; rules with sellRefund outside [0, 1], waveClearBase, waveClearPerWave, rushBonus or
+ * jarPerWave not a whole number >= 0, jarFull not a whole number >= 1, midWaveDetourCap < 0,
+ * rootingSeconds or bonusCooldownSeconds outside [0, 600], limpShare outside (0, 1], or
+ * burrHopRadius < 0.
  * validateLevel(level, defs) holds only what createWorld and step cannot run without, and createWorld
  * throws on any problem it lists: the grid's form (with '='); known plant, bonus and insect ids, none
  * offered twice; whole counts; entrance indices in range; the apple and every entrance on soil or
@@ -322,9 +468,11 @@
  * Determinism: only + - * / Math.sqrt, Math.floor, Math.min/max and the Rng. No Math.random, no
  * Math.sin/cos/pow, no Date, no iteration over object key order that could vary (world.charges and
  * stats.damageBySource are only ever read by key; stats.bonusUses and stats.damageByPlant are arrays in
- * tray order). Formulas are evaluated exactly as written, left to right: def.speed * slow * TICK_DT
- * multiplies in that order, and spawn hp is def.hp * hpScale, one multiplication, and not even that when
- * the wave has no scale.
+ * tray order). Segment cells and line of sight are whole-number arithmetic; bands, splashes and hops
+ * compare squared distances. Formulas are evaluated exactly as written, left to right: def.speed * slow
+ * * TICK_DT multiplies in that order, burr damage is burr * d, a limp hit is damage * limp before the
+ * armour is taken off, and spawn hp is def.hp * hpScale, one multiplication, and not even that when the
+ * wave has no scale.
  *
  * DECISIONS (where the rules above were silent, the simplest reading was chosen and pinned by tests)
  *  - Scheduling: a spawn's tick is callTick + delayTicks + i * spacingTicks and it appears in the battle
@@ -345,8 +493,11 @@
  *    stats.bonusesUsed at the drop. Anything that edits world.stats by hand breaks this.
  *  - The dead: an insect at hp <= 0 stays listed until step h of the same tick. deathBy is the first
  *    blow that brought it to 0 (within step e the cloud is applied before the fire) and is null on every
- *    listed insect between ticks: the dead leave the list in step h, and nothing in this game hurts an
- *    insect before the move of step c, the one place a losing bite can end a tick early.
+ *    listed insect between ticks, with one exception: a burr hurts in step c, the one step where a
+ *    losing bite can end a tick early, so a lost world may list insects a burr killed (hp <= 0,
+ *    deathBy 'burr'; row 97). The game is over then and nothing reads them.
+ *  - Burr damage lands in step c after the move, before the zones of step e, so a host the burr killed
+ *    takes no cloud or fire that tick and is not counted twice.
  *  - Line attacks: an insect is in an arm when the cell holding its centre (insect.cell) is. "Nearest the
  *    plant" is the squared distance between centres, ties to the lower insect id. `reach` is the largest
  *    number of cells along the arm between the plant and the cell of an insect it hit.
@@ -398,13 +549,21 @@
  *    derived from (plantsPlaced, spawned, bonusesUsed) and kills and leaks; the counters the stars read
  *    (rushes, plantsUprooted, peakPlants, peakAttackers, dewCommitted, bonusUses in array order,
  *    wavesCleared) and upgrades, so two runs with the same hash earn the same stars; and the tuning
- *    counters (damageBySource as its three numbers in the order plant, spray, fire, each read by name;
- *    damageByPlant in array order; hpLeaked; peakInsects). The damage totals are sums of real numbers
+ *    counters (damageBySource as its four numbers in the order plant, spray, fire, burr, each read by
+ *    name; damageByPlant in array order; hpLeaked; shotsFired; shotsWasted; peakInsects); every shot in
+ *    the air, every field, in list order; and of an insect its burr (burr, burrHops, burrLeft, and
+ *    burrKind as its index in the plant order, -1 for none). The damage totals are sums of real numbers
  *    made in the fixed order of the tick, so they are as reproducible as hp itself. Left out: the level
  *    itself (terrain, apple, entrances, seed) and the defs, so hashes compare worlds of one level played
  *    by one set of definitions; routes, which follow from flow; events; the three money and sale tallies
  *    (dewEarned, dewSpent, plantsSold); and the insect fields nothing reads across a tick (inSpray,
- *    inFire, and deathBy, which is null between ticks on every listed insect).
+ *    inFire, deathBy, which is null between ticks on every listed insect of a game still going, and
+ *    burrTotal, which only draws the burr as it wears).
+ *  - The sight memo: which cells a shot or burr plant covers is worked out once and kept per plant
+ *    object (a WeakMap, so a clone or another world never reads it), until the grid version, the
+ *    plant's kind or its tier changes. It is not world state: throwing it away at any moment of a game
+ *    (shots.ts forgetReach) changes no event, no hash and no result, only the time the next attacks take.
+ *    The battle reads exactly what plantCoverage returns.
  *  - cloneWorld copies stats with its bonusUses and damageByPlant arrays and its damageBySource object,
  *    and every array inside an event (targets, cells): a clone shares nothing mutable with its original
  *    but the level and the defs.
@@ -427,7 +586,9 @@
  *    tier that plant can reach on this level.
  */
 export { arrivalKey, arrivalStops, levelContents, levelLabel } from './arrivals.ts'
+export { isLimping } from './hits.ts'
 export { checkBonus } from './bonuses.ts'
+export { segmentCells } from './grid.ts'
 export {
   attackOf,
   checkGrow,
@@ -435,7 +596,9 @@ export {
   checkSell,
   checkUpgrade,
   coverageOf,
+  plantBand,
   plantCoverage,
+  sightLost,
   topTier,
 } from './placement.ts'
 export { dareStatus, evaluateStars, wouldBreakDare } from './stars.ts'

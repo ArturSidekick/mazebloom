@@ -1,9 +1,11 @@
 import type { Page } from '@playwright/test'
 import { LEVELS } from '../src/data/levels.ts'
+import { PLANT_IDS, PLANTS } from '../src/data/plants.ts'
 import { FINAL_NOTE, reasonText } from '../src/game/reasons.ts'
+import { statLines } from '../src/game/screen.ts'
 import type { LogEntry, StateId } from '../src/ui/fixtures.ts'
-import { GUIDE_EMPTY_TEXT, NO_WAVE_TEXT, RESET_ARMED_TEXT, RESET_TEXT } from '../src/ui/format.ts'
-import type { Goals, ResultInfo } from '../src/ui/types.ts'
+import { GUIDE_EMPTY_TEXT, NO_WAVE_TEXT, RESET_ARMED_TEXT, RESET_TEXT, tierText } from '../src/ui/format.ts'
+import type { Goals, ResultInfo, StatLine } from '../src/ui/types.ts'
 import { expect, test } from './helpers.ts'
 
 /**
@@ -51,6 +53,10 @@ const STATES: StateId[] = [
   'goals-over',
   'lost-kept',
   'menu-area-next',
+  'selection-scatterpod',
+  'selection-hitchburr',
+  'selection-arrowleaf',
+  'selection-duskbloom',
 ]
 
 /** One element per state that must be on screen. */
@@ -94,6 +100,10 @@ const KEY: Record<StateId, string> = {
   'goals-over': '.mb-goal--dare.is-over',
   'lost-kept': '.mb-starrow[data-star="crisp"][data-state="kept"]',
   'menu-area-next': '.mb-area[data-area="2"].is-next',
+  'selection-scatterpod': '.mb-sel .mb-upgrade',
+  'selection-hitchburr': '.mb-sel .mb-upgrade',
+  'selection-arrowleaf': '.mb-sel .mb-upgrade',
+  'selection-duskbloom': '.mb-sel .mb-upgrade',
 }
 
 /** The states with no field: the level select, and the sheets and cards that lie over it. */
@@ -881,6 +891,46 @@ test('the caption points at its control and can be skipped', async ({ page }, te
   await expect(page.locator('.is-pointed')).toHaveCount(0)
 })
 
+test("the caption's narrowest band holds its longest word whole, in three fonts", async ({
+  page,
+}, testInfo) => {
+  // Found by a review: on a 568 x 320 phone on its side, and on a 360 x 640 one with a crowded tray, the
+  // band was so narrow that "Lancegrass" broke in two in a wide font
+  test.skip(testInfo.project.name !== 'mobile', 'the phone sizes')
+  const cases: [Size, string][] = [
+    [{ width: 568, height: 320 }, ''],
+    [{ width: 640, height: 360 }, ''],
+    [SMALL, '&tray=crowded'],
+    [{ width: 844, height: 390 }, '&tray=crowded'],
+  ]
+  for (const [size, query] of cases) {
+    for (const face of FACES) {
+      await open(page, 'caption', size, query)
+      if (face) await useFace(page, face)
+      const at = `${atSize(size)}${query} in ${faceName(face)}`
+      const broken = await page.evaluate(() => {
+        const text = document.querySelector('.mb-bubble__text')!.firstChild as Text
+        const found: string[] = []
+        let at = 0
+        for (const word of text.data.split(' ')) {
+          const range = document.createRange()
+          range.setStart(text, at)
+          range.setEnd(text, at + word.length)
+          const tops = new Set(
+            [...range.getClientRects()].filter((r) => r.width >= 1).map((r) => Math.round(r.top)),
+          )
+          if (tops.size > 1) found.push(word)
+          at += word.length + 1
+        }
+        return found
+      })
+      expect(broken, `${at}: words broken across lines`).toEqual([])
+      await expect(page.locator('.mb-skip'), at).toBeVisible()
+      expect(await textOnText(page, '.mb-caption'), `${at}: text on text`).toEqual([])
+    }
+  }
+})
+
 test('the ring of a pointed control leaves its hotkey badge readable', async ({ page }, testInfo) => {
   // Found in a playthrough: the ring was painted over the "2" and "Q" badges. Badges show for a mouse.
   test.skip(testInfo.project.name !== 'desktop', 'hotkey badges show only for a fine pointer')
@@ -1155,6 +1205,10 @@ test('a crowded tray holds eight plants and five bonuses, each one whole and pre
       await open(page, state, size)
       const at = `${state} ${size ? `${size.width}x${size.height}` : 'project size'}`
       await expect(page.locator('.mb-plant'), at).toHaveCount(8)
+      // the eight are the game's own plants, every one of them, in the order of its data
+      await expect(page.locator('.mb-plant .mb-card__name'), at).toHaveText(
+        PLANT_IDS.map((id) => PLANTS[id].name),
+      )
       await expect(page.locator('.mb-bonus'), at).toHaveCount(5)
       const seen = await page.evaluate(() => {
         const tray = document.querySelector('.mb-tray')!
@@ -2632,6 +2686,10 @@ test('the floating panel never lies on the top bar, and its padlock words and Se
     'selection-undo',
     'selection-many',
     'selection-dare-upgrade',
+    // the tallest stat lists of any selection
+    'selection-scatterpod',
+    'selection-hitchburr',
+    'selection-duskbloom',
   ] as const
   for (const size of LANDSCAPES) {
     for (const face of FACES) {
@@ -3066,4 +3124,328 @@ test('no text of a sheet or a card runs onto other text or under a mark, in thre
       }
     }
   }
+})
+
+// ---------------------------------------------------------------------------------------------------
+// Slice 1: the stat lines of the shot and burr plants ("Range 3 to 5.5", "Splash 1, up to 4 bugs",
+// "Burr 1 a cell for 16 cells", "Double to the limping"), as long as a tier of the data words them
+// ---------------------------------------------------------------------------------------------------
+
+const NEW_PLANTS = ['scatterpod', 'hitchburr', 'arrowleaf', 'duskbloom'] as const
+
+/**
+ * Each part of every stat line inside `scope` (the floating panel's list, or a card's): a part that is
+ * cut short, runs out of its list sideways, or breaks inside itself across two lines though it would
+ * fit the list's width on one; and a line of the panel whose parts leave an empty line between them.
+ */
+const brokenStatParts = (page: Page, scope: string): Promise<string[]> =>
+  page.evaluate((sel) => {
+    const found: string[] = []
+    /** The tops of the lines the words of `node` stand on (its text alone: the arrow is a box of its own). */
+    const lineTops = (node: Element): number[] => {
+      const tops = new Set<number>()
+      const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+      for (let text = walk.nextNode(); text; text = walk.nextNode()) {
+        const range = document.createRange()
+        range.selectNodeContents(text)
+        for (const b of range.getClientRects()) if (b.width >= 1) tops.add(Math.round(b.top))
+      }
+      return [...tops].sort((a, b) => a - b)
+    }
+    /** How wide the words of `part` are on one line. */
+    const oneLineWidth = (part: HTMLElement): number => {
+      const before = part.style.whiteSpace
+      part.style.whiteSpace = 'nowrap'
+      const range = document.createRange()
+      range.selectNodeContents(part)
+      const width = range.getBoundingClientRect().width
+      part.style.whiteSpace = before
+      return width
+    }
+    for (const list of document.querySelectorAll<HTMLElement>(sel)) {
+      if (!list.checkVisibility({ visibilityProperty: true })) continue
+      const outer = list.getBoundingClientRect()
+      const style = getComputedStyle(list)
+      const left = outer.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+      const right = outer.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)
+      const parts = list.querySelectorAll<HTMLElement>(
+        '.mb-statline > *, .mb-stats__label, .mb-stats__value > .mb-num, .mb-stats__then',
+      )
+      for (const part of parts) {
+        if (!part.checkVisibility()) continue
+        const r = part.getBoundingClientRect()
+        const text = (part.textContent ?? '').trim()
+        if (r.left < left - 0.5 || r.right > right + 0.5) found.push(`"${text}" runs out of its list`)
+        if (part.scrollWidth > part.clientWidth + 1 && part.clientWidth > 0) found.push(`"${text}" is cut`)
+        // a part breaks between its words only when it is wider than the whole list (by any fraction)
+        if (lineTops(part).length > 1 && oneLineWidth(part) <= right - left)
+          found.push(`"${text}" breaks across lines`)
+      }
+      // a line that wraps goes on right under itself, not a whole empty line further down
+      for (const line of list.querySelectorAll<HTMLElement>('.mb-statline')) {
+        const tops = lineTops(line)
+        const step = parseFloat(getComputedStyle(line).lineHeight)
+        for (let i = 1; i < tops.length; i++) {
+          if (tops[i]! - tops[i - 1]! > step + 3)
+            found.push(`"${(line.textContent ?? '').trim()}" leaves a gap of ${tops[i]! - tops[i - 1]!} px`)
+        }
+      }
+    }
+    return found
+  }, scope)
+
+test('the selection of each new plant shows its stat lines whole, and what the tier on offer makes them, in three fonts', async ({
+  page,
+}, testInfo) => {
+  // the floating panel: the desktop window, and a phone on its side
+  const sizes: (Size | null)[] = testInfo.project.name === 'mobile' ? [{ width: 844, height: 390 }] : [null]
+  for (const size of sizes) {
+    for (const face of FACES) {
+      for (const plant of NEW_PLANTS) {
+        const tiers = PLANTS[plant].tiers.length
+        for (let tier = 1; tier <= tiers; tier++) {
+          const state = `selection-${plant}` as const
+          await open(page, state, size, `&tier=${tier}`)
+          if (face) await useFace(page, face)
+          const at = `${state} tier ${tier} ${atSize(size)} in ${faceName(face)}`
+          await expect(page.locator('.mb-sel'), at).toHaveAttribute('data-mode', 'float')
+          await expect(page.locator('.mb-sel__name'), at).toHaveText(PLANTS[plant].name)
+          await expect(page.locator('.mb-sel__tier'), at).toHaveText(tierText(tier, tiers))
+          const lines = page.locator('.mb-sel .mb-statline')
+          expect(await lines.count(), `${at}: stat lines`).toBeGreaterThanOrEqual(3)
+          expect(await lines.count(), `${at}: at most four stat lines`).toBeLessThanOrEqual(4)
+          if (tier < tiers) {
+            // the tier on offer changes at least one number, said behind an arrow
+            await expect(page.locator('.mb-sel .mb-upgrade'), at).toBeVisible()
+            await expect(page.locator('.mb-sel .mb-statline__next').first(), at).toContainText('→')
+          } else {
+            // the top tier: nothing on offer, no arrow
+            await expect(page.locator('.mb-sel .mb-upgrade'), at).toBeHidden()
+            await expect(page.locator('.mb-sel .mb-statline__next'), at).toHaveCount(0)
+          }
+          expect(await brokenStatParts(page, '.mb-sel .mb-sel__stats'), at).toEqual([])
+          expect(await textOnText(page, '.mb-sel'), `${at}: text on text`).toEqual([])
+        }
+      }
+    }
+  }
+})
+
+/** The stat rows of the open card that lie outside its scroller's visible box. */
+const rowsBelowTheFold = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    const scroller = document.querySelector('.mb-arrival:not([hidden]) .mb-arrival__body')
+    if (!scroller) return ['no card']
+    const view = scroller.getBoundingClientRect()
+    return [...scroller.querySelectorAll('.mb-stats__row')]
+      .filter((row) => {
+        const r = row.getBoundingClientRect()
+        return r.top < view.top - 0.5 || r.bottom > view.bottom + 0.5
+      })
+      .map((row) => row.getAttribute('aria-label') ?? '')
+  })
+
+test("a new plant's card holds its stat lines whole on every screen, in three fonts", async ({
+  page,
+}, testInfo) => {
+  // On a narrow screen the docked sheet has no room for a sentence: the plant's numbers are on its card.
+  // Each new plant at every tier: with the next tier's values where there is one, its own alone at the top.
+  for (const size of sizesFor(testInfo.project.name)) {
+    for (const face of FACES) {
+      for (const plant of NEW_PLANTS) {
+        const tiers = PLANTS[plant].tiers.length
+        for (let tier = 1; tier <= tiers; tier++) {
+          await open(page, 'arrival-stats', size, `&plant=${plant}&tier=${tier}`)
+          if (face) await useFace(page, face)
+          const at = `${plant} tier ${tier} ${atSize(size)} in ${faceName(face)}`
+          await expect(page.locator('.mb-arrival__title'), at).toHaveText(PLANTS[plant].name)
+          await expect(page.locator('.mb-stats__row').first(), at).toBeVisible()
+          if (tier < tiers)
+            await expect(page.locator('.mb-stats__row[data-next]').first(), at).toHaveAccessibleName(
+              /, then /,
+            )
+          else await expect(page.locator('.mb-stats__row[data-next]'), at).toHaveCount(0)
+          // the numbers are what the card is opened for: all of them in view as it comes up, unscrolled
+          expect(await rowsBelowTheFold(page), `${at}: stat rows out of view`).toEqual([])
+          expect(await brokenStatParts(page, '.mb-arrival .mb-stats'), at).toEqual([])
+          expect(
+            await textOnText(page, '.mb-overlay:not([hidden]) .mb-sheet'),
+            `${at}: text on text`,
+          ).toEqual([])
+        }
+      }
+    }
+  }
+})
+
+test("the review page's wall grows into every attacker of the game", async ({ page }) => {
+  await open(page, 'selection-many')
+  const offered = await page
+    .locator('.mb-grow')
+    .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.grow ?? ''))
+  expect(offered).toEqual(PLANT_IDS.filter((id) => !PLANTS[id].wall))
+})
+
+/**
+ * However the shell splits its words between a line's label and its value: the contract's own strings
+ * whole in the value, or most of them in the label.
+ */
+const WORDINGS: StatLine[][] = [
+  [
+    { label: 'Range', value: '3 to 5.5', next: '3 to 7' },
+    { label: 'Splash', value: '1, up to 4 bugs', next: '1.5, up to 6 bugs' },
+    { label: 'Burr', value: '1 a cell for 16 cells', next: '1.4 a cell for 16 cells' },
+    { label: '', value: 'Double to the limping', next: 'Triple to the limping' },
+  ],
+  [
+    { label: 'Double to the limping', value: '', next: null },
+    { label: 'Burr', value: '1 a cell', next: '1.4 a cell' },
+    { label: 'Wears off after', value: '16 cells', next: null },
+    { label: 'Splash 1, up to', value: '4 bugs', next: '6 bugs' },
+  ],
+  // the contract's strings whole in the value, and behind the arrow the same again: parts wider than
+  // half the panel, one (with "hops 2" added) wider than the whole of it in a wide font
+  [
+    { label: '', value: 'Range 3 to 5.5', next: 'Range 3 to 7' },
+    { label: '', value: 'Splash 1, up to 4 bugs', next: 'Splash 1.5, up to 6 bugs' },
+    { label: '', value: 'Burr 1 a cell for 16 cells', next: 'Burr 1.4 a cell for 16 cells' },
+    { label: 'Burr', value: '1 a cell for 16 cells, hops 2', next: '1.4 a cell for 16 cells, hops 2' },
+  ],
+]
+
+test('stat lines in any split of their words show whole in the floating panel and on the card, in three fonts', async ({
+  page,
+}, testInfo) => {
+  const panelSizes: (Size | null)[] =
+    testInfo.project.name === 'mobile' ? [{ width: 844, height: 390 }] : [null]
+  for (const face of FACES) {
+    for (const [i, lines] of WORDINGS.entries()) {
+      const query = `&stats=${encodeURIComponent(JSON.stringify(lines))}`
+      for (const size of panelSizes) {
+        await open(page, 'selection-duskbloom', size, query)
+        if (face) await useFace(page, face)
+        const at = `wording ${i + 1}, panel ${atSize(size)} in ${faceName(face)}`
+        await expect(page.locator('.mb-sel .mb-statline'), at).toHaveCount(lines.length)
+        await expect(page.locator('.mb-sel .mb-statline').nth(1), at).toContainText(lines[1]!.value)
+        expect(await brokenStatParts(page, '.mb-sel .mb-sel__stats'), at).toEqual([])
+        expect(await textOnText(page, '.mb-sel'), `${at}: text on text`).toEqual([])
+      }
+      for (const size of sizesFor(testInfo.project.name)) {
+        await open(page, 'arrival-stats', size, `&plant=duskbloom${query}`)
+        if (face) await useFace(page, face)
+        const at = `wording ${i + 1}, card ${atSize(size)} in ${faceName(face)}`
+        await expect(page.locator('.mb-stats__row'), at).toHaveCount(lines.length)
+        await expect(page.locator('.mb-stats__row').nth(1), at).toContainText(lines[1]!.value)
+        expect(await brokenStatParts(page, '.mb-arrival .mb-stats'), at).toEqual([])
+        expect(await textOnText(page, '.mb-overlay:not([hidden]) .mb-sheet'), `${at}: text on text`).toEqual(
+          [],
+        )
+      }
+    }
+  }
+})
+
+test("the review page words each new plant's stat lines as the game does, at every tier", async ({
+  page,
+}) => {
+  // Found in review: the page showed a Hitchburr at tier 1 with a "Hops 0" line the game never shows.
+  for (const plant of NEW_PLANTS) {
+    const tiers = PLANTS[plant].tiers
+    for (let tier = 1; tier <= tiers.length; tier++) {
+      await open(page, `selection-${plant}`, null, `&tier=${tier}`)
+      const lines = statLines(tiers[tier - 1]!.attack, tiers[tier]?.attack ?? null)
+      const shown = await page.locator('.mb-sel .mb-statline').evaluateAll((nodes) =>
+        nodes.map((node) => ({
+          label: node.querySelector('.mb-statline__label')?.textContent ?? '',
+          value: node.querySelector('.mb-statline__value')?.textContent ?? '',
+          next: node.querySelector('.mb-statline__next')?.textContent?.replace(/^→ /, '') ?? null,
+        })),
+      )
+      expect(shown, `${plant} tier ${tier}`).toEqual(lines)
+    }
+  }
+})
+
+test("every plant's blurb fits the hint strip's two lines on a small phone; in any font the strip keeps its size", async ({
+  page,
+}, testInfo) => {
+  // Found in review: at 360 x 640 the two-line clamp cut the last fact of the longest blurbs, and on CI's
+  // Linux (DejaVu Sans: scripts/e2e-linux.sh) Hitchburr's, Arrowleaf's and Duskbloom's took a third line
+  // where the Mac's font did not. The strip's height is fixed (it may not grow), so each blurb of the
+  // game's data must fit its two lines in the platform's font. The probe faces are wider than any UI font
+  // on purpose, to hold the bars' heights; in them most blurbs, the MVP's among them, take a third line.
+  // What must hold in them too is the strip's size, and that the two-line clamp is in force: it cuts such
+  // a blurb after its second line and ends it in an ellipsis. The text box's fixed height alone would hide
+  // the third line too, but cut bare, so the clamp is checked on its own: let go of that height, a clamped
+  // text still stands two lines tall. The clamp only lays the lines out; what hides the third one is the
+  // box's overflow, so that is read too (a third line left visible paints over the strip's border and
+  // the tray, and its rects are the same either way).
+  test.skip(testInfo.project.name !== 'mobile', 'the small phone is a touch screen')
+  const lines: Record<string, number> = {}
+  const strips: Record<string, string> = {}
+  const clamps: Record<string, string> = {}
+  let clamped = 0
+  for (const face of FACES) {
+    for (const id of PLANT_IDS) {
+      const def = PLANTS[id]
+      await open(page, 'hint', SMALL, '&tray=crowded')
+      if (face) await useFace(page, face)
+      await page.evaluate(
+        async (hint) => {
+          const hud = window.mazebloomHud!
+          hud.tweak({ hint })
+          await hud.frame()
+          await hud.frame()
+        },
+        { title: `${def.name}, ${def.role}`, text: def.blurb },
+      )
+      const text = page.locator('.mb-strip[data-kind="hint"] .mb-strip__text')
+      await expect(text, `${def.name} in ${faceName(face)}`).toHaveText(def.blurb)
+      const seen = await text.evaluate((node) => {
+        // the lines the words are laid out on, the clamped ones included (a tall glyph poking a few
+        // pixels out of its line's box is no third line)
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const tops = new Set(
+          [...range.getClientRects()].filter((r) => r.width >= 1).map((r) => Math.round(r.top)),
+        )
+        const strip = node.closest('.mb-strip')!.getBoundingClientRect()
+        const box = node.getBoundingClientRect()
+        const style = getComputedStyle(node)
+        const clamp = style.getPropertyValue('-webkit-line-clamp')
+        // what hides the clamped lines: 'clip' would hide them as well as 'hidden'
+        const hidden = style.overflowY === 'hidden' || style.overflowY === 'clip'
+        // the clamp at work: the box's own height, with its fixed height let go for a moment
+        const fixed = node.style.height
+        node.style.height = 'auto'
+        const free = node.getBoundingClientRect().height
+        node.style.height = fixed
+        return {
+          lines: tops.size,
+          strip: `${Math.round(strip.width)} x ${Math.round(strip.height)}`,
+          inside: box.top >= strip.top - 0.5 && box.bottom <= strip.bottom + 0.5,
+          clamp: hidden ? clamp : `${clamp}, overflow ${style.overflowY}`,
+          cut: free <= box.height + 0.5,
+        }
+      })
+      const at = `${def.name} in ${faceName(face)}`
+      if (!face) lines[def.name] = seen.lines
+      strips[at] = seen.inside ? seen.strip : `${seen.strip}, text spills`
+      clamps[at] = seen.lines > 2 && !seen.cut ? `${seen.clamp}, ${seen.lines} lines uncut` : seen.clamp
+      if (seen.lines > 2) clamped++
+    }
+  }
+  // Every plant at once, so a failure names all the blurbs that run over, not the first.
+  expect(lines, "lines of each blurb in the platform's font").toEqual(
+    Object.fromEntries(Object.keys(lines).map((name) => [name, Math.min(2, lines[name]!)])),
+  )
+  const size = strips[`${PLANTS[PLANT_IDS[0]!].name} in ${faceName(null)}`]
+  expect(strips, 'the strip in every font').toEqual(
+    Object.fromEntries(Object.keys(strips).map((at) => [at, size])),
+  )
+  expect(clamps, 'the two-line clamp in every font').toEqual(
+    Object.fromEntries(Object.keys(clamps).map((at) => [at, '2'])),
+  )
+  // and the probe faces put it to work: some blurb runs over two lines in them
+  expect(clamped, 'blurbs the clamp cut').toBeGreaterThan(0)
 })

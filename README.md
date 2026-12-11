@@ -6,11 +6,13 @@ insects must walk. Bug spray and fire are there for the moments the maze is not 
 
 Plays with a mouse or with touch. No installs, no accounts, no tracking.
 
-**Play it in your browser: https://artursidekick.github.io/mazebloom/** (the web version is `v0.2.0`).
+**Play it in your browser: https://artursidekick.github.io/mazebloom/** (the web version is `v0.2.0`;
+version 0.3.0 runs from this repository, see [Run it](#run-it)).
 
-> Status: 0.2.0, the first step of the full game. The same three levels, four plants, four insects and
-> two bonuses as the MVP, now with three stars per level, an Undo, settings, a Field guide and cards that
-> introduce what is new. The full game (twenty levels in four areas, more of everything) is in
+> Status: 0.3.0, the second step of the full game. The same three levels, four plants, four insects and
+> two bonuses as the MVP, with three stars per level, an Undo, settings, a Field guide and cards that
+> introduce what is new. Four more plants are built (Scatterpod, Hitchburr, Arrowleaf, Duskbloom) but
+> no level offers them yet. The full game (twenty levels in four areas, more of everything) is in
 > development. See the [changelog](CHANGELOG.md).
 
 ## Run it
@@ -20,7 +22,8 @@ npm install
 npm run dev        # then open http://localhost:5173
 ```
 
-Needs Node 22 or newer.
+Needs Node 22.18 or newer, the first Node 22 that runs a TypeScript file without a flag (`npm run balance`
+runs one). The test runner does not declare support for Node 23 or 25.
 
 ## How to play
 
@@ -49,7 +52,7 @@ Every level has three stars:
 
 Stars are counted, never spent. Two unwon levels of an area are open at a time: win one and the next
 opens. Later areas open at a star total and three wins in the area before. Plants gain upgrade tiers
-on later levels; the three levels of 0.2.0 keep every plant at tier 1.
+on later levels; the three levels so far keep every plant at tier 1.
 
 ## Develop
 
@@ -58,6 +61,7 @@ npm run check      # typecheck, lint, unit tests, production build
 npm run e2e        # browser tests, desktop and mobile
 npm run balance    # headless balance gates for every level
 npm run balance:search   # searches that try to beat the registered builds (about an hour a level)
+npm run perf       # the frame budget on a throttled phone profile (run it alone)
 ```
 
 The simulation is deterministic and runs headless, so levels are balanced by bots before a human ever
