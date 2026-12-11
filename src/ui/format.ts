@@ -5,6 +5,7 @@ import type { InsectId } from '../sim/types.ts'
 import type {
   AreaCard,
   ArrivalCard,
+  BossBar,
   Goals,
   IconRef,
   InsectTrait,
@@ -86,6 +87,86 @@ export function countUp(
 /** The words beside a trait's badge. The HUD owns them, as it owns the labels of its own buttons. */
 export const TRAIT_LABELS: Record<InsectTrait, string> = {
   armoured: 'Armoured',
+  boss: 'Boss',
+  unslowable: 'Never slowed',
+  snips: 'Snips plants',
+  stench: 'Stinks',
+  heals: 'Heals',
+  dashes: 'Charges',
+}
+
+/**
+ * What a bonus must be dropped on, as the description strip says it beside the bonus's name
+ * (TrayBonus.aim). A bonus that may land anywhere says nothing: the field is where everything lands.
+ */
+export const AIM_TEXT: Record<TrayBonus['aim'], string> = {
+  field: '',
+  plant: 'Drop it on a plant',
+  insect: 'Drop it near a bug',
+}
+
+/** The aim words of the bonus in hand, or '' when none is in hand or it may land anywhere. */
+export function aimText(bonuses: readonly Pick<TrayBonus, 'armed' | 'aim'>[]): string {
+  const armed = bonuses.find((b) => b.armed)
+  return armed ? AIM_TEXT[armed.aim] : ''
+}
+
+/**
+ * What the description strip says for PlayingHud.hint: the name, the aim words of the bonus in hand
+ * (beside the name), and the blurb. The aim belongs to the HUD (TrayBonus.aim), but the contract's note
+ * on the hint can also be read as the shell saying it first in the text; a text that does is cut back to
+ * the blurb, so the words stand once and the blurb keeps both its lines.
+ */
+export function hintStrip(
+  hint: { title: string; text: string },
+  bonuses: readonly Pick<TrayBonus, 'armed' | 'aim'>[],
+): { kind: 'hint'; title: string; aim: string; text: string } {
+  const aim = aimText(bonuses)
+  return { kind: 'hint', title: hint.title, aim, text: withoutLead(hint.text, aim) }
+}
+
+/** `text` without a leading sentence `lead` ("Drop it on a plant. ..."), or as it is. */
+function withoutLead(text: string, lead: string): string {
+  if (lead === '') return text
+  const start = text.trimStart()
+  if (start.slice(0, lead.length).toLowerCase() !== lead.toLowerCase()) return text
+  const rest = start.slice(lead.length)
+  // the whole phrase only: "Drop it on a plants..." is another sentence
+  const cut = /^(?:[.:;!,]\s*|\s+|$)/.exec(rest)
+  return cut ? rest.slice(cut[0].length) : text
+}
+
+/** Where the rush strip lies (stripFit): CSS pixels from the Call button's top edge. */
+export interface StripFit {
+  top: number
+  height: number
+}
+
+/** The strip's sizes, the larger first, each with the top it takes when it straddles the edge. */
+const STRIP_SIZES: readonly StripFit[] = [
+  { top: -6, height: 14 },
+  { top: -5, height: 10 },
+]
+
+/** Air the strip keeps from the row above and from the title, in CSS pixels. */
+const STRIP_AIR = 0.5
+
+/**
+ * Where the boss bars lie as a strip on the Call button's top edge, from where the tray's row above the
+ * button ends (`above`: from the button's top edge, negative above it; -Infinity when nothing is above)
+ * and where its title starts (`title`). The largest size that fits between the two, as near its place
+ * on the edge as it can stand. On a phone on its side the column can be so short that the bonus cards
+ * end inside the button: the strip then moves down under them. When nothing fits, the small strip keeps
+ * clear of the title; the cards then lie over the button itself.
+ */
+export function stripFit(above: number, title: number): StripFit {
+  const low = above + STRIP_AIR
+  for (const size of STRIP_SIZES) {
+    const high = title - STRIP_AIR - size.height
+    if (low <= high) return { top: clamp(size.top, low, high), height: size.height }
+  }
+  const small = STRIP_SIZES[STRIP_SIZES.length - 1]!
+  return { top: Math.min(small.top, title - STRIP_AIR - small.height), height: small.height }
 }
 
 /** What a control that wears the cracked star adds to its accessible name. */
@@ -252,6 +333,68 @@ export function chipLabel(chip: WaveChip): string {
   const traits = chip.traits.map((t) => TRAIT_LABELS[t].toLowerCase()).join(', ')
   const what = traits ? `${chip.name} (${traits})` : chip.name
   return `${chip.count} ${what} from burrow ${chip.entrance}${chip.fresh ? ', new' : ''}`
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Boss bars
+// ---------------------------------------------------------------------------------------------------
+
+/**
+ * A boss's health as a whole percent for its bar: never 0 while it lives (BossBar.hp > 0), so a bar
+ * that reads empty is a boss that is gone.
+ */
+export function bossPercent(hp: number): number {
+  const whole = percent(hp)
+  return hp > 0 ? Math.max(1, whole) : whole
+}
+
+/** "60% health": the words of a boss's bar. */
+export function bossHealthText(hp: number): string {
+  return `${bossPercent(hp)}% health`
+}
+
+/** The traits a boss bar draws beside the name: all but `boss`, which the bar itself already says. */
+export function bossBarTraits(traits: readonly InsectTrait[]): InsectTrait[] {
+  return traits.filter((t) => t !== 'boss')
+}
+
+/** "Rhinoceros Beetle (boss, charges)": a boss by its name and its traits, the name of its bar. */
+export function bossName(bar: Pick<BossBar, 'name' | 'traits'>): string {
+  const traits = bar.traits.map((t) => TRAIT_LABELS[t].toLowerCase())
+  return traits.length > 0 ? `${bar.name} (${traits.join(', ')})` : bar.name
+}
+
+/** "60% health, charging": what a boss's bar reads, its state word included. */
+export function bossValueText(bar: Pick<BossBar, 'hp' | 'state'>): string {
+  return `${bossHealthText(bar.hp)}${bar.state ? `, ${bar.state.toLowerCase()}` : ''}`
+}
+
+/** "Rhinoceros Beetle (boss, charges), 60% health, charging": a row of the pause sheet, read out. */
+export function bossAria(bar: Pick<BossBar, 'name' | 'hp' | 'traits' | 'state'>): string {
+  return `${bossName(bar)}, ${bossValueText(bar)}`
+}
+
+/** The head of the pause sheet's list of the bosses alive. */
+export const BOSSES_TITLE = 'Bosses on the field'
+
+/** "+2": the bosses alive beyond the bars shown (PlayingHud.bossesMore). */
+export function bossesMoreText(more: number): string {
+  return more > 0 ? `+${more}` : ''
+}
+
+/** "2 more bosses": the same count in words, for a screen reader and the pause sheet. */
+export function bossesMoreLabel(more: number): string {
+  return `${more} more ${plural(more, 'boss', 'bosses')}`
+}
+
+/** Where the boss bars stand on the Call button: in its slab, as a strip along its top edge, or not at all. */
+export type BossPlace = 'slab' | 'strip' | null
+
+export function bossPlace(hud: Pick<PlayingHud, 'call' | 'bosses'>): BossPlace {
+  if (hud.bosses.length === 0) return null
+  if (hud.call.kind === 'fighting') return 'slab'
+  if (hud.call.kind === 'rush') return 'strip'
+  return null
 }
 
 type CallFacts = Pick<PlayingHud, 'call' | 'phase' | 'bugsLeft' | 'waveNumber' | 'nextWave'>
@@ -442,6 +585,9 @@ export function crispGoalText(bites: number): string {
 // The level select
 // ---------------------------------------------------------------------------------------------------
 
+/** The words of a level card's boss mark (LevelCard.boss), beside its glyph. */
+export const BOSS_LEVEL_TEXT = 'A boss walks here'
+
 /** What a level's card is headed with: its label ("1-3"), or its number where it has none. */
 export function levelHead(card: Pick<LevelCard, 'label' | 'number'>): string {
   return card.label || String(card.number)
@@ -488,7 +634,8 @@ export function levelGoals(card: Pick<LevelCard, 'stars' | 'crispText' | 'dareTe
  * star with its state. `next` is the card the menu points at (MenuView.focus).
  */
 export function levelAria(card: LevelCard, areaNote = '', next = false): string {
-  const head = `Level ${levelHead(card)}, ${card.name}. ${card.blurb}`
+  const boss = card.boss ? ` ${BOSS_LEVEL_TEXT}.` : ''
+  const head = `Level ${levelHead(card)}, ${card.name}. ${card.blurb}${boss}`
   if (!card.unlocked) return `${head} Locked. ${levelLock(card, areaNote)}.`
   const best =
     card.bestBites === null ? 'Not won yet.' : `Best: ${card.bestBites} of ${card.maxBites} bites left.`

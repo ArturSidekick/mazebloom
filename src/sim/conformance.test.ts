@@ -450,7 +450,17 @@ describe('conformance: zones (3e)', () => {
     const log: Logged[] = []
     const first = tick(world, [CALL, { type: 'bonus', bonus: 'spray', x: 4, y: 1 }], log)
     expect(ofType(first, 'bonusUsed')).toEqual([
-      { type: 'bonusUsed', bonus: 'spray', zone: 0, x: 4.5, y: 1.5, radius: 1.75, cells: [] },
+      {
+        type: 'bonusUsed',
+        bonus: 'spray',
+        zone: 0,
+        x: 4.5,
+        y: 1.5,
+        radius: 1.75,
+        cells: [],
+        plants: [],
+        cured: [],
+      },
     ])
     expect(world.charges.spray).toBe(1)
     expect(world.zones.length).toBe(1)
@@ -544,6 +554,8 @@ describe('conformance: zones (3e)', () => {
         y: 1.5,
         radius: 0,
         cells: [14, 4, 15, 24, 13, 5, 3, 16, 25],
+        plants: [],
+        cured: [],
       },
     ])
     runTo(b, 400)
@@ -2036,6 +2048,9 @@ describe('conformance: bonuses', () => {
       y: 4.5,
       radius: 1.75,
       cells: [],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
     // A cloud may sit on a rock: it ignores walls.
     expect(checkBonus(world, 'spray', 4, 3).ok).toBe(true)
@@ -2077,6 +2092,9 @@ describe('conformance: bonuses', () => {
       y: 4.5,
       radius: 0,
       cells: [36, 27, 37, 45, 18, 28, 38, 46, 54],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
     // On the rock (4,3) = 31: the nearest walkable cells are (3,3) = 30, (5,3) = 32 and (4,4) = 40, all at
     // distance 1; the lowest index wins. From 30: N 21, S 39, W 29 (E is the rock); from 21: N 12, W 20;
@@ -2089,6 +2107,9 @@ describe('conformance: bonuses', () => {
       y: 3.5,
       radius: 0,
       cells: [30, 21, 39, 29, 12, 20, 40, 48, 38],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
     const events = tick(world, [{ type: 'bonus', bonus: 'fire', x: 4, y: 3 }])
     expect(ofType(events, 'bonusUsed')).toEqual([
@@ -2100,6 +2121,8 @@ describe('conformance: bonuses', () => {
         y: 3.5,
         radius: 0,
         cells: [30, 21, 39, 29, 12, 20, 40, 48, 38],
+        plants: [],
+        cured: [],
       },
     ])
     expect(world.zones[0]).toMatchObject({
@@ -2140,6 +2163,9 @@ describe('conformance: bonuses', () => {
       y: 4.5,
       radius: 0,
       cells: [48, 37, 59, 47, 26, 36, 70, 58, 46],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
     // Pond cell (6,4) = 50: (7,4) = 51.
     expect(checkBonus(world, 'fire', 6, 4).cells[0]).toBe(51)
@@ -2155,6 +2181,9 @@ describe('conformance: bonuses', () => {
       y: 4.5,
       radius: 1.75,
       cells: [],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
   })
 })
@@ -2282,5 +2311,23 @@ describe('conformance: the burr and the limp hit, evaluated as written', () => {
       [48, 45, 6, true],
     ])
     expect(insect(world, 0).hp).toBe(5)
+  })
+})
+
+// --- formulas exactly as written (section 9): one value per formula of slice 2 -----------------------
+
+// The other two formulas of slice 2 need defs of their own (a haste at rate 1.5, a dasher that can be
+// slowed), and this file plays on TEST_DEFS only (isolation.test.ts): they are pinned to the bit in
+// haste.test.ts ('a rate of 1.5') and dash.test.ts ('a dash in mud, evaluated as written').
+describe('conformance: the heal, evaluated as written', () => {
+  it('heal is hp + perSecond * TICK_DT: a Nurse (8 a second) on an ant at 1.6028 hp', () => {
+    const world = createWorld(corridor({ waves: [{ groups: [grp('nurse'), grp('ant')] }] }))
+    tick(world, [CALL])
+    const ant = world.insects.find((i) => i.kind === 'ant')!
+    ant.hp = 1.6028
+    tick(world)
+    // (hp * 60 + 8) / 60 would be 1.7361333333333335.
+    expect(ant.hp).toBe(1.7361333333333333)
+    expect(ant.healedBy).toBe(world.insects.find((i) => i.kind === 'nurse')!.id)
   })
 })

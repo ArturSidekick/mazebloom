@@ -22,6 +22,15 @@ describe('wave notation', () => {
     expect(wave('1S+12').groups).toEqual([{ insect: 'shield', count: 1, spacing: 1, delay: 12, entrance: 0 }])
   })
 
+  it('reads the letters of the ground insects: L Leafcutter Ant, N Nurse Ant, K Stink Bug, H Rhinoceros Beetle', () => {
+    expect(wave('1L', '2N', '3K', '1H@4+2/E2').groups).toEqual([
+      { insect: 'leafcutter', count: 1, spacing: 1, delay: 0, entrance: 0 },
+      { insect: 'nurse', count: 2, spacing: 1, delay: 0, entrance: 0 },
+      { insect: 'stink', count: 3, spacing: 1, delay: 0, entrance: 0 },
+      { insect: 'rhino', count: 1, spacing: 4, delay: 2, entrance: 1 },
+    ])
+  })
+
   it('keeps groups in the order written', () => {
     expect(wave('2A', '3R', '1S').groups.map((g) => g.insect)).toEqual(['ant', 'rove', 'shield'])
   })

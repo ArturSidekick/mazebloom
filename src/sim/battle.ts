@@ -1,5 +1,6 @@
 /** One tick of battle: steps a to i of THE RULES in index.ts, in that order. */
 import { TICK_DT, secondsToTicks } from './constants.ts'
+import { abilityOf, dashTest, heal, snip, stench } from './abilities.ts'
 import { hopBurr, stickBurrs, wearBurr } from './burrs.ts'
 import { DIR_X, DIR_Y, neighbour, nextHeading, type Heading } from './grid.ts'
 import { damage, hit } from './hits.ts'
@@ -21,6 +22,9 @@ let nextInCell = new Int32Array(64)
 let burnDps = new Float64Array(0)
 let burnAblaze = new Int32Array(0)
 
+/** Per cell: the strongest mud on it this tick (1 = none). Filled afresh by every tick that has mud. */
+let mudFactor = new Float64Array(0)
+
 /** Candidates of the attack being resolved: insect index and a two-part sort key (smaller is better). */
 let candIndex = new Int32Array(64)
 let candMajor = new Float64Array(64)
@@ -36,6 +40,7 @@ function sizeScratch(world: World): void {
     cellHead = new Int32Array(cells)
     burnDps = new Float64Array(cells)
     burnAblaze = new Int32Array(cells)
+    mudFactor = new Float64Array(cells)
   }
   const insects = world.insects.length + world.pending.length
   if (nextInCell.length < insects) {
@@ -53,6 +58,7 @@ export function battleTick(world: World): void {
   spawnDue(world)
   applySlows(world)
   if (!moveInsects(world)) return
+  useAbilities(world)
   countCrowd(world)
   applyZones(world)
   landShots(world)
@@ -109,6 +115,10 @@ function spawn(world: World, due: PendingSpawn): void {
     ablaze: 0,
     inSpray: false,
     inFire: false,
+    healedBy: -1,
+    dashing: false,
+    // A snipper is ready from its first cell.
+    snipWait: 0,
     // No burr: every burr number 0 (-1 would mean a burr that never wears off).
     burr: 0,
     burrHops: 0,
@@ -123,6 +133,11 @@ function spawn(world: World, due: PendingSpawn): void {
   }
   world.insects.push(insect)
   emit(world, { type: 'spawned', insect: id, kind: due.insect, entrance: due.entrance })
+  // A dasher takes the dash test once as it appears, at the burrow's centre, after its 'spawned'.
+  if (first >= 0 && def.abilities.length > 0) {
+    const dash = abilityOf(def, 'dash')
+    if (dash) dashTest(world, insect, dash, from, false)
+  }
 }
 
 // --- b. speed ------------------------------------------------------------------------------------------
@@ -134,7 +149,8 @@ function applySlows(world: World): void {
   for (let p = 0; p < plants.length; p++) {
     const plant = plants[p]!
     const attack = defs[plant.kind].tiers[plant.tier - 1]!.attack
-    if (attack.kind !== 'slow' || plant.rooting > 0) continue
+    // Only an active plant slows: a rooting or a wilted Gumweed holds back nobody.
+    if (attack.kind !== 'slow' || plant.rooting > 0 || plant.wilt > 0) continue
     const r2 = attack.radius * attack.radius
     const px = plant.x + 0.5
     const py = plant.y + 0.5
@@ -144,6 +160,42 @@ function applySlows(world: World): void {
       const dy = insect.y - py
       if (dx * dx + dy * dy <= r2 && attack.factor < insect.slow) insect.slow = attack.factor
     }
+  }
+  applyMud(world)
+  // Last, whatever sap and mud found: an unslowable insect is immune to both, and only to those.
+  const insectDefs = world.defs.insects
+  for (let i = 0; i < insects.length; i++) {
+    const def = insectDefs[insects[i]!.kind]
+    if (def.abilities.length > 0 && abilityOf(def, 'unslowable')) insects[i]!.slow = 1
+  }
+}
+
+/**
+ * Mud is a slow like sap, by cell rather than by circle: an insect whose cell is mud in one or more
+ * zones moves at the smallest of their factors and of the sap it stands in. Nothing stacks.
+ */
+function applyMud(world: World): void {
+  const { insects, zones } = world
+  const bonuses = world.defs.bonuses
+  let anyMud = false
+  for (let z = 0; z < zones.length; z++) {
+    const effect = bonuses[zones[z]!.bonus].effect
+    if (effect.kind !== 'mud') continue
+    if (!anyMud) {
+      mudFactor.fill(1, 0, world.cols * world.rows)
+      anyMud = true
+    }
+    const cells = zones[z]!.cells
+    for (let k = 0; k < cells.length; k++) {
+      const cell = cells[k]!
+      if (effect.factor < mudFactor[cell]!) mudFactor[cell] = effect.factor
+    }
+  }
+  if (!anyMud) return
+  for (let i = 0; i < insects.length; i++) {
+    const insect = insects[i]!
+    const factor = mudFactor[insect.cell]!
+    if (factor < insect.slow) insect.slow = factor
   }
 }
 
@@ -158,16 +210,18 @@ function moveInsects(world: World): boolean {
   for (let i = 0; i < count; i++) {
     const insect = insects[i]!
     // The dead do not move, bite or wear a burr; they stay listed for step h, which pays and hops for
-    // them. Nothing in this game kills before step c yet: this keeps a world edited by hand, and any
-    // later rule that kills in the command step, to the rule.
+    // them. A strike kills in the command step, before this one.
     if (insect.hp <= 0) {
       insects[kept++] = insect
       continue
     }
     const def = defs[insect.kind]
-    const distance = def.speed * insect.slow * TICK_DT
+    const dash = def.abilities.length > 0 ? abilityOf(def, 'dash') : null
+    // The dash replaces the base speed only; a non-dasher's distance is the MVP formula, to the bit.
+    const distance = (insect.dashing && dash ? dash.speed : def.speed) * insect.slow * TICK_DT
     insect.progress += distance
     insect.walked += distance
+    const cellBefore = insect.cell
     let arrived = false
     while (insect.progress >= 1) {
       if (insect.to === appleCell) {
@@ -182,8 +236,11 @@ function moveInsects(world: World): boolean {
         break
       }
       insect.progress -= 1
+      const arrivedWith = insect.heading
       insect.heading = heading as Heading
       insect.to = neighbour(cols, rows, insect.from, insect.heading)
+      // At a cell centre. The new speed counts from the next tick: this tick's distance is spent as it was.
+      if (dash) dashTest(world, insect, dash, insect.from, heading !== arrivedWith)
     }
 
     if (arrived) {
@@ -216,6 +273,8 @@ function moveInsects(world: World): boolean {
     insect.x = fx + (tx - fx) * insect.progress + 0.5
     insect.y = fy + (ty - fy) * insect.progress + 0.5
     insect.cell = insect.progress < 0.5 ? insect.from : insect.to
+    // A snipper counts the cells it enters; one more makes it ready again (step d reads it).
+    if (insect.cell !== cellBefore && insect.snipWait > 0) insect.snipWait -= 1
     // After the arrival test: an insect that reaches the apple bites, whatever its burr would have taken.
     if (insect.burr > 0) wearBurr(world, insect, distance)
     insects[kept++] = insect
@@ -230,7 +289,29 @@ function leaveWave(world: World, wave: number): void {
   if (left === 0) cleared.push(wave)
 }
 
-// --- d. the crowd --------------------------------------------------------------------------------------
+// --- d. abilities and the crowd --------------------------------------------------------------------------
+
+/**
+ * Every insect's healedBy is cleared; then each live insect in id order uses its snip; then the healers
+ * mend (abilities.ts). A tick the losing bite ended never comes here.
+ */
+function useAbilities(world: World): void {
+  const insects = world.insects
+  const defs = world.defs.insects
+  let healing = false
+  for (let i = 0; i < insects.length; i++) {
+    const insect = insects[i]!
+    insect.healedBy = -1
+    if (insect.hp <= 0) continue
+    const def = defs[insect.kind]
+    if (def.abilities.length === 0) continue
+    const cut = abilityOf(def, 'snip')
+    if (cut) snip(world, insect, cut)
+    if (!healing && abilityOf(def, 'heal')) healing = true
+  }
+  // The heal pass is skipped when no live insect can heal.
+  if (healing) heal(world)
+}
 
 /**
  * The most live insects the field has held, taken after the move and before anything of this tick hurts
@@ -258,6 +339,8 @@ function applyZones(world: World): void {
       anyCloud = true
       continue
     }
+    // Mud acts in step b, not here. (Haste and strike leave no zone.)
+    if (effect.kind !== 'burn') continue
     anyBurn = true
     const ablaze = secondsToTicks(effect.ablazeDuration)
     for (let k = 0; k < zone.cells.length; k++) {
@@ -332,9 +415,8 @@ function plantsAttack(world: World): void {
   let bucketed = false
   for (let p = 0; p < plants.length; p++) {
     const plant = plants[p]!
-    if (plant.rooting > 0) plant.rooting -= 1
-    if (plant.cooldown > 0) plant.cooldown -= 1
-    if (plant.rooting > 0 || plant.cooldown > 0 || insects.length === 0) continue
+    runTimers(plant)
+    if (plant.rooting > 0 || plant.wilt > 0 || plant.cooldown > 0 || insects.length === 0) continue
     const attack = plantDefs[plant.kind].tiers[plant.tier - 1]!.attack
     if (attack.kind === 'shot') {
       // With nobody in reach it stays ready, so it fires on the first tick a target is there.
@@ -404,6 +486,23 @@ function plantsAttack(world: World): void {
     })
     // Only a shot carries a limp multiplier: a line or a ring hits the limping like anyone (1).
     for (let t = 0; t < picked; t++) hit(world, insects[candIndex[t]!]!, plant.id, attack.damage, 1, tray)
+  }
+}
+
+/**
+ * A plant's timers for one battle tick, in the order of the rule. Rooting and wilt are separate clocks and
+ * the cooldown keeps running under both, so a plant is usually ready the moment it is active again. The
+ * cooldown is only ever subtracted from and held at 0: a haste whose rate is not whole leaves a fraction
+ * in it, and the same subtractions in the same order give the same fraction on every machine. A haste of
+ * H ticks gives exactly H fast rundowns; what is left after it runs down by 1 as always.
+ */
+function runTimers(plant: Plant): void {
+  if (plant.rooting > 0) plant.rooting -= 1
+  if (plant.wilt > 0) plant.wilt -= 1
+  plant.cooldown = Math.max(0, plant.cooldown - plant.hasteRate)
+  if (plant.haste > 0) {
+    plant.haste -= 1
+    if (plant.haste === 0) plant.hasteRate = 1
   }
 }
 
@@ -523,7 +622,8 @@ function resolveDeaths(world: World): void {
     const insect = insects[i]!
     if (insect.hp > 0) continue
     dead += 1
-    const bounty = defs[insect.kind].bounty
+    const def = defs[insect.kind]
+    const bounty = def.bounty
     world.dew += bounty
     world.stats.dewEarned += bounty
     world.stats.kills += 1
@@ -539,7 +639,11 @@ function resolveDeaths(world: World): void {
       // keeps a world whose hp was edited by hand from sending a source that is none.
       source: insect.deathBy ?? 'plant',
     })
-    // A hop is resolved when its host is: two hosts dying on one tick hop in id order.
+    // A stench and a hop are resolved when their insect is: two deaths on one tick act in id order.
+    if (def.abilities.length > 0) {
+      const smell = abilityOf(def, 'stench')
+      if (smell) stench(world, insect, smell)
+    }
     hopBurr(world, insect)
   }
   if (dead === 0) return

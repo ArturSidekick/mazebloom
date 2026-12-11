@@ -77,8 +77,11 @@ export function checkPlace(world: World, plant: PlantId, x: number, y: number): 
   const cell = cellIndex(world, x, y)
   if (!(world.terrain[cell]! & TERRAIN_BUILD)) return refusePlace('terrain')
   if (world.plantAt[cell]! >= 0) return refusePlace('occupied')
+  // Only the live count. The dead are listed between a strike and the deaths step of the same tick (a
+  // strike is the one thing that kills in the command step), and a corpse holds no cell and has no way.
   for (let i = 0; i < insects.length; i++) {
     const insect = insects[i]!
+    if (insect.hp <= 0) continue
     if (insect.from === cell || insect.to === cell) return refusePlace('insect')
   }
 
@@ -95,6 +98,7 @@ export function checkPlace(world: World, plant: PlantId, x: number, y: number): 
   const cap = world.defs.rules.midWaveDetourCap
   let lengthens = false
   for (let i = 0; i < insects.length; i++) {
+    if (insects[i]!.hp <= 0) continue
     const to = insects[i]!.to
     if (flow[to] === UNREACHABLE) cut = true
     else if (flow[to]! - world.flow[to]! > cap) lengthens = true
@@ -177,6 +181,11 @@ export function applyPlace(world: World, command: Extract<Command, { type: 'plac
     cooldown: 0,
     rooting: 0,
     rootingTotal: 0,
+    wilt: 0,
+    wiltTotal: 0,
+    haste: 0,
+    hasteRate: 1,
+    hasteTotal: 0,
     spentNow: 0,
     spentBefore: 0,
     kindBefore: kind,

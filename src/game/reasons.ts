@@ -5,6 +5,7 @@
  * review page imports these too).
  */
 import type {
+  BonusEffect,
   BonusReason,
   CallReason,
   Command,
@@ -80,8 +81,8 @@ const SELL: Record<SpokenReason<'sell'>, string> = {
   wave: SELL_NOTE_WAVE,
 }
 
-// 'target' is one sentence for every bonus while burn is the only effect that can miss; the haste
-// and strike bonuses of a later slice bring their own words ("Drop it on a plant", "No bug in reach").
+// 'target' is worded per effect by bonusReasonText (BONUS_TARGET); this sentence is for a refusal whose
+// bonus is not known.
 const BONUS: Record<SpokenReason<'bonus'>, string> = {
   tray: "Can't use that here",
   bounds: "Can't drop it there",
@@ -115,6 +116,43 @@ export function reasonText(command: Command['type'], reason: string): string | n
   const table: Record<string, string> = TABLES[command]
   if (!Object.hasOwn(table, reason)) return null
   return table[reason] ?? null
+}
+
+/**
+ * A bonus refused with 'target' had nothing to work on there, which means something different for each
+ * effect: no walkable cell to burn or to turn to mud, no plant there that would gain from a haste, no bug
+ * within a strike's reach. A cloud is never refused for its target.
+ */
+export const BONUS_TARGET: Record<BonusEffect['kind'], string> = {
+  cloud: "Can't drop it there",
+  burn: "Can't drop it there",
+  mud: "Can't drop it there",
+  haste: 'Drop it on a plant',
+  strike: 'No bug in reach',
+}
+
+/**
+ * A haste refused although it was dropped on a plant: that plant and its ring are walls and slow plants
+ * that are not wilted, which a haste cannot help. "Drop it on a plant" would tell the player to do what
+ * they just did.
+ */
+export const HASTE_NO_GAIN = 'Nothing there to speed up'
+
+/**
+ * The toast for a refused bonus whose effect is known (`effect`: the kind of the dropped bonus's
+ * effect, from world.defs): 'target' in that effect's words, every other reason as reasonText says it.
+ * `onPlant` is whether a plant stood on the drop cell when the drop was sent, which tells a haste with
+ * no plant to land on from one whose plants have nothing to gain.
+ */
+export function bonusReasonText(
+  reason: string,
+  effect: BonusEffect['kind'] | null,
+  onPlant = false,
+): string | null {
+  if (reason === 'target' && effect === 'haste' && onPlant) return HASTE_NO_GAIN
+  if (reason === 'target' && effect !== null && Object.hasOwn(BONUS_TARGET, effect))
+    return BONUS_TARGET[effect]
+  return reasonText('bonus', reason)
 }
 
 /**

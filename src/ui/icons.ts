@@ -6,11 +6,13 @@
  * Pictures of the game's things (plants, bugs, stars, the padlock of a final purchase, what a Dare
  * counts) are not here: they come from the art library (render/art). These are the marks of the HUD's
  * own controls: `undo` is the arrow the sell button wears when its press takes a purchase back, and
- * `timer` stands before the seconds a status has left.
+ * `timer`, `wilt` and `haste` stand before the seconds a status has left (rooting, wilted, hasted): a
+ * shape apiece, because the docked sheet shows a status by its glyph and its seconds alone.
  */
 const NS = 'http://www.w3.org/2000/svg'
 
-export type GlyphId = 'pause' | 'play' | 'sound' | 'muted' | 'lock' | 'close' | 'cross' | 'undo' | 'timer'
+export type GlyphId =
+  'pause' | 'play' | 'sound' | 'muted' | 'lock' | 'close' | 'cross' | 'undo' | 'timer' | 'wilt' | 'haste'
 
 interface Shape {
   /** Path data in a 24 x 24 box. */
@@ -34,6 +36,16 @@ const GLYPHS: Record<GlyphId, Shape[]> = {
   undo: [{ d: 'M9.5 5.5L4.5 10.5l5 5M5 10.5h8.5a5 5 0 010 10H10' }],
   // the ring that runs down round a rooting plant on the field, with a hand in it
   timer: [{ d: 'M12 4.5a7.5 7.5 0 100 15 7.5 7.5 0 000-15zM12 8.2V12l2.8 1.9' }],
+  // a stem bent over with its leaf hanging: a wilted plant, which blocks but does not fight
+  wilt: [
+    { d: 'M7 20.5V12c0-4.5 3.5-7 7.5-5.5' },
+    { d: 'M14.5 6.5c3 .5 4.5 3.5 3.5 7.5-2.5-1-4-4-3.5-7.5z', fill: true },
+  ],
+  // a drop with two lines of speed behind it: a plant on Compost Tea, fighting faster
+  haste: [
+    { d: 'M15 3.5c-2.8 4-4.8 7-4.8 9.7a4.8 4.8 0 009.6 0c0-2.7-2-5.7-4.8-9.7z', fill: true },
+    { d: 'M3 11.5h4.5M4.5 16h4' },
+  ],
 }
 
 export function glyph(id: GlyphId, size = 22): SVGSVGElement {

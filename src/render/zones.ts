@@ -1,10 +1,12 @@
 /**
- * Active bonuses on the field: the spray cloud and the fire. Both are drawn under plants and insects so
- * neither ever hides a bug. Fire is cream and yellow, never red; spray is pale teal. A zone is drawn by
- * the effect its world defines for its bonus (a cloud or a burn), not by the bonus's name.
+ * Active bonuses on the field: the spray cloud, the fire and the mud. All are drawn under plants and
+ * insects so none ever hides a bug. Fire is cream and yellow, never red; spray is pale teal; mud is a wet
+ * brown patch with rings on it. A zone is drawn by the effect its world defines for its bonus (a cloud,
+ * a burn or mud), not by the bonus's name; an effect that leaves no zone (haste, strike) draws none.
  */
 import { TICK_RATE } from '../sim/constants.ts'
 import type { World, Zone } from '../sim/types.ts'
+import { drawMud } from './art/index.ts'
 import { flamePath, hash01 } from './art/shared.ts'
 import type { Camera } from './camera.ts'
 import { gridToScreen } from './camera.ts'
@@ -138,11 +140,47 @@ function drawFire(ctx: Ctx, cam: Camera, zone: Zone, time: number, still: boolea
   }
 }
 
+const MUD_FADE_SECONDS = 1
+const MUD_SETTLE_SECONDS = 0.3
+
+/**
+ * How much of a patch of mud shows, 0..1: it settles in over the splash (MUD_SETTLE_SECONDS; the splash
+ * itself is an effect) and fades out over its last second. Its edge is the rule, so it never shows less
+ * than half while the mud still slows.
+ */
+export function mudStrength(zone: Zone): number {
+  const left = zone.ttl / TICK_RATE
+  const age = (zone.duration - zone.ttl) / TICK_RATE
+  if (!(left > 0)) return 0
+  return Math.max(
+    0,
+    Math.min(1, Math.max(0.15, left / MUD_FADE_SECONDS), 0.5 + (0.5 * age) / MUD_SETTLE_SECONDS),
+  )
+}
+
+function drawMudZone(ctx: Ctx, cam: Camera, zone: Zone, time: number, still: boolean): void {
+  const strength = mudStrength(zone)
+  if (strength <= 0) return
+  const px = 1 / cam.cell
+  for (let i = 0; i < zone.cells.length; i++) {
+    const cell = zone.cells[i]!
+    const x = cell % cam.cols
+    const y = (cell - x) / cam.cols
+    enterCell(ctx, cam, x + 0.5, y + 0.5)
+    // Each cell's rings keep their own beat, so a patch does not pulse as one.
+    drawMud(ctx, px, still ? 0.3 + hash01(cell, 5) : time + hash01(cell, 5) * 2, strength)
+    ctx.restore()
+  }
+}
+
 /** `still` (reduced motion) keeps the fades and the spreading but stops the drift and the flicker. */
 export function drawZones(ctx: Ctx, world: World, cam: Camera, time: number, still: boolean): void {
   for (let i = 0; i < world.zones.length; i++) {
     const zone = world.zones[i]!
-    if (world.defs.bonuses[zone.bonus].effect.kind === 'cloud') drawSpray(ctx, cam, zone, time, still)
-    else drawFire(ctx, cam, zone, time, still)
+    const kind = world.defs.bonuses[zone.bonus].effect.kind
+    if (kind === 'cloud') drawSpray(ctx, cam, zone, time, still)
+    else if (kind === 'burn') drawFire(ctx, cam, zone, time, still)
+    else if (kind === 'mud') drawMudZone(ctx, cam, zone, time, still)
+    // haste and strike leave no zone; a zone of either would be the sim's to explain, not to draw.
   }
 }

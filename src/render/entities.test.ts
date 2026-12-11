@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { NURSED } from '../game/testkit.ts'
 import { TEST_DEFS, TEST_LEVELS, wave } from '../sim/fixtures.ts'
 import { createWorld as createWorldWith, step } from '../sim/index.ts'
 import type { InsectId, LevelDef, World } from '../sim/types.ts'
@@ -131,10 +132,13 @@ describe('insects', () => {
   })
 
   it('draw broad species first and small ones on top, whatever order they came in', () => {
-    const world = createWorld({ ...FIRST, waves: [wave('3P@0.3', '1S+0.4', '2A@0.3+0.6', '1R+1.3')] })
+    const world = createWorld({
+      ...FIRST,
+      waves: [wave('3P@0.3', '1S+0.4', '2A@0.3+0.6', '1R+1.3', '1H+0.2', '1L+0.8', '1N+1', '1K+1.5')],
+    })
     step(world, [{ type: 'call' }])
     for (let i = 0; i < 120; i++) step(world)
-    expect(new Set(world.insects.map((i) => i.kind)).size).toBe(4)
+    expect(new Set(world.insects.map((i) => i.kind)).size).toBe(INSECT_IDS.length)
     const cam = fitCamera(world.cols, world.rows, area)
     const fake = fakeCanvas()
     createEntities(() => null).drawInsects(fake.rec.ctx, world, cam, 0, 1 / 60)
@@ -278,5 +282,83 @@ describe('a burred bug', () => {
     // Within a cell either way: the step a bug is first seen on, and the one it dies or bites on.
     expect(Math.abs(burred.specks - burred.cells)).toBeLessThanOrEqual(1)
     expect(walk(false).specks).toBe(0)
+  })
+})
+
+describe('a Nurse’s threads', () => {
+  it('bow out of the file to each insect she mends, each ending in a bead beside its body, so three can be counted', () => {
+    // The fixture pack (src/game/testkit.ts): a Nurse in a file of ants 0.48 cells apart, sprayed so
+    // that she has more hurt ants in reach than she can mend.
+    const world = createWorldWith(NURSED, 1, TEST_DEFS)
+    step(world, [{ type: 'call' }])
+    const nurseOf = () => world.insects.find((i) => i.kind === 'nurse')
+    for (let i = 0; i < 2000 && !((nurseOf()?.x ?? 0) >= 2.2); i++) step(world)
+    step(world, [{ type: 'bonus', bonus: 'spray', x: 2, y: 2 }])
+    for (let i = 0; i < 2000; i++) {
+      step(world)
+      if (world.insects.filter((x) => x.healedBy >= 0).length >= 3 && world.zones.length === 0) break
+    }
+    const nurse = nurseOf()!
+    const mended = world.insects.filter((x) => x.hp > 0 && x.healedBy === nurse.id)
+    expect(mended.length).toBe(3)
+    const cam = fitCamera(world.cols, world.rows, {
+      x: 0,
+      y: 0,
+      width: 24 * world.cols,
+      height: 24 * world.rows,
+    })
+    const entities = createEntities(() => null)
+    const fake = fakeCanvas()
+    entities.drawInsects(fake.rec.ctx, world, cam, 1, 0)
+    const calls = fake.rec.calls
+    const n = { ...entities.drawnAt(nurse.id)! }
+    const near = (x: number, y: number, p: { x: number; y: number }) => Math.hypot(x - p.x, y - p.y) < 0.01
+    for (const insect of mended) {
+      const m = { ...entities.drawnAt(insect.id)! }
+      // The thread: from her, bowed, to it.
+      const i = calls.findIndex(
+        (c, k) =>
+          c.name === 'quadraticCurveTo' &&
+          calls[k - 1]?.name === 'moveTo' &&
+          near(...(calls[k - 1]!.args as [number, number]), n) &&
+          near((c.args as number[])[2]!, (c.args as number[])[3]!, m),
+      )
+      expect(i).toBeGreaterThan(0)
+      const [cx, cy] = calls[i]!.args as number[]
+      // Its bow leaves the line between the two bodies by more than half a cell.
+      const len = Math.hypot(m.x - n.x, m.y - n.y)
+      const off = Math.abs((m.x - n.x) * (cy! - n.y) - (m.y - n.y) * (cx! - n.x)) / len
+      expect(off).toBeGreaterThan(0.5 * cam.cell)
+      // A bead on the thread, clear of the body it mends.
+      const bead = calls.find((c) => {
+        if (c.name !== 'arc') return false
+        const [bx, by, r] = c.args as number[]
+        const d = Math.hypot(bx! - m.x, by! - m.y)
+        return r! >= 2.5 && d > m.r * 0.6 && d < m.r * 0.6 + 0.5 * cam.cell
+      })
+      expect(bead).toBeDefined()
+    }
+    expect(fake.rec.problems).toEqual([])
+
+    // The Nurse picks her most hurt each tick, so who else she mends changes all the time: a thread's
+    // bow must not swing to the other side of the file when it does.
+    const bowOf = (insect: (typeof mended)[number]): string => {
+      const again = fakeCanvas()
+      entities.drawInsects(again.rec.ctx, world, cam, 1, 0)
+      const m = { ...entities.drawnAt(insect.id)! }
+      const all = again.rec.calls
+      const curve = all.find(
+        (c, k) =>
+          c.name === 'quadraticCurveTo' &&
+          all[k - 1]?.name === 'moveTo' &&
+          near(...(all[k - 1]!.args as [number, number]), n) &&
+          near((c.args as number[])[2]!, (c.args as number[])[3]!, m),
+      )!
+      return (curve.args as number[]).map((v) => v.toFixed(2)).join(',')
+    }
+    const [first, ...rest] = mended.toSorted((a, b) => a.id - b.id)
+    const before = rest.map(bowOf)
+    first!.healedBy = -1
+    expect(rest.map(bowOf)).toEqual(before)
   })
 })

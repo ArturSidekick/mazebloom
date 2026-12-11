@@ -2,14 +2,25 @@
  * validateDefs: what a set of definitions must hold for the sim to run on it. Run once by the data tests
  * and by the balance harness. createWorld does not call it: a bot makes thousands of worlds on one set.
  */
-import type { BonusEffect, GameDefs, PlantAttack } from './types.ts'
+import { TICK_RATE } from './constants.ts'
+import type { BonusEffect, GameDefs, InsectAbility, PlantAttack } from './types.ts'
 
 /** No duration, interval or timer of the definitions may be longer than this many seconds. */
 const LONGEST_SECONDS = 600
 /** No reach of a plant may be longer than this many cells: larger than any bed, and a cost trap for bots. */
 const LONGEST_REACH = 12
-/** The most insects one blow may be asked to hit. */
+/** The most insects one blow may be asked to hit, or one healer to mend. */
 const MOST_TARGETS = 99
+/**
+ * Every insect moves less than this many cells a second: less than half a cell a tick. A snipper is
+ * promised its burrow cell (snipTargets starts there), and it moves on the tick it appears, before step d
+ * looks beside its cell, so that first move must leave it short of the half-way point. After that a move
+ * of less than a cell changes its cell at most once, so it counts and looks beside every cell it enters.
+ * A dasher can charge from its first tick, so a dash is held to the same.
+ */
+const TOO_FAST = TICK_RATE / 2
+/** The orders a strike may pick its insect by. */
+const STRIKE_ORDERS: readonly string[] = ['nearest', 'toughest', 'weakest']
 
 function isNumber(n: unknown): n is number {
   return typeof n === 'number' && n > -Infinity && n < Infinity
@@ -104,6 +115,32 @@ export function validateDefs(defs: GameDefs): string[] {
     }
   }
 
+  /** A radius in cells: a number above 0. */
+  const radius = (at: string, value: number) => {
+    if (!isNumber(value) || value <= 0) bad(`${at} ${value} is not a number above 0`)
+  }
+
+  const ability = (at: string, a: InsectAbility) => {
+    if (a.kind === 'snip') {
+      seconds(`${at} duration`, a.duration)
+      // It counts the cells it enters, so it is ready again after a whole number of them.
+      whole(`${at} every`, a.every, 1)
+    } else if (a.kind === 'stench') {
+      radius(`${at} radius`, a.radius)
+      seconds(`${at} duration`, a.duration)
+    } else if (a.kind === 'heal') {
+      radius(`${at} radius`, a.radius)
+      if (!isNumber(a.perSecond) || a.perSecond <= 0)
+        bad(`${at} perSecond ${a.perSecond} is not a number above 0`)
+      targets(`${at} maxTargets`, a.maxTargets)
+    } else if (a.kind === 'dash') {
+      // A straight is at least two cells: the one it stands on and one ahead.
+      whole(`${at} minCells`, a.minCells, 2)
+      if (!isNumber(a.speed) || a.speed <= 0) bad(`${at} speed ${a.speed} is not a number above 0`)
+      else if (a.speed >= TOO_FAST) bad(`${at} speed ${a.speed} is not below ${TOO_FAST} cells a second`)
+    }
+  }
+
   // The cheapest way to grow is from the dearest wall: every attacker must cost more than that, or the
   // grow would be free, leave spentNow at 0 and could not be undone.
   let dearestWall = -Infinity
@@ -144,9 +181,17 @@ export function validateDefs(defs: GameDefs): string[] {
     if (def.id !== key) bad(`${at} has the id "${def.id}"`)
     if (!isNumber(def.hp) || def.hp <= 0) bad(`${at}: hp ${def.hp} is not a number above 0`)
     if (!isNumber(def.speed) || def.speed <= 0) bad(`${at}: speed ${def.speed} is not a number above 0`)
+    else if (def.speed >= TOO_FAST) bad(`${at}: speed ${def.speed} is not below ${TOO_FAST} cells a second`)
     whole(`${at}: bites`, def.bites, 0)
     whole(`${at}: bounty`, def.bounty, 0)
     amount(`${at}: armour`, def.armour)
+    const kinds = new Set<string>()
+    for (const a of def.abilities) {
+      // The sim reads the first ability of a kind (abilityOf): a second would silently do nothing.
+      if (kinds.has(a.kind)) bad(`${at} has two abilities of the kind "${a.kind}"`)
+      kinds.add(a.kind)
+      ability(`${at}: ${a.kind}`, a)
+    }
   }
 
   const effect = (at: string, e: BonusEffect) => {
@@ -161,6 +206,24 @@ export function validateDefs(defs: GameDefs): string[] {
       // No afterburn at all is a sound fire.
       seconds(`${at}: ablazeDuration`, e.ablazeDuration, true)
       amount(`${at}: ablazeDps`, e.ablazeDps)
+    } else if (e.kind === 'mud') {
+      // A square centred on the drop cell has an odd side.
+      if (!isWhole(e.size, 1) || e.size > 9 || e.size % 2 !== 1) {
+        bad(`${at}: size ${e.size} is not an odd whole number from 1 to 9`)
+      }
+      seconds(`${at}: duration`, e.duration)
+      // As a slow plant's: a factor near 0 would stall a walker.
+      if (!isNumber(e.factor) || e.factor < 0.1 || e.factor > 1)
+        bad(`${at}: factor ${e.factor} is not within 0.1 to 1`)
+    } else if (e.kind === 'haste') {
+      seconds(`${at}: duration`, e.duration)
+      // Any rate above 1 is legal, whole or not: the cooldown is only ever subtracted from.
+      if (!isNumber(e.rate) || e.rate <= 1 || e.rate > 10)
+        bad(`${at}: rate ${e.rate} is not above 1 and at most 10`)
+    } else if (e.kind === 'strike') {
+      radius(`${at}: radius`, e.radius)
+      if (!isNumber(e.damage) || e.damage <= 0) bad(`${at}: damage ${e.damage} is not a number above 0`)
+      if (!STRIKE_ORDERS.includes(e.target)) bad(`${at}: the target "${String(e.target)}" is no strike order`)
     }
   }
   for (const [key, def] of Object.entries(defs.bonuses)) {

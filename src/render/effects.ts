@@ -4,28 +4,37 @@
  * what the plants of the full game throw: a dart or a sting streaking to its bug, a pod's burst with a
  * seed to every bug it hit (and a dull puff when it hit none), a burr arcing onto a bug or hopping on
  * from a dead one, the husk it drops when it wears off and the specks it sheds cell by cell.
+ * And slice 2: the leaf piece a Leafcutter snips flying to it, the stench's ring of curls, the dust of a
+ * charge and its skid, the flash of the rails it charges down, the splash of the Watering Can, the
+ * pour of the Compost Tea (and the dry leaf a cured plant drops), the Bird Whistle's swoop with its
+ * feathers and its large number, a boss's big fall, and the light rumble while a beetle charges.
  * Particles live in one fixed pool that is filled once, so nothing is allocated while the game runs and
  * an idle field costs nothing.
  *
  * Reduced motion keeps what carries information and drops the decoration: dew still flies to the
- * counter (from a death, a sale, an Undo), while leaf bits, falling pips, the shake and the hit-stop go.
+ * counter (from a death, a sale, an Undo), and the strike's number and the stench's ring still show,
+ * while leaf bits, falling pips, dust, splashes, feathers, the shake, the rumble and the hit-stop go.
  *
  * Positions are grid coordinates (they survive a camera change); the camera maps them when drawing.
  */
 import { plantById } from '../sim/index.ts'
+import type { Heading } from '../sim/grid.ts'
 import type { SimEvent, World } from '../sim/types.ts'
 import {
   MARK_FLOOR_PX,
+  drawBird,
   drawBurr,
+  drawDashRail,
   drawDew,
   drawLeafBit,
+  drawWiltMark,
   pipRadius,
   pipX,
   pipY,
   tierPips,
 } from './art/index.ts'
 import { easeOut, hash01 } from './art/shared.ts'
-import { gridToScreen } from './camera.ts'
+import { gridToScreen, headingToScreenAngle } from './camera.ts'
 import { TAU, crossPath, inkWidth, setFont, strokeInked, type Ctx } from './draw.ts'
 import { PALETTE } from './palette.ts'
 import { FLINCH_SECONDS } from './pose.ts'
@@ -35,6 +44,14 @@ export const MAX_PARTICLES = 256
 export const SHAKE_PIXELS = 6
 export const SHAKE_SECONDS = 0.15
 export const HIT_STOP_SECONDS = 0.04
+/** A boss's fall holds the frame longer (presentation.md: 120 ms). */
+export const BOSS_HIT_STOP_SECONDS = 0.12
+/** The light rumble while a beetle charges: a pixel and a half, never with reduced motion. */
+export const RUMBLE_PIXELS = 1.5
+/** The bird's swoop through the struck insect. */
+export const SWOOP_SECONDS = 0.25
+/** With reduced motion the bird stands still where it struck for this long instead of swooping. */
+export const REDUCED_BIRD_SECONDS = 0.9
 /** With reduced motion, a run of bites shows at most one effect per this many seconds. */
 export const BITE_COALESCE_SECONDS = 0.3
 /** Seconds a dew drop takes to fly to the HUD. */
@@ -67,6 +84,22 @@ const STICK = 15
 const HUSK = 16
 /** A speck of husk shed for a cell walked with a burr. */
 const SPECK = 17
+/** A leaf piece a Leafcutter snipped, flying from the plant (x, y) to the insect (tx, ty). */
+const SNIP_LEAF = 18
+/** The stench: a slow ring of drifting curls out to `size` cells. */
+const STENCH = 19
+/** The flash of the rails a charge starts down: `value` cells along heading `flag`. */
+const RAIL = 20
+/** A skid mark where a charge stopped, lying on the ground, turned to `rot`. */
+const SKID = 21
+/** A drop of water or tea, flung or falling; `value` 1 is tea. */
+const DROP = 22
+/** The dry leaf a cured plant drops, falling off its cell's top right. */
+const DRY_LEAF = 23
+/** The bird, swooping from (x, y) through (tx, ty) and on for as far again. */
+const BIRD = 24
+/** A dark feather knocked loose by the strike. */
+const FEATHER = 25
 
 /** Seconds a burr takes from the plant to the bug, and from a dead bug to the next. */
 export const BURR_FLIGHT_SECONDS = 0.12
@@ -97,6 +130,10 @@ export const WIDE_STEP_Y = 1.6
 /** Number flags: a limping bug's blow, and a member of a crowd that holds one (spaced wider). */
 const LIMP_FLAG = 1
 const WIDE_FLAG = 2
+/** A strike's number: larger, as the blow is. */
+const BIG_FLAG = 4
+/** A strike's number scale. */
+export const BIG_NUMBER_SCALE = 1.7
 /** A new number joins a crowd of numbers this young (seconds of rise) whose anchor is this near (cells). */
 const NUMBER_CROWD_SECONDS = 0.3
 const NUMBER_CROWD_CELLS = 0.8
@@ -127,11 +164,13 @@ interface Particle {
 }
 
 /** The husk of a worn burr and the specks of a walked one lie on the ground, under the insects. */
-const onGround = (kind: number): boolean => kind === HUSK || kind === SPECK
+const onGround = (kind: number): boolean => kind === HUSK || kind === SPECK || kind === SKID
 
+/** The largest number a blow shows; a strike's (250 in the shipping data) fits. */
+export const MAX_NUMBER = 999
 /** Strings for the numbers that float up, made once. */
 const NUMBERS: string[] = []
-for (let i = 0; i < 100; i++) NUMBERS.push(String(i))
+for (let i = 0; i <= MAX_NUMBER; i++) NUMBERS.push(String(i))
 
 export interface Effects {
   reset(): void
@@ -158,6 +197,11 @@ export interface Effects {
   speck(x: number, y: number): void
   /** A pod that never burst (the field went calm under it) lands at (x, y) as a dull puff. */
   dud(x: number, y: number): void
+  /**
+   * Whether a charge is under way this frame (an insect dashing in a fight): a light rumble while it is,
+   * gone as soon as it is not. Read from the world each frame, so a dash the level's end cut short stops.
+   */
+  rumble(on: boolean): void
 }
 
 /** The seeds of a burst: brown, every other one paler, so the ring reads as grain and not as sparks. */
@@ -212,6 +256,12 @@ export function createEffects(): Effects {
   let hitStop = 0
   let flinch = 0
   let lastBite = -Infinity
+  let rumbling = false
+  /**
+   * The heading of each charge under way, from its dashStarted: a charge ends where the beetle turns, so
+   * by its dashEnded the insect already faces the next leg, and the skid must lie along the charge.
+   */
+  const charging = new Map<number, Heading>()
 
   /** Takes a particle from the pool, or null when the pool is full (the effect is simply skipped). */
   function spawn(kind: number, x: number, y: number, life: number): Particle | null {
@@ -415,7 +465,8 @@ export function createEffects(): Effects {
           const limp = (p.flag & LIMP_FLAG) !== 0
           const wide = (p.flag & WIDE_FLAG) !== 0
           const base = Math.max(11, 0.3 * cell)
-          const size = base * (limp ? LIMP_NUMBER_SCALE : 1)
+          const big = (p.flag & BIG_FLAG) !== 0
+          const size = base * (big ? BIG_NUMBER_SCALE : limp ? LIMP_NUMBER_SCALE : 1)
           // Spread in screen space round the crowd's anchor, so a turned board spreads them the same way.
           const [col, row] = NUMBER_SLOTS[p.size] ?? NUMBER_SLOTS[0]!
           const anchor = gridToScreen(cam, p.tx, p.ty)
@@ -499,7 +550,7 @@ export function createEffects(): Effects {
           }
           strokeInked(
             ctx,
-            p.value === 0 ? PALETTE.spray : PALETTE.flameHot,
+            p.value === 0 ? PALETTE.spray : p.value === 2 ? PALETTE.cream : PALETTE.flameHot,
             Math.max(2, (1 - k) * 0.12 * cell),
             Math.max(1, ink * 0.5),
           )
@@ -668,6 +719,145 @@ export function createEffects(): Effects {
           ctx.fill()
           break
         }
+        case SNIP_LEAF: {
+          const to = gridToScreen(cam, p.tx, p.ty)
+          const e = easeOut(k)
+          const x = s.x + (to.x - s.x) * e
+          const y = s.y + (to.y - s.y) * e - Math.sin(k * Math.PI) * 0.3 * cell
+          ctx.globalAlpha = k < 0.8 ? 1 : 1 - (k - 0.8) / 0.2
+          ctx.beginPath()
+          ctx.ellipse(
+            x,
+            y,
+            Math.max(MARK_FLOOR_PX / 2, 0.11 * cell),
+            Math.max(2, 0.06 * cell),
+            p.rot + k * 5,
+            0,
+            TAU,
+          )
+          ctx.fillStyle = PALETTE.leafLight
+          ctx.fill()
+          ctx.strokeStyle = PALETTE.ink
+          ctx.lineWidth = Math.max(1, ink * 0.5)
+          ctx.stroke()
+          break
+        }
+        case STENCH: {
+          // Curls drifting out to the stench's reach, the reach itself a dotted ring that fades.
+          const r = p.size * easeOut(Math.min(1, k * 1.4)) * cell
+          ctx.globalAlpha = k < 0.6 ? 0.9 : 0.9 * (1 - (k - 0.6) / 0.4)
+          ctx.beginPath()
+          ctx.arc(s.x, s.y, Math.max(1, r), 0, TAU)
+          ctx.setLineDash([Math.max(2, 0.05 * cell), Math.max(3, 0.1 * cell)])
+          strokeInked(ctx, PALETTE.wilt, Math.max(2, 0.05 * cell), Math.max(1, ink * 0.4))
+          ctx.setLineDash([])
+          ctx.beginPath()
+          const c = Math.max(MARK_FLOOR_PX / 2, 0.08 * cell)
+          for (let j = 0; j < 8; j++) {
+            const a = (j / 8) * TAU + hash01(p.seed, j) * 0.6 + k * 0.8
+            const d = r * (0.55 + 0.35 * hash01(p.seed, j + 9))
+            const x = s.x + Math.cos(a) * d
+            const y = s.y + Math.sin(a) * d - k * 0.2 * cell
+            ctx.moveTo(x + c, y)
+            ctx.arc(x, y, c, 0, Math.PI * 1.4)
+          }
+          strokeInked(ctx, PALETTE.wilt, Math.max(1.5, 0.035 * cell), Math.max(1, ink * 0.35))
+          break
+        }
+        case RAIL: {
+          // The rails of the straight light up once as the charge starts down them; with reduced motion
+          // (spin 1) they swell in and out softly instead of flashing.
+          ctx.globalAlpha = p.spin === 1 ? 0.7 * Math.sin(Math.PI * k) : 1 - k
+          ctx.save()
+          ctx.translate(s.x, s.y)
+          ctx.scale(cell, cell)
+          ctx.rotate(headingToScreenAngle(cam, p.flag as Heading))
+          drawDashRail(ctx, 1 / cell, p.value)
+          ctx.restore()
+          break
+        }
+        case SKID: {
+          ctx.globalAlpha = 0.6 * (k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4)
+          ctx.save()
+          ctx.translate(s.x, s.y)
+          ctx.rotate(headingToScreenAngle(cam, p.flag as Heading))
+          ctx.beginPath()
+          for (const side of [-1, 1]) {
+            ctx.moveTo(-0.45 * cell, side * 0.12 * cell)
+            ctx.lineTo(0.05 * cell, side * 0.1 * cell)
+          }
+          ctx.strokeStyle = PALETTE.strawDark
+          ctx.lineWidth = Math.max(2, 0.06 * cell)
+          ctx.stroke()
+          ctx.restore()
+          break
+        }
+        case DROP: {
+          ctx.globalAlpha = k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4
+          ctx.beginPath()
+          ctx.arc(s.x, s.y, Math.max(1.5, 0.045 * cell), 0, TAU)
+          ctx.fillStyle = p.value === 1 ? PALETTE.wood : PALETTE.water
+          ctx.fill()
+          ctx.strokeStyle = PALETTE.ink
+          ctx.lineWidth = Math.max(1, ink * 0.35)
+          ctx.stroke()
+          break
+        }
+        case DRY_LEAF: {
+          ctx.globalAlpha = 1 - k
+          ctx.save()
+          ctx.translate(s.x + 0.1 * k * cell, s.y + 0.45 * k * k * cell)
+          ctx.scale(cell, cell)
+          ctx.rotate(p.rot)
+          drawWiltMark(ctx, 1 / cell, 0, false)
+          ctx.restore()
+          break
+        }
+        case BIRD: {
+          const to = gridToScreen(cam, p.tx, p.ty)
+          if (p.value === 1) {
+            // With reduced motion the bird does not cross the board: it shows where it struck, its beak
+            // at the point, wings spread, fading in and out.
+            const size = cell * 1.3
+            const a = Math.atan2(to.y - s.y, to.x - s.x)
+            ctx.globalAlpha = k < 0.2 ? k / 0.2 : k < 0.65 ? 1 : (1 - k) / 0.35
+            ctx.save()
+            ctx.translate(to.x - Math.cos(a) * 0.3 * size, to.y - Math.sin(a) * 0.3 * size)
+            ctx.scale(size, size)
+            ctx.rotate(a)
+            drawBird(ctx, 1 / size, 0.2)
+            ctx.restore()
+            break
+          }
+          // In over the first half, through the bug at the middle, out for as far again.
+          const x = s.x + (to.x - s.x) * 2 * k
+          const y = s.y + (to.y - s.y) * 2 * k + Math.sin(k * Math.PI) * 0.3 * cell
+          const size = cell * 1.3
+          ctx.globalAlpha = k < 0.8 ? 1 : 1 - (k - 0.8) / 0.2
+          ctx.save()
+          ctx.translate(x, y)
+          ctx.scale(size, size)
+          ctx.rotate(Math.atan2(to.y - s.y, to.x - s.x))
+          drawBird(ctx, 1 / size, k)
+          ctx.restore()
+          break
+        }
+        case FEATHER: {
+          ctx.globalAlpha = k < 0.5 ? 1 : 1 - (k - 0.5) / 0.5
+          ctx.beginPath()
+          ctx.ellipse(
+            s.x,
+            s.y + 0.2 * k * cell,
+            Math.max(2.5, 0.09 * cell),
+            Math.max(1, 0.03 * cell),
+            p.rot,
+            0,
+            TAU,
+          )
+          ctx.fillStyle = PALETTE.ink
+          ctx.fill()
+          break
+        }
         case CROSS: {
           // Flashes three times, or with reduced motion simply shows and fades.
           if (p.value === 1 && k < 0.7 && Math.floor(p.age / 0.07) % 2 === 1) break
@@ -691,6 +881,8 @@ export function createEffects(): Effects {
       hitStop = 0
       flinch = 0
       lastBite = -Infinity
+      rumbling = false
+      charging.clear()
     },
 
     onEvents(events, world, now, reduced) {
@@ -750,7 +942,7 @@ export function createEffects(): Effects {
             if (e.blocked > 0 || e.limp || fromShot(world, e.plant)) {
               const n = spawn(NUMBER, e.x, e.y, 0.75)
               if (n) {
-                n.value = Math.max(0, Math.min(99, Math.round(e.damage)))
+                n.value = Math.max(0, Math.min(MAX_NUMBER, Math.round(e.damage)))
                 n.flag = e.limp ? LIMP_FLAG : 0
                 // its place among the numbers around it (NUMBER_SLOTS), round their anchor (tx, ty)
                 placeNumber(n)
@@ -814,12 +1006,110 @@ export function createEffects(): Effects {
             if (hop) hop.flag = 1
             break
           }
-          case 'died':
-            // A pack of aphids dies together: fewer pieces each, or the field fills with leaves.
-            scatter(LEAF, e.x, e.y, e.kind === 'aphid' ? 4 : 5, 1.7, 0.5)
-            spawn(DEW, e.x, e.y, DEW_SECONDS)
+          case 'died': {
+            charging.delete(e.insect)
+            const def = world.defs.insects[e.kind]
+            if (def?.boss) {
+              // A boss falls big: a wide ring, twice the confetti, and the frame held a moment.
+              const ring = spawn(BURST, e.x, e.y, 0.6)
+              if (ring) {
+                ring.size = 1.4
+                ring.value = 2
+              }
+              scatter(LEAF, e.x, e.y, reduced ? 6 : 14, 2.6, 0.7)
+              if (!reduced) {
+                shake = SHAKE_SECONDS
+                hitStop = Math.max(hitStop, BOSS_HIT_STOP_SECONDS)
+              }
+            } else {
+              // The smallest kinds die in packs: fewer pieces each, or the field fills with leaves.
+              scatter(LEAF, e.x, e.y, def && def.size < 0.4 ? 4 : 5, 1.7, 0.5)
+            }
+            if (e.bounty > 0) spawn(DEW, e.x, e.y, DEW_SECONDS)
+            break
+          }
+          case 'wilted': {
+            if (e.cause !== 'snip' || reduced) break
+            // The snipped piece flies from the plant's crown to the jaws that cut it.
+            const x = (e.cell % world.cols) + 0.5
+            const y = Math.floor(e.cell / world.cols) + 0.5
+            if (insectAt(world, e.insect, where)) {
+              const leaf = line(SNIP_LEAF, x + 0.15, y - 0.2, where.x, where.y, 0.35)
+              if (leaf) leaf.rot = hash01(leaf.seed, 1) * TAU
+            }
+            break
+          }
+          case 'stench': {
+            // Shown with reduced motion too: it says how far the wilt reached.
+            const ring = spawn(STENCH, e.x, e.y, 1.1)
+            if (ring) ring.size = e.radius
+            break
+          }
+          case 'dashStarted': {
+            charging.set(e.insect, e.heading)
+            const rail = spawn(RAIL, e.x, e.y, reduced ? 0.8 : 0.45)
+            if (rail) {
+              rail.value = e.cells
+              rail.flag = e.heading
+              rail.spin = reduced ? 1 : 0
+            }
+            if (!reduced) {
+              const dust = spawn(PUFF, e.x, e.y, 0.4)
+              if (dust) dust.size = 1
+            }
+            break
+          }
+          case 'dashEnded': {
+            // Strokes only along a charge whose start was seen: a guessed direction could cross it.
+            const heading = charging.get(e.insect)
+            charging.delete(e.insect)
+            if (heading !== undefined) {
+              const skid = spawn(SKID, e.x, e.y, 1.2)
+              if (skid) skid.flag = heading
+            }
+            if (!reduced) spawn(PUFF, e.x, e.y, 0.36)
+            break
+          }
+          case 'strike': {
+            // What dealt the blow is shown with reduced motion too: the bird, still (value 1).
+            const bird = line(
+              BIRD,
+              e.x - 1.6,
+              e.y - 1.1,
+              e.x,
+              e.y,
+              reduced ? REDUCED_BIRD_SECONDS : SWOOP_SECONDS * 2,
+            )
+            if (bird) bird.value = reduced ? 1 : 0
+            if (!reduced) {
+              for (let k = 0; k < 4; k++) {
+                const f = spawn(FEATHER, e.x, e.y, 0.9)
+                if (!f) break
+                const a = hash01(f.seed, 1) * TAU
+                f.vx = Math.cos(a) * 1.4
+                f.vy = Math.sin(a) * 1.4 - 0.6
+                f.rot = a
+                f.spin = (hash01(f.seed, 2) - 0.5) * 6
+              }
+              spawn(SPARK, e.x, e.y, 0.2)
+            }
+            const n = spawn(NUMBER, e.x, e.y, 1)
+            if (n) {
+              n.value = Math.max(0, Math.min(MAX_NUMBER, Math.round(e.damage)))
+              n.flag = BIG_FLAG
+              n.tx = e.x
+              n.ty = e.y
+              n.size = 0
+            }
+            break
+          }
+          case 'won':
+          case 'lost':
+            // The level's end ends every charge without a dashEnded (presentation.md, won / lost).
+            charging.clear()
             break
           case 'bite': {
+            charging.delete(e.insect)
             if (reduced && now - lastBite < BITE_COALESCE_SECONDS) break
             lastBite = now
             flinch = 1
@@ -839,13 +1129,44 @@ export function createEffects(): Effects {
             break
           }
           case 'bonusUsed': {
-            const burst = spawn(BURST, e.x, e.y, 0.38)
-            if (burst) {
-              burst.size = e.radius > 0 ? e.radius : 0.9
-              burst.value = e.radius > 0 ? 0 : 1
-              // A fire opens on the cell it starts from, which may not be the drop cell.
-              if (e.radius <= 0 && e.cells.length > 0) centre(world, e.cells[0]!, burst)
+            // By the effect its world defines for the bonus, never by the bonus's name.
+            const kind = world.defs.bonuses[e.bonus]?.effect.kind
+            if (kind === 'cloud' || kind === 'burn') {
+              const burst = spawn(BURST, e.x, e.y, 0.38)
+              if (burst) {
+                burst.size = kind === 'cloud' ? e.radius : 0.9
+                burst.value = kind === 'cloud' ? 0 : 1
+                // A fire opens on the cell it starts from, which may not be the drop cell.
+                if (kind === 'burn' && e.cells.length > 0) centre(world, e.cells[0]!, burst)
+              }
+            } else if (kind === 'mud') {
+              // Water splashes over every cell, then the mud (a zone) settles.
+              for (let c = 0; c < e.cells.length && !reduced; c++) {
+                const x = (e.cells[c]! % world.cols) + 0.5
+                const y = Math.floor(e.cells[c]! / world.cols) + 0.5
+                scatter(DROP, x, y, 3, 1.6, 0.4, 0.1)
+              }
+            } else if (kind === 'haste') {
+              // A pour over each cell: drops falling onto it. The droplets after are the plants' own.
+              for (let c = 0; c < e.cells.length && !reduced; c++) {
+                const x = (e.cells[c]! % world.cols) + 0.5
+                const y = Math.floor(e.cells[c]! / world.cols) + 0.5
+                for (let k = 0; k < 3; k++) {
+                  const d = spawn(DROP, x + (k - 1) * 0.18, y - 0.55 - 0.1 * k, 0.32)
+                  if (!d) break
+                  d.vy = 2.4
+                  d.value = 1
+                }
+              }
+              // Every cured plant drops its dry leaf (the spring upright is the plant's, entities.ts).
+              for (let c = 0; c < e.cured.length; c++) {
+                const plant = plantById(world, e.cured[c]!)
+                if (!plant) continue
+                const leaf = spawn(DRY_LEAF, plant.x + 0.5, plant.y + 0.5, 0.6)
+                if (leaf) leaf.spin = (hash01(leaf.seed, 1) - 0.5) * 4
+              }
             }
+            // A strike shows nothing by itself: its 'strike' event follows.
             break
           }
           case 'rejected': {
@@ -895,13 +1216,19 @@ export function createEffects(): Effects {
     },
 
     shakeX() {
-      if (shake <= 0) return 0
-      return Math.sin(clock * 113) * SHAKE_PIXELS * (shake / SHAKE_SECONDS)
+      const rumble = rumbling ? Math.sin(clock * 71) * RUMBLE_PIXELS : 0
+      if (shake <= 0) return rumble
+      return rumble + Math.sin(clock * 113) * SHAKE_PIXELS * (shake / SHAKE_SECONDS)
     },
 
     shakeY() {
-      if (shake <= 0) return 0
-      return Math.cos(clock * 97) * SHAKE_PIXELS * 0.7 * (shake / SHAKE_SECONDS)
+      const rumble = rumbling ? Math.cos(clock * 59) * RUMBLE_PIXELS : 0
+      if (shake <= 0) return rumble
+      return rumble + Math.cos(clock * 97) * SHAKE_PIXELS * 0.7 * (shake / SHAKE_SECONDS)
+    },
+
+    rumble(on) {
+      rumbling = on
     },
 
     takeHitStop() {

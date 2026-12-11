@@ -11,6 +11,12 @@
  * as the frozen contract first numbered them (data/plants.new.ts), and the rule numbers limpShare and
  * burrHopRadius. From then on these copies are frozen too; the shipping entries are free to move.
  *
+ * Added when abilities, bosses and three new bonus effects came in (slice 2): `abilities: []` and
+ * `boss: false` on the four MVP insects (a shape change, no number moved); Leafcutter Ant, Nurse Ant,
+ * Stink Bug and Rhinoceros Beetle as the frozen contract first numbered them (data/insects.new.ts);
+ * Watering Can, Compost Tea and Bird Whistle likewise (data/bonuses.new.ts); the wave letters L, N, K
+ * and H. Frozen from then on, like the rest.
+ *
  * Tests only: index.ts does not export this file and no non-test code may import it. Never edit a number
  * here to follow a balance change; change one only to write a new rule test, and then expect to update
  * the expectations that hang on it.
@@ -314,6 +320,8 @@ const INSECTS: Record<InsectId, InsectDef> = {
     bites: 1,
     armour: 0,
     size: 0.5,
+    abilities: [],
+    boss: false,
   },
   rove: {
     id: 'rove',
@@ -325,6 +333,8 @@ const INSECTS: Record<InsectId, InsectDef> = {
     bites: 1,
     armour: 0,
     size: 0.55,
+    abilities: [],
+    boss: false,
   },
   shield: {
     id: 'shield',
@@ -336,6 +346,8 @@ const INSECTS: Record<InsectId, InsectDef> = {
     bites: 3,
     armour: 6,
     size: 0.7,
+    abilities: [],
+    boss: false,
   },
   aphid: {
     id: 'aphid',
@@ -347,6 +359,61 @@ const INSECTS: Record<InsectId, InsectDef> = {
     bites: 1,
     armour: 0,
     size: 0.3,
+    abilities: [],
+    boss: false,
+  },
+  leafcutter: {
+    id: 'leafcutter',
+    name: 'Leafcutter Ant',
+    blurb:
+      'Snips the marked attacker beside its trail: that plant wilts and stops fighting. Walls never wilt.',
+    hp: 60,
+    speed: 1.0,
+    bounty: 4,
+    bites: 2,
+    armour: 0,
+    size: 0.6,
+    abilities: [{ kind: 'snip', duration: 6, every: 9 }],
+    boss: false,
+  },
+  nurse: {
+    id: 'nurse',
+    name: 'Nurse Ant',
+    blurb: 'Mends the three most hurt bugs around her. Hit harder than she heals, or take her out first.',
+    hp: 50,
+    speed: 1.2,
+    bounty: 4,
+    bites: 1,
+    armour: 0,
+    size: 0.5,
+    abilities: [{ kind: 'heal', radius: 1.5, perSecond: 8, maxTargets: 3 }],
+    boss: false,
+  },
+  stink: {
+    id: 'stink',
+    name: 'Stink Bug',
+    blurb: 'Dies with a stench that wilts every attacker inside its dotted ring. Walls never wilt.',
+    hp: 70,
+    speed: 0.9,
+    bounty: 5,
+    bites: 2,
+    armour: 0,
+    size: 0.6,
+    abilities: [{ kind: 'stench', radius: 1.5, duration: 4 }],
+    boss: false,
+  },
+  rhino: {
+    id: 'rhino',
+    name: 'Rhinoceros Beetle',
+    blurb: 'Armoured, never slowed, and it charges down any straight of four cells or more.',
+    hp: 1500,
+    speed: 0.5,
+    bounty: 60,
+    bites: 10,
+    armour: 6,
+    size: 1.1,
+    abilities: [{ kind: 'unslowable' }, { kind: 'dash', minCells: 4, speed: 3 }],
+    boss: true,
   },
 }
 
@@ -362,6 +429,25 @@ const BONUSES: Record<BonusId, BonusDef> = {
     name: 'Fire',
     blurb: 'A struck match. Flames race along the trail and bugs that flee stay alight.',
     effect: { kind: 'burn', cells: 9, duration: 4, dps: 30, ablazeDuration: 2, ablazeDps: 10 },
+  },
+  can: {
+    id: 'can',
+    name: 'Watering Can',
+    blurb: 'Turns a three-by-three patch to mud. Walkers wade through it at a third of their speed.',
+    effect: { kind: 'mud', size: 3, duration: 8, factor: 0.3 },
+  },
+  tea: {
+    id: 'tea',
+    name: 'Compost Tea',
+    blurb:
+      'Pour it on a plant: it and the plants around it attack twice as fast for a while. Wilted plants perk up at once.',
+    effect: { kind: 'haste', duration: 8, rate: 2 },
+  },
+  whistle: {
+    id: 'whistle',
+    name: 'Bird Whistle',
+    blurb: 'Calls a blackbird down on the bug nearest the spot you pick. One heavy peck, armour or not.',
+    effect: { kind: 'strike', radius: 1.5, damage: 250, target: 'nearest' },
   },
 }
 
@@ -391,6 +477,11 @@ export const TEST_DEFS: GameDefs = deepFreeze({
 export const TEST_RULES: RulesDef = TEST_DEFS.rules
 
 const CODES: Record<string, InsectId> = { A: 'ant', R: 'rove', S: 'shield', P: 'aphid' }
+// Slice 2's letters (levels.md, NEW_CODES), set on lines of their own so the MVP line stays as it was.
+CODES.L = 'leafcutter'
+CODES.N = 'nurse'
+CODES.K = 'stink'
+CODES.H = 'rhino'
 
 /**
  * Compact wave notation, one string per spawn group:
@@ -402,6 +493,7 @@ const CODES: Record<string, InsectId> = { A: 'ant', R: 'rove', S: 'shield', P: '
  *   '16P@0.2/E2'    a pack of sixteen Aphids from entrance 2
  *
  * Types: A Garden Ant, R Rove Beetle, S Shield Bug, P Aphid. Entrances are numbered from 1.
+ * Since slice 2 also L Leafcutter Ant, N Nurse Ant, K Stink Bug, H Rhinoceros Beetle.
  */
 export function wave(...groups: string[]): WaveDef {
   return { groups: groups.map(parseGroup) }

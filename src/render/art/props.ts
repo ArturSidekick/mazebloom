@@ -1,7 +1,9 @@
 /**
  * Things on and around the bed that are not plants, insects or the apple: rocks, flagstones, the burrow
- * the insects come out of, the two bonuses, the dew drop that is the currency, the star of a goal, the
- * bud pips that count a plant's tier and the leaf bits an upgrade throws.
+ * the insects come out of, the bonuses, the dew drop that is the currency, the star of a goal, the
+ * bud pips that count a plant's tier and the leaf bits an upgrade throws. And the marks of slice 2: mud,
+ * the dry leaf and timer ring of a wilted plant, the droplets of a hasted one, the scissors beside a
+ * plant a Leafcutter will cut, the rails of a straight a beetle will charge, and the Bird Whistle's bird.
  */
 import type { BonusId } from '../../sim/types.ts'
 import { PALETTE } from '../palette.ts'
@@ -172,9 +174,152 @@ export function drawBonusIcon(ctx: Ctx, bonus: BonusId, px: number, t: number): 
   ctx.save()
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
-  if (bonus === 'spray') sprayCan(ctx, px, t)
-  else match(ctx, px, t)
+  switch (bonus) {
+    case 'spray':
+      sprayCan(ctx, px, t)
+      break
+    case 'fire':
+      match(ctx, px, t)
+      break
+    case 'can':
+      wateringCan(ctx, px, t)
+      break
+    case 'tea':
+      teaJug(ctx, px, t)
+      break
+    case 'whistle':
+      whistle(ctx, px, t)
+      break
+    default: {
+      // Every bonus has its own picture: a new one must be drawn, never shown as another.
+      const unknown: never = bonus
+      throw new Error(`no icon for bonus ${String(unknown)}`)
+    }
+  }
   ctx.restore()
+}
+
+/** A galvanised watering can tipped forward, a few drops falling from its rose. */
+function wateringCan(ctx: Ctx, px: number, t: number): void {
+  const w = lineW(px)
+  const thin = detailW(px)
+  const fall = (t * 1.6) % 1
+  // The drops, under the rose, falling.
+  ctx.beginPath()
+  for (let i = 0; i < 3; i++) {
+    const x = -0.36 + i * 0.09
+    const y = 0.02 + ((fall + i * 0.33) % 1) * 0.3
+    ctx.moveTo(x + 0.035, y)
+    ctx.arc(x, y, 0.035, 0, TAU)
+  }
+  fillInk(ctx, PALETTE.dew, thin)
+  ctx.rotate(-0.16)
+  // The spout, out to the left, and its rose.
+  ctx.beginPath()
+  ctx.moveTo(-0.12, 0.08)
+  ctx.lineTo(-0.36, -0.14)
+  stroke(ctx, PALETTE.ink, 0.07 + 2 * w)
+  stroke(ctx, PALETTE.rockLight, 0.07)
+  oval(ctx, -0.38, -0.16, 0.06, 0.09)
+  fillInk(ctx, PALETTE.rock, w)
+  // The handle arching over the top and down the back.
+  ctx.beginPath()
+  ctx.moveTo(-0.04, -0.14)
+  ctx.quadraticCurveTo(0.12, -0.42, 0.32, -0.12)
+  stroke(ctx, PALETTE.ink, 0.06 + 2 * w)
+  stroke(ctx, PALETTE.rockLight, 0.06)
+  // The body: a drum, lit down one side.
+  roundRect(ctx, -0.14, -0.14, 0.46, 0.44, 0.07)
+  fillInk(ctx, PALETTE.rockLight, w)
+  ctx.beginPath()
+  ctx.moveTo(-0.05, -0.06)
+  ctx.lineTo(-0.05, 0.22)
+  stroke(ctx, PALETTE.cream, 0.04)
+  // A band of water showing at the top.
+  ctx.beginPath()
+  ctx.moveTo(-0.08, -0.08)
+  ctx.lineTo(0.26, -0.08)
+  stroke(ctx, PALETTE.water, thin * 1.6)
+}
+
+/** A jug of compost tea: a cream jug with a brown pour from its lip and a leaf on its side. */
+function teaJug(ctx: Ctx, px: number, t: number): void {
+  const w = lineW(px)
+  const thin = detailW(px)
+  const flow = 0.5 + 0.5 * Math.sin(t * 4)
+  // The pour, from the lip down to the left.
+  ctx.beginPath()
+  ctx.moveTo(-0.2, -0.22)
+  ctx.quadraticCurveTo(-0.36, -0.2, -0.38, 0.1 + 0.04 * flow)
+  stroke(ctx, PALETTE.ink, 0.06 + 2 * w)
+  stroke(ctx, PALETTE.wood, 0.06)
+  circle(ctx, -0.38, 0.2 + 0.04 * flow, 0.05)
+  fillInk(ctx, PALETTE.wood, thin)
+  ctx.rotate(-0.28)
+  // The handle on the right, then the jug and its lip.
+  ctx.beginPath()
+  ctx.arc(0.24, 0.02, 0.13, -1.2, 1.2)
+  stroke(ctx, PALETTE.ink, 0.06 + 2 * w)
+  stroke(ctx, PALETTE.creamDark, 0.06)
+  ctx.beginPath()
+  ctx.moveTo(-0.2, -0.28)
+  ctx.lineTo(0.18, -0.28)
+  ctx.quadraticCurveTo(0.28, 0.08, 0.2, 0.36)
+  ctx.lineTo(-0.16, 0.36)
+  ctx.quadraticCurveTo(-0.26, 0.06, -0.2, -0.28)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.cream, w)
+  // The tea showing at the brim.
+  oval(ctx, -0.01, -0.28, 0.19, 0.05)
+  fillInk(ctx, PALETTE.wood, thin)
+  // The leaf on its side.
+  ctx.beginPath()
+  ctx.moveTo(-0.08, 0.22)
+  ctx.quadraticCurveTo(-0.12, 0.0, 0.06, -0.06)
+  ctx.quadraticCurveTo(0.1, 0.16, -0.08, 0.22)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.leafLight, thin)
+}
+
+/**
+ * A wooden whistle, the call going out of it in two arcs: a round chamber with a flat mouthpiece and the
+ * square notch of its window on top (so it is never taken for a lens on a handle), a teal bead on its cord.
+ */
+function whistle(ctx: Ctx, px: number, t: number): void {
+  const w = lineW(px)
+  const thin = detailW(px)
+  const beat = 0.5 + 0.5 * Math.sin(t * 6)
+  ctx.beginPath()
+  for (let i = 0; i < 2; i++) {
+    const r = 0.12 + i * 0.1 + 0.02 * beat
+    ctx.moveTo(-0.3 + Math.cos(-2.5) * r, -0.12 + Math.sin(-2.5) * r)
+    ctx.arc(-0.3, -0.12, r, -2.5, -1.2)
+  }
+  stroke(ctx, PALETTE.ink, Math.max(0.04, 1.6 * px))
+  ctx.rotate(-0.2)
+  // The chamber and the mouthpiece, one outline.
+  ctx.beginPath()
+  ctx.moveTo(-0.06, -0.1)
+  ctx.lineTo(0.44, -0.1)
+  ctx.lineTo(0.44, 0.06)
+  ctx.lineTo(0.12, 0.06)
+  ctx.arc(-0.06, 0.12, 0.2, -0.3, Math.PI * 1.5, false)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.woodLight, w)
+  // The window: a square notch on top where the mouthpiece meets the chamber.
+  roundRect(ctx, 0.0, -0.1, 0.12, 0.08, 0.01)
+  fillInk(ctx, PALETTE.ink, thin)
+  // A grain line along the mouthpiece, then the cord and its teal bead.
+  ctx.beginPath()
+  ctx.moveTo(0.16, -0.02)
+  ctx.lineTo(0.4, -0.02)
+  stroke(ctx, PALETTE.wood, Math.max(0.025, thin))
+  ctx.beginPath()
+  ctx.moveTo(-0.2, 0.28)
+  ctx.quadraticCurveTo(-0.26, 0.4, -0.16, 0.42)
+  stroke(ctx, PALETTE.ink, Math.max(0.025, thin))
+  circle(ctx, -0.14, 0.42, 0.06)
+  fillInk(ctx, PALETTE.teal, thin)
 }
 
 /** A teal spray can, tipped back a little, with a puff leaving the nozzle. */
@@ -500,5 +645,294 @@ export function drawLeafBit(ctx: Ctx, px: number, spin: number): void {
   ctx.moveTo(-len * 0.55, 0)
   ctx.lineTo(len * 0.55, 0)
   stroke(ctx, PALETTE.leafDark, Math.max(0.018, 0.8 * px))
+  ctx.restore()
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The marks of slice 2. Each one that carries a rule (the wilt leaf, the haste droplets, the scissors)
+// keeps the floor of a mark, MARK_FLOOR_PX: it sits beside the plant and does not shrink with the cell.
+
+/**
+ * A cell of mud: a wet dark patch with a darker rim and two rings spreading on it. `t` drives the
+ * rings (hold it still for reduced motion); `fade` 1 -> 0 over the mud's last second.
+ */
+export function drawMud(ctx: Ctx, px: number, t: number, fade: number): void {
+  const k = Math.max(0, Math.min(1, fade))
+  if (k <= 0) return
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.globalAlpha = 0.85 * k
+  roundRect(ctx, -0.48, -0.48, 0.96, 0.96, 0.18)
+  fill(ctx, PALETTE.mud)
+  stroke(ctx, PALETTE.mudDark, Math.max(0.05, 1.6 * px))
+  // Two ripples spreading out from two points of the patch and fading as they go.
+  ctx.beginPath()
+  for (let i = 0; i < 2; i++) {
+    const g = (t * 0.45 + i * 0.5) % 1
+    const x = i === 0 ? -0.16 : 0.18
+    const y = i === 0 ? -0.12 : 0.16
+    const r = 0.06 + 0.16 * g
+    ctx.moveTo(x + r, y)
+    ctx.ellipse(x, y, r, r * 0.7, 0, 0, TAU)
+  }
+  ctx.globalAlpha = 0.6 * k
+  stroke(ctx, PALETTE.strawLight, Math.max(0.025, 1.1 * px))
+  ctx.restore()
+}
+
+/** The length of the dry leaf of a wilted plant, in cells: its natural size, or the floor. */
+export function wiltLeafLength(px: number): number {
+  return Math.max(0.17, (MARK_FLOOR_PX + 1) * px)
+}
+
+/**
+ * The mark of a wilted plant: a curled dry leaf at the top right of its cell and, with `ring`, the
+ * timer ring that empties clockwise from twelve o'clock as the wilt runs out (`left` 1 -> 0). The ring
+ * is the plant's one ring: drawPlant leaves it out while the plant is rooting, whose ring wins.
+ */
+export function drawWiltMark(ctx: Ctx, px: number, left: number, ring = true): void {
+  const k = Math.max(0, Math.min(1, left))
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  const w = lineW(px)
+  if (ring && k > 0) {
+    ctx.globalAlpha = 0.3
+    circle(ctx, 0, 0, WILT_RING)
+    stroke(ctx, PALETTE.ink, w)
+    ctx.globalAlpha = 1
+    ctx.beginPath()
+    ctx.arc(0, 0, WILT_RING, -Math.PI / 2 + TAU * (1 - k), -Math.PI / 2 + TAU)
+    stroke(ctx, PALETTE.ink, w * 2.4)
+    stroke(ctx, PALETTE.wilt, w)
+  }
+  // The dry leaf: a short leaf whose tip curls back on itself.
+  const len = wiltLeafLength(px)
+  ctx.translate(0.27, -0.3)
+  ctx.rotate(-0.5)
+  ctx.beginPath()
+  ctx.moveTo(-len / 2, 0)
+  ctx.quadraticCurveTo(0, -len * 0.42, len / 2, -len * 0.08)
+  ctx.arc(len / 2 - len * 0.14, -len * 0.08, len * 0.14, 0, Math.PI * 1.3)
+  ctx.quadraticCurveTo(0, len * 0.3, -len / 2, 0)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.wilt, detailW(px))
+  ctx.restore()
+}
+
+/** The radius of the wilt's timer ring: the rooting ring's, so the one ring a plant wears sits in one place. */
+const WILT_RING = 0.4
+
+/**
+ * The preview that a wilt would be cured (a Compost Tea ghost over a wilted plant): a small up-tick
+ * beside the dry leaf, the droop lifting. Teal, like every preview of a bonus; a shape, not a tint.
+ */
+export function drawCureTick(ctx: Ctx, px: number): void {
+  const s = Math.max(0.13, MARK_FLOOR_PX * px)
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.translate(0.42, -0.1)
+  ctx.beginPath()
+  ctx.moveTo(0, s * 0.8)
+  ctx.lineTo(0, -s * 0.6)
+  ctx.moveTo(-s * 0.55, -s * 0.05)
+  ctx.lineTo(0, -s * 0.7)
+  ctx.lineTo(s * 0.55, -s * 0.05)
+  stroke(ctx, PALETTE.ink, Math.max(0.09, 3.6 * px))
+  stroke(ctx, PALETTE.tealLight, Math.max(0.045, 1.8 * px))
+  ctx.restore()
+}
+
+/** How many droplets a haste with `share` of its time left shows: three, then two, then one. */
+export function hasteDrops(share: number): number {
+  if (!(share > 0)) return 0
+  return Math.max(1, Math.min(3, Math.ceil(share * 3 - 1e-9)))
+}
+
+/**
+ * The droplets of a hasted plant, `share` of its haste left (1 -> 0), on the left flank of its cell:
+ * three, then two, then one, a count and never a tint. With `still` (reduced motion, a pause) they stand
+ * in a column; otherwise each rises from the base and fades, and the count still thins as it runs down.
+ */
+export function drawHasteDrops(ctx: Ctx, px: number, share: number, t: number, still: boolean): void {
+  const n = hasteDrops(share)
+  if (n === 0) return
+  const h = Math.max(0.13, MARK_FLOOR_PX * px)
+  const k = h / 0.84
+  ctx.save()
+  ctx.lineJoin = 'round'
+  for (let i = 0; i < n; i++) {
+    const rise = still ? 0 : (t * 0.9 + i / 3) % 1
+    const x = -0.4
+    const y = still ? 0.32 - i * h * 1.15 : 0.34 - rise * 0.62
+    ctx.save()
+    ctx.globalAlpha = still ? 1 : rise < 0.7 ? 1 : (1 - rise) / 0.3
+    ctx.translate(x, y)
+    ctx.scale(k, k)
+    dewPath(ctx)
+    fillInk(ctx, PALETTE.dew, lineW(px / k))
+    ctx.restore()
+  }
+  ctx.restore()
+}
+
+/** Where the snip mark sits in its plant's cell (origin the cell centre, cell units) and how big it is. */
+export interface SnipMarkFrame {
+  /** The pivot of the scissors. */
+  x: number
+  y: number
+  /** Turn of the drawing: its blades, which open towards -y, point away from the plant (down-right). */
+  angle: number
+  /** One unit of drawScissors in cell units: never below the mark's floor on screen. */
+  scale: number
+}
+
+export function snipMarkFrame(px: number): SnipMarkFrame {
+  const scale = Math.max(0.34, (MARK_FLOOR_PX + 8) * px)
+  // The finger rings rest on the plant's rim on the diagonal and the blades run out past its corner, so
+  // the blades lie on the ground (or the next cell) and never on the plant or its rooting ring.
+  const along = 0.3 + 0.3 * scale * Math.SQRT1_2
+  return { x: along, y: along, angle: (3 * Math.PI) / 4, scale }
+}
+
+/**
+ * The scissors beside a plant a Leafcutter will cut: a small pair, open, at the bottom right of its
+ * cell, the blades pointing out of the cell. `struck` crosses them out: the ghost of an attacker would
+ * take the mark from this plant.
+ */
+export function drawSnipMark(ctx: Ctx, px: number, struck: boolean): void {
+  const f = snipMarkFrame(px)
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.translate(f.x, f.y)
+  ctx.rotate(f.angle)
+  ctx.scale(f.scale, f.scale)
+  drawScissors(ctx, lineW(px) / f.scale, struck, 1.2 * (px / f.scale))
+  ctx.restore()
+}
+
+/**
+ * A pair of open scissors one unit tall, centred on the origin: two ink blades crossing at the pivot and
+ * opening towards -y, each edged in cream so it reads on straw, on a dark plant and on the cream rooting
+ * ring alike, and the two finger rings, cream edged in ink. `w` is the outline width in those units and
+ * `edge` the least cream rim. The snip mark on the field and the HUD's badge of a snipper are this drawing.
+ */
+export function drawScissors(ctx: Ctx, w: number, struck = false, edge = 0): void {
+  const rim = Math.max(0.05, edge)
+  const blade = 0.12
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    // Each blade runs from the shank of the ring on the other side, through the pivot, out to its tip.
+    ctx.moveTo(-side * 0.15, 0.2)
+    ctx.lineTo(0, 0.03)
+    ctx.lineTo(side * 0.17, -0.47)
+  }
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  stroke(ctx, PALETTE.cream, blade + 2 * rim)
+  stroke(ctx, PALETTE.ink, blade)
+  // The finger rings, one round and one long (as on a real pair), so the two never read as a pair of eyes.
+  ctx.beginPath()
+  ctx.moveTo(-0.1, 0.32)
+  ctx.arc(-0.2, 0.32, 0.1, 0, TAU)
+  ctx.moveTo(0.3, 0.33)
+  ctx.ellipse(0.19, 0.33, 0.11, 0.15, -0.5, 0, TAU)
+  stroke(ctx, PALETTE.ink, 0.08 + 2 * w)
+  stroke(ctx, PALETTE.cream, 0.08)
+  circle(ctx, 0, 0.03, 0.035)
+  fill(ctx, PALETTE.cream)
+  if (struck) {
+    // Struck across both blades, square to the pair and within its own width: a slash through the
+    // scissors, not a bar beside them.
+    ctx.beginPath()
+    ctx.moveTo(-0.36, -0.06)
+    ctx.lineTo(0.36, -0.26)
+    stroke(ctx, PALETTE.ink, 0.11 + 2 * w)
+    stroke(ctx, PALETTE.cream, 0.11)
+  }
+}
+
+/**
+ * The rails of a straight a dasher will charge: a solid bar along both edges, from the near edge of the
+ * first cell (the origin is that cell's centre) along +x for `cells` cells, each ending in a small
+ * arrowhead at the far end. The caller turns it to the straight's direction. Not chevrons: the trail
+ * itself is chevrons, and a rail must not be taken for it.
+ */
+export function drawDashRail(ctx: Ctx, px: number, cells: number): void {
+  const n = Math.max(1, cells)
+  const bar = Math.max(0.07, 3 * px)
+  const edge = Math.max(0.03, 1.2 * px)
+  const y = 0.44 - bar / 2
+  const x0 = -0.42
+  const x1 = n - 0.5 - 0.16
+  const head = Math.max(0.14, 6 * px)
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'butt'
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    ctx.moveTo(x0, side * y)
+    ctx.lineTo(x1, side * y)
+  }
+  stroke(ctx, PALETTE.ink, bar + 2 * edge)
+  stroke(ctx, PALETTE.cream, bar)
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    ctx.moveTo(x1 + head, side * y)
+    ctx.lineTo(x1 - head * 0.2, side * y - head * 0.55)
+    ctx.lineTo(x1 - head * 0.2, side * y + head * 0.55)
+    ctx.closePath()
+  }
+  fillInk(ctx, PALETTE.cream, edge)
+  ctx.restore()
+}
+
+/**
+ * The Bird Whistle's blackbird, seen from above and facing +x, at `swoop` 0 -> 1 of its pass: wings
+ * spread as it comes in, swept back at the strike (0.5), spread again as it leaves. An ink silhouette
+ * with one teal bar on each wing; no eye (only the apple has eyes) and no red breast (red is danger).
+ * About a cell and a half from wing tip to wing tip.
+ */
+export function drawBird(ctx: Ctx, px: number, swoop: number): void {
+  const k = Math.max(0, Math.min(1, swoop))
+  const fold = 1 - Math.abs(k - 0.5) * 2
+  const span = 0.72 - 0.34 * fold
+  const sweep = 0.1 + 0.3 * fold
+  const w = lineW(px)
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  // Wings: each a long curved blade from the shoulder out and back.
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    ctx.moveTo(0.1, side * 0.06)
+    ctx.quadraticCurveTo(0.06, side * span * 0.6, -sweep, side * span)
+    ctx.quadraticCurveTo(-0.08, side * span * 0.45, -0.16, side * 0.06)
+    ctx.closePath()
+  }
+  // The tail fan and the body with its head and beak.
+  ctx.moveTo(-0.24, 0)
+  ctx.lineTo(-0.5, -0.12)
+  ctx.lineTo(-0.5, 0.12)
+  ctx.closePath()
+  ctx.moveTo(0.22, 0)
+  ctx.ellipse(-0.04, 0, 0.26, 0.11, 0, 0, TAU)
+  ctx.moveTo(0.3, 0)
+  ctx.arc(0.22, 0, 0.08, 0, TAU)
+  ctx.moveTo(0.29, -0.03)
+  ctx.lineTo(0.4, 0)
+  ctx.lineTo(0.29, 0.03)
+  ctx.closePath()
+  fill(ctx, PALETTE.ink)
+  stroke(ctx, PALETTE.ink, w)
+  // The one accent: a teal bar across each wing.
+  ctx.beginPath()
+  for (const side of [-1, 1]) {
+    ctx.moveTo(0.02, side * span * 0.42)
+    ctx.lineTo(-sweep * 0.6 - 0.02, side * span * 0.7)
+  }
+  stroke(ctx, PALETTE.teal, Math.max(0.04, 1.8 * px))
   ctx.restore()
 }

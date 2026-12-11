@@ -1,11 +1,24 @@
 import type { Page } from '@playwright/test'
+import { BONUSES } from '../src/data/bonuses.ts'
+import { INSECTS } from '../src/data/insects.ts'
 import { LEVELS } from '../src/data/levels.ts'
 import { PLANT_IDS, PLANTS } from '../src/data/plants.ts'
 import { FINAL_NOTE, reasonText } from '../src/game/reasons.ts'
 import { statLines } from '../src/game/screen.ts'
 import type { LogEntry, StateId } from '../src/ui/fixtures.ts'
-import { GUIDE_EMPTY_TEXT, NO_WAVE_TEXT, RESET_ARMED_TEXT, RESET_TEXT, tierText } from '../src/ui/format.ts'
-import type { Goals, ResultInfo, StatLine } from '../src/ui/types.ts'
+import {
+  AIM_TEXT,
+  BOSS_LEVEL_TEXT,
+  bossBarTraits,
+  GUIDE_EMPTY_TEXT,
+  NO_WAVE_TEXT,
+  RESET_ARMED_TEXT,
+  RESET_TEXT,
+  tierText,
+  TRAIT_LABELS,
+} from '../src/ui/format.ts'
+import type { BonusId, InsectAbility, InsectId } from '../src/sim/types.ts'
+import type { BossBar, Goals, InsectTrait, ResultInfo, StatLine, TrayBonus } from '../src/ui/types.ts'
 import { expect, test } from './helpers.ts'
 
 /**
@@ -57,6 +70,16 @@ const STATES: StateId[] = [
   'selection-hitchburr',
   'selection-arrowleaf',
   'selection-duskbloom',
+  'boss-wave',
+  'bosses-crowded',
+  'boss-rush',
+  'paused-bosses',
+  'selection-wilted',
+  'selection-hasted',
+  'hint-tea',
+  'hint-whistle',
+  'arrival-boss',
+  'wave-new-bugs',
 ]
 
 /** One element per state that must be on screen. */
@@ -104,6 +127,16 @@ const KEY: Record<StateId, string> = {
   'selection-hitchburr': '.mb-sel .mb-upgrade',
   'selection-arrowleaf': '.mb-sel .mb-upgrade',
   'selection-duskbloom': '.mb-sel .mb-upgrade',
+  'boss-wave': '.mb-bosses[data-place="slab"] .mb-boss',
+  'bosses-crowded': '.mb-bosses[data-place="slab"] .mb-bosses__more',
+  'boss-rush': '.mb-bosses[data-place="strip"] .mb-boss:first-child',
+  'paused-bosses': '.mb-paused .mb-bossrow:first-child',
+  'selection-wilted': '.mb-status[data-status="wilted"]',
+  'selection-hasted': '.mb-status[data-status="hasted"]',
+  'hint-tea': '.mb-strip[data-kind="hint"] .mb-strip__aim',
+  'hint-whistle': '.mb-strip[data-kind="hint"] .mb-strip__aim',
+  'arrival-boss': '.mb-arrival__traits .mb-trait:nth-child(4)',
+  'wave-new-bugs': '.mb-chip[data-burrow="1"] .mb-chip__bugs >> nth=0',
 }
 
 /** The states with no field: the level select, and the sheets and cards that lie over it. */
@@ -130,6 +163,8 @@ const OVER_FIELD: StateId[] = [
   'paused-wave-list',
   'won-stars',
   'lost-kept',
+  'paused-bosses',
+  'arrival-boss',
 ]
 
 type Size = { width: number; height: number }
@@ -3366,7 +3401,7 @@ test("the review page words each new plant's stat lines as the game does, at eve
   }
 })
 
-test("every plant's blurb fits the hint strip's two lines on a small phone; in any font the strip keeps its size", async ({
+test("every plant's and bonus's blurb fits the hint strip's two lines on a small phone; in any font the strip keeps its size", async ({
   page,
 }, testInfo) => {
   // Found in review: at 360 x 640 the two-line clamp cut the last fact of the longest blurbs, and on CI's
@@ -3385,22 +3420,47 @@ test("every plant's blurb fits the hint strip's two lines on a small phone; in a
   const strips: Record<string, string> = {}
   const clamps: Record<string, string> = {}
   let clamped = 0
+  // every tray item: a plant's title is its name and role, a bonus's its name alone, and a bonus that
+  // must land on a plant or near a bug has its aim beside the name (on the title's line, never in the
+  // blurb's two)
+  const items = [
+    ...PLANT_IDS.map((id) => ({
+      name: PLANTS[id].name,
+      hint: { title: `${PLANTS[id].name}, ${PLANTS[id].role}`, text: PLANTS[id].blurb },
+      bonuses: null as TrayBonus[] | null,
+    })),
+    ...BONUS_IDS.map((id) => ({
+      name: BONUSES[id].name,
+      hint: { title: BONUSES[id].name, text: BONUSES[id].blurb },
+      bonuses: trayBonuses(id),
+    })),
+  ]
+  const aims: Record<string, string> = {}
   for (const face of FACES) {
-    for (const id of PLANT_IDS) {
-      const def = PLANTS[id]
+    for (const item of items) {
+      const def = { name: item.name, blurb: item.hint.text }
       await open(page, 'hint', SMALL, '&tray=crowded')
       if (face) await useFace(page, face)
       await page.evaluate(
-        async (hint) => {
+        async ({ hint, bonuses }) => {
           const hud = window.mazebloomHud!
-          hud.tweak({ hint })
+          hud.tweak(bonuses ? { hint, bonuses } : { hint })
           await hud.frame()
           await hud.frame()
         },
-        { title: `${def.name}, ${def.role}`, text: def.blurb },
+        { hint: item.hint, bonuses: item.bonuses },
       )
       const text = page.locator('.mb-strip[data-kind="hint"] .mb-strip__text')
       await expect(text, `${def.name} in ${faceName(face)}`).toHaveText(def.blurb)
+      await expect(page.locator('.mb-strip__title'), def.name).toHaveText(item.hint.title)
+      if (!face && item.bonuses) {
+        // the aim, whole on the title's line, in the platform's font
+        aims[def.name] = await page.locator('.mb-strip__aim').evaluate((node) => {
+          if (!node.checkVisibility()) return ''
+          const cut = node.scrollWidth > node.clientWidth + 1
+          return cut ? `${node.textContent} (cut)` : (node.textContent ?? '')
+        })
+      }
       const seen = await text.evaluate((node) => {
         // the lines the words are laid out on, the clamped ones included (a tall glyph poking a few
         // pixels out of its line's box is no third line)
@@ -3448,4 +3508,553 @@ test("every plant's blurb fits the hint strip's two lines on a small phone; in a
   )
   // and the probe faces put it to work: some blurb runs over two lines in them
   expect(clamped, 'blurbs the clamp cut').toBeGreaterThan(0)
+  expect(aims, 'the aim beside each bonus name').toEqual(
+    Object.fromEntries(BONUS_IDS.map((id) => [BONUSES[id].name, AIM_TEXT[aimOf(id)]])),
+  )
+})
+
+// ---------------------------------------------------------------------------------------------------
+// Slice 2: boss bars, traits, the statuses wilted and hasted, the aim of a bonus
+// ---------------------------------------------------------------------------------------------------
+
+/** The bonuses of the game, in the order of its data. */
+const BONUS_IDS = Object.keys(BONUSES) as BonusId[]
+
+/** What a bonus must be dropped on, worded from its effect as the shell words TrayBonus.aim. */
+function aimOf(id: BonusId): TrayBonus['aim'] {
+  const kind = BONUSES[id].effect.kind
+  return kind === 'haste' ? 'plant' : kind === 'strike' ? 'insect' : 'field'
+}
+
+/** The five bonuses of the game in the tray, `armed` in hand. */
+function trayBonuses(armed: BonusId): TrayBonus[] {
+  return BONUS_IDS.map((id, i) => ({
+    bonus: id,
+    name: BONUSES[id].name,
+    blurb: BONUSES[id].blurb,
+    charges: 2,
+    max: 3,
+    armed: id === armed,
+    cooldown: 0,
+    usable: true,
+    hotkey: 'QWERT'[i] ?? '',
+    fresh: false,
+    aim: aimOf(id),
+    breaksDare: false,
+  }))
+}
+
+/** A species' traits as the shell gives them (and the review page): `boss` first, its abilities, armour. */
+function traitsOf(id: InsectId): InsectTrait[] {
+  const words: Record<InsectAbility['kind'], InsectTrait> = {
+    unslowable: 'unslowable',
+    snip: 'snips',
+    stench: 'stench',
+    heal: 'heals',
+    dash: 'dashes',
+  }
+  const def = INSECTS[id]
+  const traits: InsectTrait[] = def.boss ? ['boss'] : []
+  for (const ability of def.abilities) traits.push(words[ability.kind])
+  if (def.armour > 0) traits.push('armoured')
+  return traits
+}
+
+/** "Name (trait, trait)", as a chip or a boss is read out. */
+const named = (id: InsectId): string =>
+  `${INSECTS[id].name} (${traitsOf(id)
+    .map((t) => TRAIT_LABELS[t].toLowerCase())
+    .join(', ')})`
+
+/** The name of the review page's boss (the game's Rhinoceros Beetle). */
+const INSECT_NAME = INSECTS.rhino.name
+
+/** The ids of the review page's two bosses (src/ui/fixtures.ts, bosses-crowded and boss-rush). */
+const FIRST_BOSS = 41
+const SECOND_BOSS = 57
+
+/** Where the boss bars and the parts of the Call slab around them are, in one go. */
+function bossLayout(page: Page) {
+  return page.evaluate(() => {
+    const box = (node: Element) => {
+      const r = node.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+    }
+    const shown = (node: Element | null): node is Element =>
+      node !== null &&
+      node.checkVisibility({ visibilityProperty: true }) &&
+      node.getBoundingClientRect().width > 0
+    const crack = document.querySelector('.mb-call .mb-crack')
+    const more = document.querySelector('.mb-bosses__more')
+    return {
+      slab: box(document.querySelector('.mb-call')!),
+      title: box(document.querySelector('.mb-call__title')!),
+      crack: shown(crack) ? box(crack) : null,
+      more: shown(more) ? { box: box(more), text: more.textContent ?? '' } : null,
+      bars: [...document.querySelectorAll('.mb-bosses .mb-boss')].filter(shown).map((bar) => {
+        const name = bar.querySelector('.mb-boss__name')!
+        const range = document.createRange()
+        range.selectNodeContents(name)
+        const tops = new Set(
+          [...range.getClientRects()].filter((r) => r.width >= 1).map((r) => Math.round(r.top)),
+        )
+        return {
+          box: box(bar),
+          // in the strip the name is not drawn: the bar alone, with the icon at its head
+          named: shown(name),
+          lines: tops.size,
+          cut: name.scrollWidth > name.clientWidth + 1,
+          ellipsis: getComputedStyle(name).textOverflow,
+        }
+      }),
+    }
+  })
+}
+
+type BossLayout = Awaited<ReturnType<typeof bossLayout>>
+type Edges = BossLayout['slab']
+const overlaps = (a: Edges, b: Edges): boolean =>
+  Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+  Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5
+
+/** The places the bars are judged in: the project's size (and the phone sizes), and the crowded small phone. */
+function bossPlaces(project: string): { size: Size | null; query: string }[] {
+  const plain = sizesFor(project).map((size) => ({ size, query: '' }))
+  return project === 'mobile' ? [...plain, { size: SMALL, query: '&tray=crowded' }] : plain
+}
+
+test('boss bars stand in the fought slab and take no room: the field, the bars and the slab stay, in three fonts', async ({
+  page,
+}, testInfo) => {
+  for (const { size, query } of bossPlaces(testInfo.project.name)) {
+    for (const face of FACES) {
+      const at = `${atSize(size)}${query} in ${faceName(face)}`
+      await open(page, 'wave', size, query)
+      if (face) await useFace(page, face)
+      const plain = { seen: await inspect(page), slab: await boxOf(page, '.mb-call') }
+
+      // two bosses, the first with a name far longer than any of the game's, and one more counted
+      await open(page, 'bosses-crowded', size, `${query}&longname`)
+      if (face) await useFace(page, face)
+      const seen = await inspect(page)
+      expect(bars(seen), `${at}: the bars`).toEqual(bars(plain.seen))
+      expect(seen.field, `${at}: the field`).toEqual(plain.seen.field)
+      expect(await boxOf(page, '.mb-call'), `${at}: the slab`).toEqual(plain.slab)
+      expectFits(seen, 'bosses-crowded', at, { ellipsis: face !== null })
+      if (size === SMALL && query !== '') {
+        expect(seen.field.width, at).toBeGreaterThanOrEqual(340)
+        expect(seen.field.height, at).toBeGreaterThanOrEqual(300)
+      }
+
+      const lay = await bossLayout(page)
+      expect(lay.bars.length, `${at}: two bars at most`).toBe(2)
+      expect(lay.more?.text, `${at}: the others are "+N"`).toBe('+1')
+      const parts = [...lay.bars.map((bar) => bar.box), lay.more!.box]
+      for (const part of parts) {
+        // inside the slab, under its title, on one line
+        expect(part.left, `${at}: inside the slab`).toBeGreaterThanOrEqual(lay.slab.left)
+        expect(part.right, `${at}: inside the slab`).toBeLessThanOrEqual(lay.slab.right)
+        expect(part.bottom, `${at}: inside the slab`).toBeLessThanOrEqual(lay.slab.bottom)
+        expect(part.top, `${at}: under the title`).toBeGreaterThanOrEqual(lay.title.bottom - 0.5)
+      }
+      for (let i = 1; i < parts.length; i++) {
+        expect(parts[i]!.left, `${at}: the bars stand side by side`).toBeGreaterThanOrEqual(
+          parts[i - 1]!.right,
+        )
+      }
+      for (const bar of lay.bars) {
+        expect(bar.named, `${at}: a bar in the slab names its boss`).toBe(true)
+        expect(bar.lines, `${at}: a name never wraps`).toBe(1)
+        expect(bar.ellipsis, at).toBe('ellipsis')
+      }
+      // the long name is cut, and says so with its ellipsis
+      expect(lay.bars[0]!.cut, `${at}: the long name is cut`).toBe(true)
+    }
+  }
+})
+
+/**
+ * A phone on its side 360 px high: the bonus cards there end a few pixels inside the Call button's top
+ * edge (the column is that short), and the rush strip must find room between them and its title.
+ */
+const LOW: Size = { width: 640, height: 360 }
+
+test('while a rush is on offer the bars are a strip along the top of the button, clear of its title and its marks', async ({
+  page,
+}, testInfo) => {
+  // found in review: at 640 x 360 the strip lay 8.9 px over the bonus cards and the jar
+  const low = testInfo.project.name === 'mobile' ? [{ size: LOW, query: '' }] : []
+  for (const { size, query } of [...bossPlaces(testInfo.project.name), ...low]) {
+    for (const face of FACES) {
+      const at = `${atSize(size)}${query} in ${faceName(face)}`
+      await open(page, 'rush', size, query)
+      if (face) await useFace(page, face)
+      const plain = { seen: await inspect(page), slab: await boxOf(page, '.mb-call') }
+
+      await open(page, 'boss-rush', size, `${query}&longname`)
+      if (face) await useFace(page, face)
+      const seen = await inspect(page)
+      expect(bars(seen), `${at}: the bars`).toEqual(bars(plain.seen))
+      expect(seen.field, `${at}: the field`).toEqual(plain.seen.field)
+      expect(await boxOf(page, '.mb-call'), `${at}: the slab`).toEqual(plain.slab)
+      expectFits(seen, 'boss-rush', at, { ellipsis: face !== null })
+      // the wave the rush would call is still on the button, whole
+      await expect(page.locator('.mb-chip:not(.is-out)').first(), at).toBeVisible()
+
+      const lay = await bossLayout(page)
+      expect(lay.bars.length, at).toBe(2)
+      expect(lay.more?.text, at).toBe('+2')
+      expect(lay.crack, `${at}: the fixture wears the cracked star`).not.toBeNull()
+      for (const part of [...lay.bars.map((bar) => bar.box), lay.more!.box]) {
+        expect(part.left, `${at}: inside the button's width`).toBeGreaterThanOrEqual(lay.slab.left)
+        expect(part.right, `${at}: inside the button's width`).toBeLessThanOrEqual(lay.slab.right)
+        expect(part.top, `${at}: on the top edge`).toBeLessThan(lay.slab.top + 4)
+        expect(part.bottom, `${at}: clear of the title`).toBeLessThanOrEqual(lay.title.top + 0.5)
+        expect(overlaps(part, lay.crack!), `${at}: clear of the cracked star`).toBe(false)
+      }
+      for (const bar of lay.bars) expect(bar.named, `${at}: the strip is the bar alone`).toBe(false)
+
+      // and clear of the tray above the button, also with a bonus in hand (its card rises)
+      for (const armed of [null, BONUS_IDS[0]!]) {
+        if (armed) {
+          await page.evaluate(async (bonuses) => {
+            const hud = window.mazebloomHud!
+            hud.tweak({ bonuses })
+            await hud.frame()
+            await hud.frame()
+          }, trayBonuses(armed))
+          await page.waitForTimeout(250)
+        }
+        const covered = await page.evaluate(() => {
+          const parts = [...document.querySelectorAll('.mb-bosses .mb-boss, .mb-bosses__more')]
+            .filter((node) => node.checkVisibility())
+            .map((node) => node.getBoundingClientRect())
+          return [...document.querySelectorAll('.mb-card, .mb-jar')]
+            .filter((node) => node.checkVisibility())
+            .filter((node) => {
+              const r = node.getBoundingClientRect()
+              return parts.some(
+                (p) =>
+                  Math.min(p.right, r.right) - Math.max(p.left, r.left) > 0.5 &&
+                  Math.min(p.bottom, r.bottom) - Math.max(p.top, r.top) > 0.5,
+              )
+            })
+            .map(
+              (node) =>
+                (node as HTMLElement).dataset.bonus ?? (node as HTMLElement).dataset.plant ?? node.className,
+            )
+        })
+        expect(covered, `${at}${armed ? `, ${armed} in hand` : ''}: tray cards under the strip`).toEqual([])
+      }
+    }
+  }
+})
+
+test('on a wide screen a lone boss bar adds its trait glyphs and its state word; a bar that cuts its name draws neither', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'traits and state are left out on a narrow viewport')
+  const parts = (): Promise<{ name: string; cut: boolean; traits: number; state: string | null }[]> =>
+    page.locator('.mb-bosses .mb-boss').evaluateAll((nodes) =>
+      nodes.map((bar) => {
+        const name = bar.querySelector('.mb-boss__name') as HTMLElement
+        const traits = bar.querySelector('.mb-boss__traits')!
+        const state = bar.querySelector('.mb-boss__state') as HTMLElement
+        return {
+          name: name.textContent ?? '',
+          cut: name.scrollWidth > name.clientWidth + 1,
+          traits: traits.checkVisibility() ? traits.querySelectorAll('canvas').length : 0,
+          state: state.checkVisibility() ? state.textContent : null,
+        }
+      }),
+    )
+
+  // one boss: its name whole, the glyphs of its traits (but 'boss', which the bar says) and its state
+  await open(page, 'boss-wave')
+  expect(await parts()).toEqual([
+    { name: INSECT_NAME, cut: false, traits: bossBarTraits(traitsOf('rhino')).length, state: 'Charging' },
+  ])
+
+  // Two bosses share the slab. The name comes first: a bar too narrow to hold it whole draws no glyph
+  // and no state (both stay in its accessible value and on the pause sheet).
+  await open(page, 'bosses-crowded')
+  const two = await parts()
+  expect(two.length).toBe(2)
+  for (const bar of two) {
+    expect(bar.name).toBe(INSECT_NAME)
+    if (bar.cut)
+      expect(bar, 'a cut name shares its bar with nothing').toMatchObject({ traits: 0, state: null })
+  }
+})
+
+test('a press on a boss bar does nothing in the fight, and on the rush strip it presses Rush', async ({
+  page,
+  hasTouch,
+}) => {
+  const press = async (selector: string): Promise<void> => {
+    const box = await boxOf(page, selector)
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await (hasTouch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
+  }
+  const pressed = async (): Promise<string[]> => (await names(page)).filter((name) => name !== 'markBoss')
+
+  await open(page, 'boss-wave')
+  await press('.mb-boss')
+  expect(await pressed(), 'a bar in the slab is no tap target').toEqual([])
+
+  await open(page, 'boss-rush')
+  await press('.mb-boss')
+  expect(await pressed(), 'the strip lies on the Rush button').toEqual(['call'])
+})
+
+test('pointing at a boss bar rings that boss on the field, and leaving it clears the ring', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'a mouse')
+  const marks = async (): Promise<unknown[]> =>
+    (await log(page)).filter((e) => e.name === 'markBoss').map((e) => e.args[0])
+  const hover = async (selector: string): Promise<void> => {
+    const box = await boxOf(page, selector)
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  }
+
+  for (const state of ['bosses-crowded', 'boss-rush'] as const) {
+    await open(page, state)
+    await page.mouse.move(5, 300)
+    await hover(`.mb-boss[data-insect="${FIRST_BOSS}"]`)
+    expect(await marks(), state).toEqual([FIRST_BOSS])
+    await hover(`.mb-boss[data-insect="${SECOND_BOSS}"]`)
+    expect(await marks(), state).toEqual([FIRST_BOSS, SECOND_BOSS])
+    // onto the rest of the button: no bar, no ring
+    const call = await boxOf(page, '.mb-call__title')
+    await page.mouse.move(call.x + call.width / 2, call.y + call.height / 2)
+    expect(await marks(), state).toEqual([FIRST_BOSS, SECOND_BOSS, null])
+    await hover(`.mb-boss[data-insect="${FIRST_BOSS}"]`)
+    await page.mouse.move(5, 300)
+    expect(await marks(), `${state}: off the tray`).toEqual([FIRST_BOSS, SECOND_BOSS, null, FIRST_BOSS, null])
+  }
+})
+
+test('a touch never rings a boss', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'touch only')
+  for (const state of ['boss-wave', 'boss-rush'] as const) {
+    await open(page, state)
+    const box = await boxOf(page, '.mb-boss')
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    expect(
+      (await names(page)).filter((name) => name === 'markBoss'),
+      state,
+    ).toEqual([])
+  }
+})
+
+test('the keyboard reaches the boss bars while the wave is fought; the focus rings the boss, and leaving clears it', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'keyboard is checked on desktop')
+  const marks = async (): Promise<unknown[]> =>
+    (await log(page)).filter((e) => e.name === 'markBoss').map((e) => e.args[0])
+  const focusedBar = (): Promise<{ id: string | null; ring: boolean }> =>
+    page.evaluate(() => {
+      const node = document.activeElement as HTMLElement
+      const style = getComputedStyle(node)
+      const outlined = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2
+      return {
+        id: node.classList.contains('mb-boss') ? (node.dataset.insect ?? null) : null,
+        ring: node.matches(':focus-visible') && outlined,
+      }
+    })
+
+  await open(page, 'bosses-crowded')
+  // Tab from the top of the page until a bar has the focus: it is in the order of the playing screen
+  let steps = 0
+  while ((await focusedBar()).id === null && steps < 40) {
+    await page.keyboard.press('Tab')
+    steps++
+  }
+  expect(await focusedBar(), 'Tab reaches the first bar, with a focus ring').toEqual({
+    id: String(FIRST_BOSS),
+    ring: true,
+  })
+  expect(await marks()).toEqual([FIRST_BOSS])
+  const bar = page.locator(`.mb-boss[data-insect="${FIRST_BOSS}"]`)
+  await expect(bar).toHaveAttribute('role', 'meter')
+  await expect(bar).toHaveAccessibleName(new RegExp(`^${INSECT_NAME}`))
+  await expect(bar).toHaveAttribute('aria-valuetext', '62% health, charging')
+
+  // the others leave and the first loses health: the bar in focus keeps it, and the ring stays on its boss
+  const boss = (insectId: number, hp: number, state: string): BossBar => ({
+    insectId,
+    kind: 'rhino',
+    name: INSECT_NAME,
+    hp,
+    traits: traitsOf('rhino'),
+    state,
+  })
+  await page.evaluate(
+    async (bosses) => {
+      const hud = window.mazebloomHud!
+      hud.tweak({ bosses, bossesMore: 0 })
+      await hud.frame()
+      await hud.frame()
+    },
+    [boss(FIRST_BOSS, 0.4, 'Charging'), boss(SECOND_BOSS, 0.18, '')],
+  )
+  await expect(bar).toBeFocused()
+  await expect(bar).toHaveAttribute('aria-valuetext', '40% health, charging')
+  expect(await marks()).toEqual([FIRST_BOSS])
+
+  await page.keyboard.press('Tab')
+  expect((await focusedBar()).id).toBe(String(SECOND_BOSS))
+  expect(await marks()).toEqual([FIRST_BOSS, SECOND_BOSS])
+  await page.keyboard.press('Shift+Tab')
+  expect(await marks()).toEqual([FIRST_BOSS, SECOND_BOSS, FIRST_BOSS])
+  await page.keyboard.press('Shift+Tab')
+  expect((await focusedBar()).id).toBeNull()
+  expect(await marks(), 'leaving the bars clears the ring').toEqual([
+    FIRST_BOSS,
+    SECOND_BOSS,
+    FIRST_BOSS,
+    null,
+  ])
+
+  // back on the first bar, its boss dies: the bar goes, and the ring with it
+  await page.keyboard.press('Tab')
+  expect((await focusedBar()).id).toBe(String(FIRST_BOSS))
+  await page.evaluate(async () => {
+    const hud = window.mazebloomHud!
+    hud.tweak({ bosses: [] })
+    await hud.frame()
+    await hud.frame()
+  })
+  await expect(page.locator('.mb-bosses')).toBeHidden()
+  expect(await marks(), 'a bar that goes takes its ring with it').toEqual([
+    FIRST_BOSS,
+    SECOND_BOSS,
+    FIRST_BOSS,
+    null,
+    FIRST_BOSS,
+    null,
+  ])
+})
+
+test('the pause sheet lists the bosses alive with every trait in words, counts the rest, and no row is a button', async ({
+  page,
+}) => {
+  await open(page, 'paused-bosses')
+  const list = page.locator('.mb-paused .mb-bosslist')
+  await expect(list).toBeVisible()
+  const rows = list.locator('.mb-bossrow')
+  await expect(rows).toHaveCount(2)
+  const first = rows.first()
+  for (const trait of traitsOf('rhino').filter((t) => t !== 'boss')) {
+    await expect(first.locator('.mb-trait', { hasText: TRAIT_LABELS[trait] })).toBeVisible()
+  }
+  await expect(first).toContainText('Charging')
+  await expect(first).toContainText('62%')
+  await expect(first).toHaveAccessibleName(`${named('rhino')}, 62% health, charging`)
+  await expect(list.locator('.mb-bossrows__more')).toHaveText('1 more boss')
+  await expect(list.locator('button, a, [role="button"], [tabindex]')).toHaveCount(0)
+  // with no boss alive the list is not there at all
+  await open(page, 'paused')
+  await expect(page.locator('.mb-paused .mb-bosslist')).toBeHidden()
+
+  // a boss's card says every one of its traits in words
+  await open(page, 'arrival-boss')
+  await expect(page.locator('.mb-arrival__traits .mb-trait')).toHaveText(
+    traitsOf('rhino').map((t) => TRAIT_LABELS[t]),
+  )
+})
+
+test('each status of the selection has its own glyph, also on the docked sheet that prints no word', async ({
+  page,
+}) => {
+  await open(page, 'selection-hasted')
+  const rows = page.locator('.mb-status')
+  await expect(rows).toHaveCount(3)
+  const seen = await rows.evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      kind: (node as HTMLElement).dataset.status,
+      glyph: [...node.querySelectorAll('svg path')].map((path) => path.getAttribute('d')).join(' '),
+      shown: node.querySelector('svg')!.checkVisibility(),
+      seconds: node.querySelector('.mb-num')?.textContent ?? '',
+    })),
+  )
+  expect(seen.map((s) => s.kind)).toEqual(['hasted', 'wilted', 'rooting'])
+  expect(seen.map((s) => s.seconds)).toEqual(['7s', '3s', '1s'])
+  expect(
+    seen.every((s) => s.shown),
+    'every glyph is drawn',
+  ).toBe(true)
+  expect(new Set(seen.map((s) => s.glyph)).size, 'three shapes, not one shape thrice').toBe(3)
+})
+
+test('a bonus that must land on a plant or near a bug says so beside its name; the blurb is left whole', async ({
+  page,
+}) => {
+  for (const [state, id] of [
+    ['hint-tea', 'tea'],
+    ['hint-whistle', 'whistle'],
+  ] as const) {
+    await open(page, state)
+    const strip = page.locator('.mb-strip[data-kind="hint"]')
+    await expect(strip.locator('.mb-strip__title'), state).toHaveText(BONUSES[id].name)
+    await expect(strip.locator('.mb-strip__aim'), state).toHaveText(AIM_TEXT[aimOf(id)])
+    await expect(strip.locator('.mb-strip__text'), state).toHaveText(BONUSES[id].blurb)
+
+    // Found in review: a hint that says the aim first in its own text (one reading of the contract's
+    // comment on PlayingHud.hint) had the strip say it twice, and the blurb lost its last line. The
+    // words stand once, beside the name, and the blurb is whole.
+    await page.evaluate(
+      async ({ title, text }) => {
+        const hud = window.mazebloomHud!
+        hud.tweak({ hint: { title, text } })
+        await hud.frame()
+        await hud.frame()
+      },
+      { title: BONUSES[id].name, text: `${AIM_TEXT[aimOf(id)]}. ${BONUSES[id].blurb}` },
+    )
+    await expect(strip.locator('.mb-strip__aim'), `${state}, said first`).toHaveText(AIM_TEXT[aimOf(id)])
+    await expect(strip.locator('.mb-strip__text'), `${state}, said first`).toHaveText(BONUSES[id].blurb)
+  }
+  // a bonus that may land anywhere says nothing more, and neither does a plant
+  await page.evaluate(async (bonuses) => {
+    const hud = window.mazebloomHud!
+    hud.tweak({ bonuses, hint: { title: 'Bug Spray', text: 'A cloud.' } })
+    await hud.frame()
+    await hud.frame()
+  }, trayBonuses('spray'))
+  await expect(page.locator('.mb-strip__aim')).toBeHidden()
+  await open(page, 'hint')
+  await expect(page.locator('.mb-strip__aim')).toBeHidden()
+})
+
+test('a level a boss walks on wears the boss badge, its glyph and its word, and says so to a screen reader', async ({
+  page,
+}) => {
+  await open(page, 'menu-areas')
+  const card = page.locator('.mb-level[data-level="fixture-1-4"]')
+  await expect(card.locator('.mb-level__boss')).toBeVisible()
+  await expect(card.locator('.mb-level__boss')).toHaveText(TRAIT_LABELS.boss)
+  await expect(card.locator('.mb-level__boss canvas')).toBeVisible()
+  await expect(card).toHaveAccessibleName(new RegExp(BOSS_LEVEL_TEXT))
+  await expect(page.locator('.mb-level__boss:visible')).toHaveCount(1)
+})
+
+test('a wave chip draws the first trait of each new bug as a glyph, and the button says them all', async ({
+  page,
+}) => {
+  await open(page, 'wave-new-bugs')
+  const call = page.locator('.mb-call')
+  for (const id of ['leafcutter', 'nurse', 'stink', 'rhino'] as const) {
+    const label = await call.evaluate((node) => node.getAttribute('aria-label') ?? '')
+    expect(label, id).toContain(named(id))
+  }
+  // every drawn species of these four wears its trait's glyph beside its count
+  const glyphs = await page
+    .locator('.mb-chip__bugs:not(.is-out)')
+    .evaluateAll((nodes) => nodes.map((node) => node.querySelectorAll('canvas').length))
+  expect(glyphs.length).toBeGreaterThan(0)
+  expect(glyphs.every((count) => count === 2)).toBe(true)
 })

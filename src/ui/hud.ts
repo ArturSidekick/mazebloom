@@ -15,6 +15,7 @@ import './hud.css'
 import type { Rect } from '../render/camera.ts'
 import { createCard } from './card.ts'
 import { attrSetter, el, hiddenSetter } from './dom.ts'
+import { hintStrip } from './format.ts'
 import { createGuide } from './guide.ts'
 import { createMenu } from './menu.ts'
 import { createCaption, createToast } from './messages.ts'
@@ -62,7 +63,7 @@ const OVER: readonly Kind[] = ['paused', 'arrival', 'guide', 'settings']
 /** What the strip above the tray says this frame (strip.ts); a tutorial caption takes its place. */
 function stripContent(hud: PlayingHud, docked: boolean): StripContent | null {
   if (hud.caption) return null
-  if (hud.hint) return { kind: 'hint', title: hud.hint.title, text: hud.hint.text }
+  if (hud.hint) return hintStrip(hud.hint, hud.bonuses)
   const selection = hud.selection
   if (docked && selection && selection.finalNote !== '') {
     return { kind: 'final', note: selection.finalNote, anchor: selection.anchor }

@@ -28,6 +28,8 @@ export const PALETTE = {
   gumLight: '#F6D27A',
   // burrs (hitchburr): a dry seed-head brown, on the plant, on a bug's back and dropped on the ground
   burr: '#A07C45',
+  // a wilted plant: a dry straw-green, between the leaf and the ground, with no highlight
+  wilt: '#A8A462',
   // helpful things: bonuses, previews, selection
   teal: '#1F8A83',
   tealLight: '#5CC2B8',
@@ -51,6 +53,9 @@ export const PALETTE = {
   paving: '#B9AD9A',
   pavingLight: '#D0C6B5',
   pavingDark: '#8C8272',
+  // mud (the Watering Can): wet earth, darker than straw and browner than rock, with a darker rim
+  mud: '#7A5C3E',
+  mudDark: '#57402B',
   wood: '#8A5A3C',
   woodLight: '#A9764F',
   woodDark: '#5E3B27',
@@ -78,6 +83,10 @@ export const INSECT_ACCENT = {
   rove: '#3B5FA8',
   shield: '#7B4FA3',
   aphid: '#A8E0A0',
+  leafcutter: '#D4A12A',
+  nurse: '#E8DFC8',
+  stink: '#8C9A3A',
+  rhino: '#9A6634',
 } as const
 
 /** Outline width in cells (about 3 px at a 48 px cell). Clamp to at least 1.5 px on screen. */

@@ -4,7 +4,7 @@
  * bonus sounds like follows the definitions of the world the events came from (world.defs), so a level
  * played on other numbers is heard by them.
  */
-import type { GameDefs, PlantAttack, SimEvent } from '../sim/types.ts'
+import type { BonusEffect, GameDefs, PlantAttack, SimEvent } from '../sim/types.ts'
 import { stepRatio } from './scale.ts'
 import type { SoundId } from './types.ts'
 
@@ -54,7 +54,15 @@ export const STREAK_WINDOW_S = 0.5
 export const STREAK_MAX = 8
 
 /** Sounds that carry game state the player must hear: never rate-limited, never cut by the cap. */
-const PROTECTED: ReadonlySet<SoundId> = new Set<SoundId>(['bite', 'win', 'lose', 'waveStart'])
+const PROTECTED: ReadonlySet<SoundId> = new Set<SoundId>([
+  'bite',
+  'win',
+  'lose',
+  'waveStart',
+  'bossArrive',
+  'bossFall',
+  'whistle',
+])
 /** Swarm sounds cut first when a batch is over the cap. */
 const EXPENDABLE: ReadonlySet<SoundId> = new Set<SoundId>([
   'pop',
@@ -134,12 +142,26 @@ export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
     case 'hit':
       return e.blocked >= e.damage ? 'hitArmour' : 'hit'
     case 'died':
-      return 'pop'
+      // A boss falls with its own sound instead of the pop of every other bug.
+      return own(defs.insects, e.kind)?.boss === true ? 'bossFall' : 'pop'
     case 'bite':
       return 'bite'
+    case 'wilted':
+      // A snip is heard as the cut; a stench wilts several plants at once and its 'stench' event speaks
+      // for all of them, once.
+      return e.cause === 'snip' ? 'snip' : null
+    case 'stench':
+      return 'stench'
+    case 'dashStarted':
+      return 'dash'
+    case 'dashEnded':
+      return 'dashEnd'
+    case 'strike':
+      // At once, with the whistle: the blow lands in the sim on this tick, and a bug it kills pops in
+      // this same batch, so a peck held back for the drawn swoop would come after the bug had burst.
+      return 'peck'
     case 'bonusUsed':
-      // By the effect, as the field draws it: a burn crackles, a cloud hisses.
-      return own(defs.bonuses, e.bonus)?.effect?.kind === 'burn' ? 'fire' : 'spray'
+      return bonusSound(own(defs.bonuses, e.bonus)?.effect?.kind)
     case 'waveStarted':
       return 'waveStart'
     case 'waveCleared':
@@ -153,8 +175,71 @@ export function soundForEvent(e: SimEvent, defs: GameDefs): SoundId | null {
     case 'rejected':
       return 'error'
     case 'spawned':
-      return null
+      // Only a boss is announced; a wave's crowd walks in quietly.
+      return own(defs.insects, e.kind)?.boss === true ? 'bossArrive' : null
   }
+}
+
+/**
+ * Every sound one event asks for, in order: its own (soundForEvent) and, for Compost Tea that ended a
+ * wilt, the perk-up after the pour, once however many plants it cured.
+ */
+export function soundsForEvent(e: SimEvent, defs: GameDefs): SoundId[] {
+  const id = soundForEvent(e, defs)
+  const ids: SoundId[] = id === null ? [] : [id]
+  // Array.isArray: an event from an older log has no `cured` and cured nothing.
+  if (e.type === 'bonusUsed' && id === 'tea' && Array.isArray(e.cured) && e.cured.length > 0)
+    ids.push('perkUp')
+  return ids
+}
+
+/**
+ * A bonus by its effect, as the field draws it: a burn crackles, a cloud hisses, mud is watered in, a
+ * haste is poured, a strike is called with a whistle. A kind this table does not know is heard as spray.
+ */
+function bonusSound(kind: BonusEffect['kind'] | undefined): SoundId {
+  switch (kind) {
+    case 'burn':
+      return 'fire'
+    case 'mud':
+      return 'can'
+    case 'haste':
+      return 'tea'
+    case 'strike':
+      return 'whistle'
+    default:
+      return 'spray'
+  }
+}
+
+/**
+ * The insects dashing after `events`, from those dashing before them. A dash is heard as a rumble that
+ * runs from its 'dashStarted' to its 'dashEnded', or to the end the sim does not announce: the dasher's
+ * 'died' or 'bite', or the level's 'won' or 'lost', which end every dash at once (rules.md, row 96).
+ * The engine runs this on every batch, also muted or paused, and apart from the rate limits and the
+ * batch cap, which may drop a sound but must never drop the end of a rumble.
+ */
+export function trackDashers(dashing: readonly number[], events: readonly SimEvent[]): number[] {
+  let now = [...dashing]
+  for (const e of events) {
+    switch (e.type) {
+      case 'dashStarted':
+        if (!now.includes(e.insect)) now.push(e.insect)
+        break
+      case 'dashEnded':
+      case 'died':
+      case 'bite':
+        now = now.filter((id) => id !== e.insect)
+        break
+      case 'won':
+      case 'lost':
+        now = []
+        break
+      default:
+        break
+    }
+  }
+  return now
 }
 
 type ShotAttack = Extract<PlantAttack, { kind: 'shot' }>
@@ -186,9 +271,8 @@ export function eventsToSounds(
   /** The request each id made in this batch, so a later event of the batch can still shape it. */
   const inBatch: Partial<Record<SoundId, SoundRequest>> = {}
 
-  for (const e of events) {
-    const id = soundForEvent(e, defs)
-    if (id === null) continue
+  /** The request one sound of `e` makes, or null when the rate limit holds it back (or it raised another). */
+  const requestFor = (e: SimEvent, id: SoundId): SoundRequest | null => {
     // `=== true`: a hit from an older log, without the field, is an ordinary blow.
     const limp = e.type === 'hit' && e.limp === true
     if (!PROTECTED.has(id)) {
@@ -198,13 +282,13 @@ export function eventsToSounds(
         // the third must not hang on which plant the sim happened to list first.
         same.pitch = LIMP_PITCH
         lastRaised[id] = now
-        continue
+        return null
       }
       // A finishing blow is held back only by finishing blows: a plain hit a frame before it must not
       // swallow the one blow the player needs to hear. It still stamps lastPlayed below, so the next
       // plain hit waits it out as it would any hit: at most one blow slips in between two plain ones.
       const last = limp ? lastRaised[id] : lastPlayed[id]
-      if (last !== undefined && now - last < rateLimitOf(id)) continue
+      if (last !== undefined && now - last < rateLimitOf(id)) return null
     }
     lastPlayed[id] = now
     if (limp) lastRaised[id] = now
@@ -216,9 +300,16 @@ export function eventsToSounds(
     }
     if (e.type === 'upgraded') pitch = upgradePitch(e.tier)
     if (limp) pitch = LIMP_PITCH
-    const request = { id, pitch, volume: 1 }
+    const request: SoundRequest = { id, pitch, volume: 1 }
     inBatch[id] = request
-    picked.push(request)
+    return request
+  }
+
+  for (const e of events) {
+    for (const id of soundsForEvent(e, defs)) {
+      const request = requestFor(e, id)
+      if (request) picked.push(request)
+    }
   }
 
   return { requests: capBatch(picked), state: { lastPlayed, lastRaised, streak, lastPopAt } }

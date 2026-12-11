@@ -110,9 +110,14 @@ export function resolveWaves(world: World, cleared: number[]): void {
   world.stats.shotsWasted += world.shots.length
   world.shots.length = 0
   world.bonusCooldown = 0
+  // Every plant starts the calm whole: no cooldown, no rooting, no wilt, no haste. The totals stay; they
+  // only draw a timer, and no timer runs in calm.
   for (const plant of world.plants) {
     plant.cooldown = 0
     plant.rooting = 0
+    plant.wilt = 0
+    plant.haste = 0
+    plant.hasteRate = 1
   }
 }
 

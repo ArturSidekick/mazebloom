@@ -1,16 +1,20 @@
 /**
- * The harness itself (play.ts, builds.ts, search.ts): how a script is played, its transforms, which
- * refusal waits and which throws, the event sink, maxDrops, upgrades. Mechanic tests: they run on the
- * frozen fixtures (TEST_LEVELS on TEST_DEFS, handed in through PlayOptions.defs), never on the shipping
- * numbers, and derive every price from TEST_DEFS. The gates and the shipping builds are gates.test.ts's.
+ * The harness itself (play.ts, smart.ts, builds.ts, search.ts): how a script is played, its transforms,
+ * which refusal waits and which throws, the event sink, maxDrops, upgrades, the drop notation and what
+ * the policies make of the bonuses of slice 2. Mechanic tests: they run on the frozen fixtures
+ * (TEST_LEVELS on TEST_DEFS, handed in through PlayOptions.defs), never on the shipping numbers, and
+ * derive every price from TEST_DEFS. The gates and the shipping builds are gates.test.ts's.
  */
 import { describe, expect, it } from 'vitest'
-import { createWorld, step } from '../sim/index.ts'
-import { TEST_DEFS, TEST_LEVELS } from '../sim/fixtures.ts'
-import type { LevelDef, PlantId, SimEvent, World } from '../sim/types.ts'
+import { tracePath } from '../sim/grid.ts'
+import { checkBonus, checkPlace, coverageOf, createWorld, step, walkerWay } from '../sim/index.ts'
+import { TEST_DEFS, TEST_LEVELS, wave } from '../sim/fixtures.ts'
+import type { BonusEffect, BonusId, LevelDef, PlantAttack, PlantId, SimEvent, World } from '../sim/types.ts'
 import {
   AS_FOUND,
   checkBuild,
+  dropNotation,
+  drops,
   lateOf,
   lazyOf,
   notation,
@@ -25,16 +29,26 @@ import {
   type Played,
 } from './builds.ts'
 import {
+  GREEDY_MIN_THREAT,
+  greedyBonus,
+  hasteValue,
+  hitAndCap,
   inCalm,
   midWave,
+  mudValue,
   play,
   scaledLevel,
+  strikeValue,
   totalDew,
   type BuildScript,
+  type DropAllowance,
+  type Helped,
   type Outcome,
   type PlayOptions,
+  type Threat,
 } from './play.ts'
 import { search } from './search.ts'
+import { dropCandidates } from './smart.ts'
 
 const defs = TEST_DEFS
 const LANCE = TEST_DEFS.plants.lancegrass.tiers
@@ -716,5 +730,512 @@ describe('any plant of the tray', () => {
     expect(() => search(FURROW, { iterations: 1, plants: ['bramblet', 'arrowleaf'], defs })).toThrow(
       /arrowleaf not in the tray of first-furrow/,
     )
+  })
+})
+
+// --- the drops of slice 2: the Watering Can (mud), Compost Tea (haste) and the Bird Whistle (strike) -----
+
+function effectOf<K extends BonusEffect['kind']>(bonus: BonusId, kind: K): Extract<BonusEffect, { kind: K }> {
+  const effect = TEST_DEFS.bonuses[bonus].effect
+  if (effect.kind !== kind) throw new Error(`${bonus} is no ${kind}`)
+  return effect as Extract<BonusEffect, { kind: K }>
+}
+const MUD = effectOf('can', 'mud')
+const HASTE = effectOf('tea', 'haste')
+const STRIKE = effectOf('whistle', 'strike')
+const LANCE_HIT = lineOf(LANCE[0]!.attack)
+
+function lineOf(attack: PlantAttack): Extract<PlantAttack, { kind: 'line' }> {
+  if (attack.kind !== 'line') throw new Error('Lancegrass strikes in a line')
+  return attack
+}
+
+/** First Furrow with the MVP tray, these bonuses, three charges each, and these waves. */
+function withBonuses(bonuses: BonusId[], waves: LevelDef['waves'], level: LevelDef = FURROW): LevelDef {
+  return {
+    ...rich(level),
+    id: `${level.id}-${bonuses.join('-')}`,
+    plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed'],
+    bonuses: bonuses.map((id) => ({ id, charges: 3 })),
+    allowRush: true,
+    waves,
+  }
+}
+
+const bug = (hp: number, bites: number, slow = 1, slowable = true): Threat => ({ hp, bites, slow, slowable })
+
+describe('the drop notation', () => {
+  it('every bonus has its letter (W can, T tea, B whistle), and a schedule round-trips', () => {
+    const letters: Record<BonusId, string> = { spray: 'S', fire: 'F', can: 'W', tea: 'T', whistle: 'B' }
+    expect(Object.keys(letters).sort()).toEqual(Object.keys(TEST_DEFS.bonuses).sort())
+    for (const [bonus, code] of Object.entries(letters)) {
+      expect(drops(`${code}2@430:12,3`)).toEqual([{ wave: 1, t: 430, bonus, x: 12, y: 3 }])
+    }
+    const schedule = 'S1@30:3,4 F2@430:12,2 W3@5:0,3 T3@200:2,3 B4@61:4,4'
+    expect(dropNotation(drops(schedule))).toBe(schedule)
+    expect(() => drops('X1@30:3,4')).toThrow(/bad drop/)
+  })
+})
+
+describe("the greedy policy's values of the new drops", () => {
+  it('mud: every slowable insect in the square by hp and bites, as much as it slows it more', () => {
+    const fresh = bug(120, 3)
+    expect(mudValue(MUD, [fresh])).toBeCloseTo(3 * 120 * (1 - MUD.factor), 9)
+    // Two in the square count twice; mud takes no hp, so there is no cap on it.
+    expect(mudValue(MUD, [fresh, bug(1500, 3)])).toBeCloseTo(3 * 1620 * (1 - MUD.factor), 9)
+    // Slowed by sap already: only what the mud adds on top counts.
+    const sapped = (MUD.factor + 1) / 2
+    expect(mudValue(MUD, [bug(120, 3, sapped)])).toBeCloseTo(3 * 120 * (1 - MUD.factor / sapped), 9)
+    // Slowed as hard or harder, or never slowed: nothing.
+    expect(mudValue(MUD, [bug(120, 3, MUD.factor), bug(120, 3, MUD.factor / 2), bug(120, 3, 1, false)])).toBe(
+      0,
+    )
+    expect(mudValue(MUD, [])).toBe(0)
+  })
+
+  it('haste: the attacks it adds while it lasts, one more for a cure, the most bites in reach', () => {
+    const once = (attack: PlantAttack, n: number, bites: number) => {
+      const { hit, cap } = hitAndCap(attack, n)
+      return hit * Math.min(n, cap) * bites
+    }
+    const extra = ((HASTE.rate - 1) * HASTE.duration) / LANCE_HIT.interval
+    const four = [bug(27, 1), bug(120, 3), bug(27, 1), bug(27, 1)]
+    const plain: Helped = { attack: LANCE_HIT, hasted: false, cured: false, inCoverage: four }
+    expect(hasteValue(HASTE, [plain])).toBeCloseTo(extra * once(LANCE_HIT, 4, 3), 9)
+    // Its cap holds the count; the biggest bite in reach weighs every hit.
+    expect(once(LANCE_HIT, 4, 3)).toBe(LANCE_HIT.damage * Math.min(4, LANCE_HIT.maxTargets) * 3)
+    // Two hastes do not stack: a hasted plant gains only its cure.
+    expect(hasteValue(HASTE, [{ ...plain, hasted: true }])).toBe(0)
+    expect(hasteValue(HASTE, [{ ...plain, hasted: true, cured: true }])).toBeCloseTo(once(LANCE_HIT, 4, 3), 9)
+    expect(hasteValue(HASTE, [{ ...plain, cured: true }])).toBeCloseTo((extra + 1) * once(LANCE_HIT, 4, 3), 9)
+    // Nobody in reach, or a plant that has no hit (a slow aura, cured or not): nothing.
+    expect(hasteValue(HASTE, [{ ...plain, inCoverage: [] }])).toBe(0)
+    const sap = TEST_DEFS.plants.gumweed.tiers[0]!.attack
+    expect(hasteValue(HASTE, [{ attack: sap, hasted: false, cured: true, inCoverage: four }])).toBe(0)
+    // The plants add up.
+    expect(hasteValue(HASTE, [plain, plain])).toBeCloseTo(2 * hasteValue(HASTE, [plain]), 9)
+  })
+
+  it('hitAndCap: what one attack takes off one insect and how many it reaches, by attack kind', () => {
+    for (const kind of Object.keys(TEST_DEFS.plants) as PlantId[]) {
+      for (const tier of TEST_DEFS.plants[kind].tiers) {
+        const attack = tier.attack
+        const got = hitAndCap(attack, 5)
+        if (attack.kind === 'line')
+          expect(got).toEqual({ hit: attack.damage, cap: attack.maxTargets, interval: attack.interval })
+        else if (attack.kind === 'ring')
+          expect(got).toEqual({ hit: attack.damage, cap: attack.targets, interval: attack.interval })
+        else if (attack.kind === 'shot') {
+          const cap = (attack.splash ?? 0) > 0 ? (attack.maxTargets ?? 5) : 1
+          expect(got).toEqual({ hit: attack.damage, cap, interval: attack.interval })
+        } else if (attack.kind === 'burr') {
+          const hit = attack.perCell * (attack.cells ?? 30)
+          expect(got).toEqual({ hit, cap: attack.targets, interval: attack.interval })
+        } else expect(got).toEqual({ hit: 0, cap: 0, interval: 0 })
+      }
+    }
+  })
+
+  it('strike: the bites of the insect it takes times the hp it can take off, armour or not', () => {
+    expect(strikeValue(STRIKE, bug(STRIKE.damage * 4, 10))).toBe(10 * STRIKE.damage)
+    expect(strikeValue(STRIKE, bug(STRIKE.damage / 2, 3))).toBe((3 * STRIKE.damage) / 2)
+  })
+
+  /** Plays `level` with the greedy policy and returns the drops it made. */
+  const greedyDrops = (level: LevelDef, build = script('none', [])) =>
+    play(level, build, { defs, bonuses: 'greedy' }).drops
+
+  it('greedy drops a Bird Whistle on a Shield Bug and never on a lone ant (one floor for every kind)', () => {
+    const shield = TEST_DEFS.insects.shield
+    const ant = TEST_DEFS.insects.ant
+    // The fixture numbers put the two on either side of the floor.
+    expect(strikeValue(STRIKE, bug(shield.hp, shield.bites))).toBeGreaterThan(GREEDY_MIN_THREAT - 1)
+    expect(strikeValue(STRIKE, bug(ant.hp, ant.bites))).toBeLessThan(GREEDY_MIN_THREAT - 1)
+    const struck = greedyDrops(withBonuses(['whistle'], [wave('1S')]))
+    expect(struck.map((d) => d.bonus)).toEqual(['whistle'])
+    expect(greedyDrops(withBonuses(['whistle'], [wave('1A'), wave('1A')]))).toEqual([])
+  })
+
+  it('greedy drops a Watering Can on Shield Bugs and never on an unslowable Rhinoceros Beetle', () => {
+    const rhino = TEST_DEFS.insects.rhino
+    expect(rhino.abilities.some((a) => a.kind === 'unslowable')).toBe(true)
+    expect(greedyDrops(withBonuses(['can'], [wave('3S@0.4')])).map((d) => d.bonus)).toContain('can')
+    // Worth far more than the floor by hp and bites, and worth nothing to mud.
+    expect(rhino.bites * rhino.hp).toBeGreaterThan(GREEDY_MIN_THREAT * 10)
+    expect(greedyDrops(withBonuses(['can'], [wave('1H')]))).toEqual([])
+  })
+
+  it('greedy pours Compost Tea on the plant whose reach holds the bugs, and never on bare ground', () => {
+    const lance = script('lance', ['L2,3'])
+    const poured = greedyDrops(withBonuses(['tea'], [wave('2S@1')]), lance)
+    expect(poured.length).toBeGreaterThan(0)
+    for (const drop of poured) expect([drop.bonus, drop.x, drop.y]).toEqual(['tea', 2, 3])
+    expect(greedyDrops(withBonuses(['tea'], [wave('2S@1')]))).toEqual([])
+  })
+
+  it('greedy pours no second Compost Tea on a plant still hasted: two hastes do not stack', () => {
+    const world = createWorld(withBonuses(['tea'], [wave('8S@0.4')]), 1, defs)
+    step(world, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])
+    step(world, [{ type: 'call' }])
+    const lance = world.plants[0]!
+    const reach = coverageOf(world, lance)
+    const inReach = () => world.insects.filter((i) => reach.includes(i.cell))
+    while (inReach().length === 0) step(world, [])
+    const pour = greedyBonus(world)
+    expect(pour).toEqual({ type: 'bonus', bonus: 'tea', x: 2, y: 3 })
+    step(world, [pour!])
+    while (world.bonusCooldown > 0) step(world, [])
+    world.events.length = 0
+    // The cooldown is over, the haste is not, and the bugs in reach would be worth a pour to a fresh plant.
+    expect(lance.haste).toBeGreaterThan(0)
+    const fresh: Helped = {
+      attack: LANCE_HIT,
+      hasted: false,
+      cured: false,
+      inCoverage: inReach().map((i) => bug(i.hp, TEST_DEFS.insects[i.kind].bites)),
+    }
+    expect(hasteValue(HASTE, [fresh])).toBeGreaterThan(GREEDY_MIN_THREAT - 1)
+    expect(greedyBonus(world)).toBeNull()
+  })
+
+  it('greedy makes the one best drop among all kinds on offer; a kind withheld is not tried', () => {
+    // A Rhinoceros Beetle in reach of a Lancegrass: a strike on it is worth more than the haste, mud nothing.
+    const level = withBonuses(['can', 'tea', 'whistle'], [wave('1H')])
+    const world = createWorld(level, 1, defs)
+    step(world, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])
+    step(world, [{ type: 'call' }])
+    const lance = world.plants[0]!
+    const reach = coverageOf(world, lance)
+    while (!world.insects.some((i) => reach.includes(i.cell)) || lance.rooting > 0) step(world, [])
+    world.events.length = 0
+    const rhino = world.insects[0]!
+    const strike = greedyBonus(world)
+    expect(strike).toMatchObject({ type: 'bonus', bonus: 'whistle' })
+    if (strike?.type !== 'bonus') throw new Error('no drop')
+    expect(checkBonus(world, 'whistle', strike.x, strike.y).insect).toBe(rhino.id)
+    expect(greedyBonus(world, (bonus) => bonus !== 'whistle')).toEqual({
+      type: 'bonus',
+      bonus: 'tea',
+      x: 2,
+      y: 3,
+    })
+    expect(greedyBonus(world, (bonus) => bonus === 'can')).toBeNull()
+  })
+
+  it('greedy pours Compost Tea to cure a plant a Leafcutter wilted, where the haste alone is not worth it', () => {
+    const cutter = TEST_DEFS.insects.leafcutter
+    const stink = TEST_DEFS.insects.stink
+    const lone: Helped = {
+      attack: LANCE_HIT,
+      hasted: false,
+      cured: false,
+      inCoverage: [bug(cutter.hp, cutter.bites)],
+    }
+    // The fixture numbers put a Lancegrass with one bug of two bites in reach below the floor, and cured
+    // above it: only the cure makes the pour worth it.
+    expect(stink.bites).toBe(cutter.bites)
+    expect(hasteValue(HASTE, [lone])).toBeLessThan(GREEDY_MIN_THREAT - 1)
+    expect(hasteValue(HASTE, [{ ...lone, cured: true }])).toBeGreaterThan(GREEDY_MIN_THREAT - 1)
+    const lanceOnly = script('lance', ['L2,3'])
+
+    // A Stink Bug of as many bites, which does not snip, in reach of the Lancegrass: no pour.
+    const control = withBonuses(['tea'], [wave('1K')])
+    const unwilted = createWorld(control, 1, defs)
+    step(unwilted, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])
+    step(unwilted, [{ type: 'call' }])
+    const fresh = unwilted.plants[0]!
+    const freshReach = coverageOf(unwilted, fresh)
+    let looks = 0
+    for (let t = 0; unwilted.phase === 'wave'; t++) {
+      if (t > 3000) throw new Error('the Stink Bug wave never ended')
+      if (unwilted.insects.some((i) => freshReach.includes(i.cell)) && fresh.wilt === 0) {
+        looks += 1
+        expect(greedyBonus(unwilted)).toBeNull()
+      }
+      unwilted.events.length = 0
+      step(unwilted, [])
+    }
+    expect(looks).toBeGreaterThan(0)
+    expect(play(control, lanceOnly, { defs, bonuses: 'greedy' }).drops).toEqual([])
+
+    const level = withBonuses(['tea'], [wave('1L')])
+    const world = createWorld(level, 1, defs)
+    step(world, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])
+    step(world, [{ type: 'call' }])
+    const lance = world.plants[0]!
+    for (let t = 0; lance.wilt === 0; t++) {
+      if (t > 3000) throw new Error('the Leafcutter never snipped the Lancegrass')
+      world.events.length = 0
+      step(world, [])
+    }
+    expect(world.events).toContainEqual(
+      expect.objectContaining({ type: 'wilted', plant: lance.id, cause: 'snip' }),
+    )
+    const reach = coverageOf(world, lance)
+    expect(world.insects.filter((i) => reach.includes(i.cell)).map((i) => i.kind)).toEqual(['leafcutter'])
+    expect(checkBonus(world, 'tea', 2, 3).cured).toEqual([lance.id])
+    expect(greedyBonus(world)).toEqual({ type: 'bonus', bonus: 'tea', x: 2, y: 3 })
+    const poured = play(level, lanceOnly, { defs, bonuses: 'greedy' }).drops
+    expect(poured.map((d) => [d.bonus, d.x, d.y])).toEqual([['tea', 2, 3]])
+  })
+})
+
+describe("the greedy policy's exclusions and tie order for the new drops", () => {
+  /** A world of `level` in its first wave, stepped until `ready` holds; its events cleared. */
+  function fightUntil(level: LevelDef, ready: (world: World) => boolean, lance = false): World {
+    const world = createWorld(level, 1, defs)
+    if (lance) step(world, [{ type: 'place', plant: 'lancegrass', x: 2, y: 3 }])
+    step(world, [{ type: 'call' }])
+    for (let t = 0; !ready(world); t++) {
+      if (t > 3000) throw new Error('the fight never came to the look the test needs')
+      step(world, [])
+    }
+    world.events.length = 0
+    return world
+  }
+  /** The cell a greedy drop names. */
+  const cellOf = (world: World, drop: ReturnType<typeof greedyBonus>): number => {
+    if (drop?.type !== 'bonus') throw new Error('no drop')
+    return drop.y * world.cols + drop.x
+  }
+  /** A lone Shield Bug two cells or more into the trail, so that several squares hold its cell. */
+  const shieldIn = (world: World) => world.insects.length === 1 && world.insects[0]!.cell % world.cols >= 2
+
+  it('a cloud or a fire already on every insect excludes nobody from mud, haste and strike', () => {
+    const level = withBonuses(['spray', 'fire', 'can', 'tea', 'whistle'], [wave('1S')])
+    const world = fightUntil(
+      level,
+      (w) =>
+        w.insects.some((i) => coverageOf(w, w.plants[0]!).includes(i.cell)) && w.plants[0]!.rooting === 0,
+      true,
+    )
+    const cloudOrFire: DropAllowance = (bonus) => bonus === 'spray' || bonus === 'fire'
+    expect(greedyBonus(world, cloudOrFire)).not.toBeNull()
+    // As if a cloud and a fire held every insect (the zones set the flags each tick; greedy only reads them).
+    for (const insect of world.insects) {
+      insect.inSpray = true
+      insect.inFire = true
+    }
+    expect(greedyBonus(world, cloudOrFire)).toBeNull()
+    for (const bonus of ['can', 'tea', 'whistle'] as const) {
+      expect(greedyBonus(world, (b) => b === bonus)).toMatchObject({ type: 'bonus', bonus })
+    }
+  })
+
+  it('strike: of two Shield Bugs worth the same, the one on the lower cell index is taken', () => {
+    const shieldHp = TEST_DEFS.insects.shield.hp
+    const world = fightUntil(withBonuses(['whistle'], [wave('2S@0.5')]), (w) => {
+      const [a, b] = w.insects
+      return w.insects.length === 2 && a!.cell !== b!.cell && a!.hp === shieldHp && b!.hp === shieldHp
+    })
+    const cells = world.insects.map((i) => i.cell).sort((a, b) => a - b)
+    const named = cells.map((c) => checkBonus(world, 'whistle', c % world.cols, Math.floor(c / world.cols)))
+    expect(new Set(named.map((check) => check.insect)).size).toBe(2)
+    expect(cellOf(world, greedyBonus(world))).toBe(cells[0])
+  })
+
+  it('mud: of the squares that hold one Shield Bug, all worth the same, the lowest cell index is taken', () => {
+    const world = fightUntil(withBonuses(['can'], [wave('1S')]), shieldIn)
+    const shield = world.insects[0]!
+    const holding: number[] = []
+    for (let c = 0; c < world.cols * world.rows; c++) {
+      const check = checkBonus(world, 'can', c % world.cols, Math.floor(c / world.cols))
+      if (check.ok && check.cells.includes(shield.cell)) holding.push(c)
+    }
+    expect(holding.length).toBeGreaterThan(1)
+    expect(cellOf(world, greedyBonus(world))).toBe(holding[0])
+  })
+
+  it('haste: of two Lancegrass side by side, each pour helping both, the lower cell index is taken', () => {
+    const world = fightUntil(
+      withBonuses(['tea'], [wave('1S')]),
+      (w) => w.insects.some((i) => coverageOf(w, w.plants[0]!).includes(i.cell)),
+      true,
+    )
+    step(world, [{ type: 'place', plant: 'lancegrass', x: 3, y: 3 }])
+    world.events.length = 0
+    const [left, right] = world.plants
+    const both = new Set([left!.id, right!.id])
+    expect(new Set(checkBonus(world, 'tea', 2, 3).plants)).toEqual(both)
+    expect(new Set(checkBonus(world, 'tea', 3, 3).plants)).toEqual(both)
+    expect(cellOf(world, greedyBonus(world))).toBe(left!.cell)
+  })
+
+  it('across kinds: a fire and a strike worth the same on one Shield Bug go by the order of the bonuses', () => {
+    const shield = TEST_DEFS.insects.shield
+    const fire = effectOf('fire', 'burn')
+    // Both take all of a fresh Shield Bug's hp, so both are worth its hp times its bites.
+    expect(fire.dps * fire.duration + fire.ablazeDps * fire.ablazeDuration).toBeGreaterThanOrEqual(shield.hp)
+    expect(strikeValue(STRIKE, bug(shield.hp, shield.bites))).toBe(shield.hp * shield.bites)
+    expect(shield.hp * shield.bites).toBeGreaterThan(GREEDY_MIN_THREAT - 1)
+    for (const order of [
+      ['fire', 'whistle'],
+      ['whistle', 'fire'],
+    ] as const) {
+      const world = fightUntil(withBonuses([...order], [wave('1S')]), shieldIn)
+      expect(world.insects[0]!.hp).toBe(shield.hp)
+      expect(greedyBonus(world)).toMatchObject({ type: 'bonus', bonus: order[0] })
+    }
+  })
+})
+
+describe('a bot run with the new bonuses', () => {
+  /** A bed with three attackers, Shield Bugs and four of the new insects, and the bonuses named. */
+  const fight = (bonuses: BonusId[]) =>
+    withBonuses(bonuses, [
+      wave('4S@1.5', '6A@0.8+2'),
+      wave('1H', '3S@2+3', '1N+2'),
+      wave('2L@3', '2K@3+2', '4S@1.5+4'),
+    ])
+  const build = script('three', ['L2,3 L6,5 C3,5'])
+  const ALL: BonusId[] = ['spray', 'fire', 'can', 'tea', 'whistle']
+  const NEW: BonusId[] = ['can', 'tea', 'whistle']
+
+  it.each(['none', 'greedy', 'smart'] as const)('plays the same twice under %s', (bonuses) => {
+    for (const level of [fight(ALL), fight(NEW)]) {
+      const a = play(level, build, { defs, bonuses })
+      const b = play(level, build, { defs, bonuses })
+      expect(b.hash).toBe(a.hash)
+      expect(b.drops).toEqual(a.drops)
+      expect([b.won, b.bitesLeft, b.kills, b.ticks]).toEqual([a.won, a.bitesLeft, a.kills, a.ticks])
+      if (bonuses === 'none') expect(a.drops).toEqual([])
+    }
+  })
+
+  it('greedy drops every new kind beside spray and fire, smart every new kind alone', () => {
+    const kinds = (o: Outcome) => new Set(o.drops.map((d) => d.bonus))
+    const greedy = kinds(play(fight(ALL), build, { defs, bonuses: 'greedy' }))
+    for (const bonus of NEW) expect(greedy.has(bonus)).toBe(true)
+    const smart = kinds(play(fight(NEW), build, { defs, bonuses: 'smart' }))
+    for (const bonus of NEW) expect(smart.has(bonus)).toBe(true)
+  })
+})
+
+describe("the smart policy's candidates for the new drops", () => {
+  const FIVE: BonusId[] = ['spray', 'fire', 'can', 'tea', 'whistle']
+  /**
+   * A Shield Bug walking the trail of First Furrow (row 4) with ants behind it, three Lancegrass that reach
+   * the trail and a Coilvine on (1, 2), whose ring does not, nearer the bug than the third Lancegrass.
+   */
+  function field(waves = [wave('1S', '3A@0.4+0.5')]): World {
+    const world = createWorld(withBonuses(FIVE, waves), 1, defs)
+    for (const [plant, x, y] of [
+      ['lancegrass', 1, 3],
+      ['lancegrass', 2, 5],
+      ['lancegrass', 3, 3],
+      ['coilvine', 1, 2],
+    ] as const)
+      step(world, [{ type: 'place', plant, x, y }])
+    step(world, [{ type: 'call' }])
+    // Until the lead stands in (1, 4) and an ant walks a cell behind it.
+    const lead = () => world.insects[0]!
+    while (lead().cell !== 4 * FURROW.cols + 1 || !world.insects.some((i) => i.cell !== lead().cell))
+      step(world, [])
+    world.events.length = 0
+    return world
+  }
+
+  it("strike: the lead's own cell, and the cell of the leaker with the most hp when that is another", () => {
+    const world = field()
+    const shield = world.insects.find((i) => i.kind === 'shield')!
+    const ant = world.insects.find((i) => i.kind === 'ant' && i.cell !== shield.cell)!
+    expect(dropCandidates(world, 'whistle', ant, world.insects)).toEqual([ant.cell, shield.cell])
+    expect(dropCandidates(world, 'whistle', shield, world.insects)).toEqual([shield.cell])
+    expect(dropCandidates(world, 'whistle', ant, [ant])).toEqual([ant.cell])
+  })
+
+  it('mud: one and three cells ahead, and the square holding the most leakers; none for an unslowable lead', () => {
+    const world = field()
+    const lead = world.insects[0]!
+    const ahead = tracePath(world.flow, world.cols, world.rows, lead.to, lead.heading)
+    const cells = dropCandidates(world, 'can', lead, world.insects)
+    expect(cells.slice(0, 2)).toEqual([ahead[1], ahead[3]])
+    const held = (cell: number) => {
+      const check = checkBonus(world, 'can', cell % world.cols, Math.floor(cell / world.cols))
+      return check.ok ? world.insects.filter((i) => check.cells.includes(i.cell)).length : 0
+    }
+    let most = 0
+    for (let c = 0; c < world.cols * world.rows; c++) most = Math.max(most, held(c))
+    expect(most).toBeGreaterThan(0)
+    expect(cells.some((cell) => held(cell) === most)).toBe(true)
+
+    const charge = createWorld(withBonuses(FIVE, [wave('1H')]), 1, defs)
+    step(charge, [{ type: 'call' }])
+    step(charge, [])
+    expect(dropCandidates(charge, 'can', charge.insects[0]!, charge.insects)).toEqual([])
+  })
+
+  it('haste: the plants reaching its next cells, at most four, nearest first, never one out of reach', () => {
+    const world = field()
+    const lead = world.insects[0]!
+    const way = walkerWay(world, lead).slice(0, 5)
+    const d2 = (x: number, y: number) => (x + 0.5 - lead.x) ** 2 + (y + 0.5 - lead.y) ** 2
+    const coil = world.plants.find((p) => p.kind === 'coilvine')!
+    const far = world.plants.find((p) => p.x === 3 && p.y === 3)!
+    // The setting proves something: the Coilvine is nearer than a plant that is chosen, and reaches nothing.
+    expect(d2(coil.x, coil.y)).toBeLessThan(d2(far.x, far.y))
+    expect(coverageOf(world, coil).some((c) => way.includes(c))).toBe(false)
+    const lances = world.plants.filter((p) => p.kind === 'lancegrass')
+    const nearest = lances.slice().sort((a, b) => d2(a.x, a.y) - d2(b.x, b.y) || a.id - b.id)
+    expect(dropCandidates(world, 'tea', lead, world.insects)).toEqual(nearest.map((p) => p.cell))
+
+    // Two more that reach: four are tried, the nearest.
+    const more = field()
+    for (const [x, y] of [
+      [2, 3],
+      [1, 5],
+    ])
+      expect(checkPlace(more, 'lancegrass', x!, y!).reason).toBeNull()
+    for (const [x, y] of [
+      [2, 3],
+      [1, 5],
+    ])
+      step(more, [{ type: 'place', plant: 'lancegrass', x: x!, y: y! }])
+    const picked = dropCandidates(more, 'tea', more.insects[0]!, more.insects)
+    expect(picked.length).toBe(4)
+    expect(picked).not.toContain(coil.cell)
+    expect(picked).not.toContain(far.cell)
+  })
+})
+
+describe('a hand-timed drop beside a purchase on the same tick (rule 5)', () => {
+  /**
+   * A corner whose mud square holds one walkable cell: a Watering Can dropped there makes mud of it, and
+   * a Bramblet planted there the same tick leaves the drop no cell, which the sim refuses ('target').
+   */
+  const POCKET: LevelDef = {
+    ...rich(FURROW, 200),
+    id: 'mud-pocket',
+    cols: 6,
+    rows: 4,
+    terrain: ['.#....', '##....', '......', '......'],
+    entrances: [{ x: 0, y: 3 }],
+    apple: { x: 5, y: 3 },
+    plants: ['bramblet'],
+    bonuses: [{ id: 'can', charges: 1 }],
+    allowRush: false,
+    waves: [wave('1A')],
+  }
+  const planted = script('pocket', [''], [{ onCall: 'B0,0' }])
+  const can = { wave: 0, t: 1, bonus: 'can' as const, x: 0, y: 0 }
+
+  it('the drop is good on the world before the step, and the purchase alone is taken', () => {
+    const world = createWorld(POCKET, 1, defs)
+    step(world, [{ type: 'call' }])
+    expect(checkBonus(world, 'can', 0, 0)).toMatchObject({ ok: true, cells: [0] })
+    expect(checkPlace(world, 'bramblet', 0, 0).reason).toBeNull()
+    step(world, [{ type: 'place', plant: 'bramblet', x: 0, y: 0 }])
+    expect(checkBonus(world, 'can', 0, 0)).toMatchObject({ ok: false, reason: 'target', cells: [] })
+  })
+
+  it('without the purchase the drop is made; a tick later it is missed, not sent', () => {
+    const alone = play(POCKET, script('none', []), { defs, drops: [can] })
+    expect([alone.drops.length, alone.dropsMissed]).toEqual([1, 0])
+    const after = play(POCKET, planted, { defs, drops: [{ ...can, t: 2 }] })
+    expect([after.drops.length, after.dropsMissed]).toEqual([0, 1])
+  })
+
+  it("a drop the same tick's purchase makes the sim refuse throws", () => {
+    expect(() => play(POCKET, planted, { defs, drops: [can] })).toThrow(/bonus rejected at tick \d+: target/)
   })
 })

@@ -73,7 +73,7 @@ describe('Damage: the totals count only hp that was there (row 120)', () => {
     const world = createWorld(lane([wave('1P')]))
     const events = run(world, 200, [place('coilvine', 4, 1), CALL])
     expect(only(events, 'hit')).toMatchObject([{ damage: 28 }])
-    expect(world.stats.damageBySource).toEqual({ plant: 8, spray: 0, fire: 0, burr: 0 })
+    expect(world.stats.damageBySource).toEqual({ plant: 8, spray: 0, fire: 0, burr: 0, strike: 0 })
     expect(world.stats.damageByPlant).toEqual([0, 0, 8, 0])
   })
 
@@ -96,7 +96,13 @@ describe('Damage: the totals count only hp that was there (row 120)', () => {
     expect(world.stats.leaks).toBeGreaterThan(0)
     expect(only(events, 'hit').length).toBeGreaterThan(10)
     // Every blow and every hp here is a whole number, so the sums are exact.
-    expect(world.stats.damageBySource).toEqual({ plant: appeared - bit, spray: 0, fire: 0, burr: 0 })
+    expect(world.stats.damageBySource).toEqual({
+      plant: appeared - bit,
+      spray: 0,
+      fire: 0,
+      burr: 0,
+      strike: 0,
+    })
     // More was thrown than landed: the events say what each blow was worth, the total what it took.
     expect(sum(only(events, 'hit').map((hit) => hit.damage))).toBeGreaterThan(appeared - bit)
   })
@@ -175,7 +181,7 @@ describe('Damage: spray and fire are booked under their own source', () => {
   it('a cloud: dps * TICK_DT a tick, under spray', () => {
     const world = walking()
     step(world, [SPRAY(under(world), 0)])
-    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 15 * TICK_DT, fire: 0, burr: 0 })
+    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 15 * TICK_DT, fire: 0, burr: 0, strike: 0 })
     expect(world.insects[0]!.hp).toBe(360 - 15 * TICK_DT)
     expect(world.stats.damageByPlant).toEqual([0, 0, 0, 0])
   })
@@ -183,7 +189,7 @@ describe('Damage: spray and fire are booked under their own source', () => {
   it('a burning cell, and the afterburn once the fire is out: both under fire', () => {
     const world = walking()
     step(world, [FIRE(under(world), 0)])
-    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 30 * TICK_DT, burr: 0 })
+    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 30 * TICK_DT, burr: 0, strike: 0 })
     // The fire burns out after its 4 seconds; the insect is still ablaze for 2 more.
     runUntil(world, (w) => w.zones.length === 0)
     const burned = world.stats.damageBySource.fire

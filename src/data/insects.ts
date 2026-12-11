@@ -1,6 +1,9 @@
 import type { InsectDef, InsectId } from '../sim/types.ts'
 
-/** The insects. Each one pressures a different part of a defence. */
+/**
+ * The insects. Each one pressures a different part of a defence. What a species can do besides walk is
+ * its `abilities` (data, never code per species); a boss gets a health bar in the HUD.
+ */
 export const INSECTS: Record<InsectId, InsectDef> = {
   ant: {
     id: 'ant',
@@ -12,6 +15,8 @@ export const INSECTS: Record<InsectId, InsectDef> = {
     bites: 1,
     armour: 0,
     size: 0.5,
+    abilities: [],
+    boss: false,
   },
   rove: {
     id: 'rove',
@@ -23,6 +28,8 @@ export const INSECTS: Record<InsectId, InsectDef> = {
     bites: 1,
     armour: 0,
     size: 0.55,
+    abilities: [],
+    boss: false,
   },
   shield: {
     id: 'shield',
@@ -34,6 +41,8 @@ export const INSECTS: Record<InsectId, InsectDef> = {
     bites: 3,
     armour: 7,
     size: 0.7,
+    abilities: [],
+    boss: false,
   },
   aphid: {
     id: 'aphid',
@@ -45,6 +54,61 @@ export const INSECTS: Record<InsectId, InsectDef> = {
     bites: 1,
     armour: 0,
     size: 0.3,
+    abilities: [],
+    boss: false,
+  },
+  leafcutter: {
+    id: 'leafcutter',
+    name: 'Leafcutter Ant',
+    blurb:
+      'Snips the marked attacker beside its trail: that plant wilts and stops fighting. Walls never wilt.',
+    hp: 60,
+    speed: 1.0,
+    bounty: 4,
+    bites: 2,
+    armour: 0,
+    size: 0.6,
+    abilities: [{ kind: 'snip', duration: 6, every: 9 }],
+    boss: false,
+  },
+  nurse: {
+    id: 'nurse',
+    name: 'Nurse Ant',
+    blurb: 'Mends the three most hurt bugs around her. Hit harder than she heals, or take her out first.',
+    hp: 50,
+    speed: 1.2,
+    bounty: 4,
+    bites: 1,
+    armour: 0,
+    size: 0.5,
+    abilities: [{ kind: 'heal', radius: 1.5, perSecond: 8, maxTargets: 3 }],
+    boss: false,
+  },
+  stink: {
+    id: 'stink',
+    name: 'Stink Bug',
+    blurb: 'Dies with a stench that wilts every attacker inside its dotted ring. Walls never wilt.',
+    hp: 70,
+    speed: 0.9,
+    bounty: 5,
+    bites: 2,
+    armour: 0,
+    size: 0.6,
+    abilities: [{ kind: 'stench', radius: 1.5, duration: 4 }],
+    boss: false,
+  },
+  rhino: {
+    id: 'rhino',
+    name: 'Rhinoceros Beetle',
+    blurb: 'Armoured, never slowed, and it charges down any straight of four cells or more.',
+    hp: 1500,
+    speed: 0.5,
+    bounty: 60,
+    bites: 10,
+    armour: 6,
+    size: 1.1,
+    abilities: [{ kind: 'unslowable' }, { kind: 'dash', minCells: 4, speed: 3 }],
+    boss: true,
   },
 }
 

@@ -35,8 +35,10 @@ export interface Cell {
 /** CHANGED: four more plants. */
 export type PlantId =
   'bramblet' | 'lancegrass' | 'coilvine' | 'gumweed' | 'scatterpod' | 'hitchburr' | 'arrowleaf' | 'duskbloom'
-export type InsectId = 'ant' | 'rove' | 'shield' | 'aphid'
-export type BonusId = 'spray' | 'fire'
+/** CHANGED: seven more insects (four in slice 2, two in slice 4, one in slice 5). */
+export type InsectId = 'ant' | 'rove' | 'shield' | 'aphid' | 'leafcutter' | 'nurse' | 'stink' | 'rhino'
+/** CHANGED: three more bonuses. */
+export type BonusId = 'spray' | 'fire' | 'can' | 'tea' | 'whistle'
 
 /**
  * NEW. How an attack picks among the insects it could hit. "Distance left" is the walking distance to
@@ -46,6 +48,15 @@ export type BonusId = 'spray' | 'fire'
  * - weakest: lowest hp left, then the smallest distance left.
  */
 export type InsectOrder = 'toughest' | 'weakest'
+
+/**
+ * NEW. How a strike picks its one target among the insects inside its radius.
+ * - nearest: the insect whose centre is nearest the centre of the drop cell (squared distance); ties go
+ *   by 'toughest' (highest maximum hp, then the smallest distance left, then the lower id). The player
+ *   aims it.
+ * It is not an InsectOrder on purpose: plants have no drop point to be near to.
+ */
+export type StrikeOrder = InsectOrder | 'nearest'
 
 /**
  * NEW. A shot may also aim at a CELL rather than an insect:
@@ -163,6 +174,32 @@ export interface PlantDef {
   tiers: PlantTier[]
 }
 
+/**
+ * NEW. What an insect can do besides walk and bite. Abilities are data: the sim has one mechanism per
+ * kind and never asks which species it is looking at. An insect has at most one ability of each kind.
+ * - unslowable: sap and mud do not slow it.
+ * - snip: whenever it is ready and an attacker stands in one of the 4 cells next to the cell it is in
+ *   (first of N, E, S, W), it wilts that plant for `duration` seconds (a plant already wilted has its
+ *   wilt renewed) and is ready again once it has entered `every` more cells. Walls are never snipped.
+ *   Because it counts cells and not seconds, the plants a snipper will cut are a function of its route:
+ *   snipTargets (index.ts) previews them exactly.
+ * - stench: when it is killed (not when it bites the apple) every attacker whose cell centre is within
+ *   `radius` cells of its centre wilts for `duration` seconds.
+ * - heal: it mends up to `maxTargets` other insects whose centre is within `radius` cells of its centre:
+ *   the most hurt first (most hp missing, then the lower id). Each regains `perSecond` hp per second, up
+ *   to its maximum. Healers never stack on one insect: they act strongest first, and an insect mended
+ *   by one healer in a tick is left alone by the others (index.ts, step d).
+ * - dash: standing at a cell centre with at least `minCells - 1` steps of its way dead ahead (a straight
+ *   of `minCells` cells counting the one it is on), it starts to dash: it moves at `speed` cells per
+ *   second instead of its own until the first cell where it has to turn. The route never changes.
+ */
+export type InsectAbility =
+  | { kind: 'unslowable' }
+  | { kind: 'snip'; duration: number; every: number }
+  | { kind: 'stench'; radius: number; duration: number }
+  | { kind: 'heal'; radius: number; perSecond: number; maxTargets: number }
+  | { kind: 'dash'; minCells: number; speed: number }
+
 export interface InsectDef {
   id: InsectId
   name: string
@@ -178,19 +215,39 @@ export interface InsectDef {
   /**
    * Subtracted from every plant hit (minimum damage 1). Spray and fire ignore it. CHANGED: so does a
    * burr; a shot's limp multiplier is applied before it.
+   * CHANGED: a strike ignores it too.
    */
   armour: number
   /** Body length in cells; drawing only. */
   size: number
+  /** NEW. See InsectAbility. Empty for the plain species. */
+  abilities: InsectAbility[]
+  /**
+   * NEW. A boss gets a health bar in the HUD, its own music and a hit-stop when it falls. The sim does
+   * not treat it differently in any way.
+   */
+  boss: boolean
 }
 
 /**
+ * CHANGED: 'mud', 'haste' and 'strike' are new kinds.
  * - cloud: a circle of `radius` cells centred on the drop cell's centre, ignoring walls. Every insect
  *   whose centre is inside takes `dps` per second for `duration` seconds. Ignores armour.
  * - burn: sets fire to the `cells` walkable cells nearest the drop cell by walking distance (breadth
  *   first from the drop cell, neighbours in N, E, S, W order, the drop cell first). Insects in a burning
  *   cell take `dps`; after leaving they stay ablaze for `ablazeDuration` seconds at `ablazeDps`.
  *   Ignores armour. Never harms plants.
+ * - mud (NEW): the walkable cells of the `size` x `size` square centred on the drop cell (size is odd)
+ *   turn to mud for `duration` seconds. Walking insects in a mud cell move at `factor` times their speed.
+ *   Mud is a slow like sap: the strongest slow applies, they never stack.
+ * - haste (NEW): dropped on a plant. It and every plant in the 8 cells around it attack `rate` times as
+ *   fast for `duration` seconds: their cooldown runs down `rate` per tick. `rate` is any number above 1
+ *   (1.5 is fine: the cooldown is only ever subtracted from). It also ENDS THE WILT of every plant it
+ *   touches, a wilted slow plant included (that one is cured, not hasted). Does nothing for walls and
+ *   for slow auras that are not wilted. Rooting is not wilt and is not ended.
+ * - strike (NEW): one blow of `damage`, ignoring armour, on one insect whose centre is within `radius`
+ *   cells of the drop cell's centre, picked by `target`. Lands at once. `damage` is a flat number (no
+ *   share of the target's hp).
  */
 export type BonusEffect =
   | { kind: 'cloud'; radius: number; duration: number; dps: number }
@@ -202,6 +259,9 @@ export type BonusEffect =
       ablazeDuration: number
       ablazeDps: number
     }
+  | { kind: 'mud'; size: number; duration: number; factor: number }
+  | { kind: 'haste'; duration: number; rate: number }
+  | { kind: 'strike'; radius: number; damage: number; target: StrikeOrder }
 
 export interface BonusDef {
   id: BonusId
@@ -473,7 +533,10 @@ export interface Plant {
   cell: number
   x: number
   y: number
-  /** Ticks until it may attack again; 0 = ready. */
+  /**
+   * Ticks until it may attack again; 0 = ready. CHANGED: it runs down `hasteRate` per tick while
+   * hasted, so it may hold a fraction while a haste whose rate is not whole runs (never below 0).
+   */
   cooldown: number
   /**
    * Ticks of rooting left. While above 0 the plant blocks but does not attack or slow. CHANGED: set by
@@ -483,6 +546,18 @@ export interface Plant {
   rooting: number
   /** Total ticks of rooting it started with (0 if it never rooted); for drawing a timer. */
   rootingTotal: number
+  /**
+   * NEW. Ticks of wilt left. While above 0 the plant blocks but does not attack or slow. Walls are
+   * never wilted. A new wilt never adds: the longer of the two remains.
+   */
+  wilt: number
+  /** NEW. Ticks of wilt it had when it was last wilted; for drawing a timer. */
+  wiltTotal: number
+  /** NEW. Ticks of haste left (Compost Tea), and the rate its cooldown runs down at meanwhile (1 = none). */
+  haste: number
+  hasteRate: number
+  /** NEW. Ticks of haste it had when it was last hasted; for drawing a timer. */
+  hasteTotal: number
   /**
    * Dew spent on this plant during the current calm: refunded in full if sold before the next call.
    * CHANGED: upgrades count (planting, growing, upgrading), and on a plant that also has earlier
@@ -527,13 +602,26 @@ export interface Insect {
   heading: Heading
   /** The cell holding its centre: `from` while progress < 0.5, otherwise `to`. */
   cell: number
-  /** Speed multiplier applied this tick (1 = not slowed). */
+  /**
+   * Speed multiplier applied this tick (1 = not slowed). CHANGED: the strongest of sap and mud; always 1
+   * on an unslowable insect.
+   */
   slow: number
   /** Ticks of ablaze damage left after leaving a burning cell. */
   ablaze: number
   /** True if it took spray / fire damage this tick; for drawing. */
   inSpray: boolean
   inFire: boolean
+  /**
+   * NEW. Id of the healer that restored some of its hp this tick, or -1 for none; for drawing (the plus
+   * marks, and the thread from that healer: each healer's threads are exactly the insects it mended, so
+   * its cap is seen). Reset to -1 at the start of step d of every battle tick. Nothing reads it across a
+   * tick and hashWorld leaves it out. The healer named may have died later in the same tick:
+   * presentation draws the thread only while that healer is listed alive.
+   */
+  healedBy: number
+  /** NEW. True while it dashes (see the dash ability). */
+  dashing: boolean
   /** NEW. Hp it loses per cell travelled because of the burr it carries; 0 = no burr. */
   burr: number
   /** NEW. Times its burr may still hop when a host dies. */
@@ -551,6 +639,11 @@ export interface Insect {
    */
   burrKind: PlantId | null
   /**
+   * NEW. Cells a snipper must still enter before it may snip again; 0 = ready. 0 and unused for an
+   * insect without the snip ability.
+   */
+  snipWait: number
+  /**
    * NEW. What brought it to 0 hp, or null while it lives. It is removed in the deaths step of that tick;
    * the one exception is a tick ended by the losing bite (index.ts, step c), after which a lost world
    * may still list insects at hp <= 0. Presentation skips insects at hp <= 0.
@@ -565,16 +658,16 @@ export interface Insect {
   walked: number
 }
 
-/** An active bonus effect on the field. */
+/** An active bonus effect on the field. CHANGED: mud is a third kind; haste and strikes leave none. */
 export interface Zone {
   id: number
   bonus: BonusId
   /** Centre of the drop cell, in grid coordinates. */
   x: number
   y: number
-  /** Cloud radius in cells; 0 for burns. */
+  /** Cloud radius in cells; 0 for burns. CHANGED: 0 for mud too. */
   radius: number
-  /** Burning cells in the order the fire spread; empty for clouds. */
+  /** Burning cells in the order the fire spread; empty for clouds. CHANGED: for mud, its cells row by row. */
   cells: number[]
   /** Ticks left, and ticks it started with. */
   ttl: number
@@ -687,6 +780,8 @@ export interface WorldStats {
    * A shot is credited to the kind that fired it, a burr (source 'burr') to Insect.burrKind.
    */
   damageByPlant: number[]
+  /** NEW. Hp healers actually restored (after the cap at maxHp). */
+  healed: number
   /** NEW. Hp the insects that bit the apple still had, summed. A finer measure of a leak than bites. */
   hpLeaked: number
   /**
@@ -884,21 +979,54 @@ export interface SellCheck {
 }
 
 /**
+ * CHANGED in meaning, not in members: in the MVP 'target' could only mean "no walkable cell to burn",
+ * which no connected level can produce; the three new effects make it an everyday refusal.
  * bonus: 'calm' = no wave is under way (bonuses are for bugs); 'cooldown' = the shared cooldown is still
- * running; 'target' = no walkable cell to burn.
+ * running; 'target' = nothing there for it to work on: no walkable cell to burn or to turn to mud; no
+ * plant on the drop cell, or no plant there or around it that would gain: none that attacks on an
+ * interval and none that is wilted (haste); no insect within the radius (strike).
  */
 export type BonusReason = 'over' | 'tray' | 'bounds' | 'calm' | 'charges' | 'cooldown' | 'target'
 
+/**
+ * CHANGED: `plants`, `cured` and `insect` are new. The shape (radius, cells, plants, cured, insect) is
+ * worked out after the reasons 'over', 'tray' and 'bounds' and before the others, so it is filled in
+ * for 'calm', 'charges', 'cooldown' and 'target' as for ok. For 'over', 'tray' and 'bounds' it is empty:
+ * radius 0, cells [], plants [], cured [], insect -1 (x and y are still the numbers asked about, plus
+ * 0.5, as today).
+ */
 export interface BonusCheck {
   ok: boolean
   reason: BonusReason | null
   /** Centre of the effect in grid coordinates (the drop cell's centre). */
   x: number
   y: number
-  /** Cloud radius in cells (0 for burns). */
+  /** Cloud radius in cells (0 for burns). CHANGED: also a strike's radius; 0 for mud and haste. */
   radius: number
-  /** Cells that would burn, in spreading order (empty for clouds). */
+  /**
+   * CHANGED: more than burning cells now.
+   * Cells it would affect: the cells that would burn, in spreading order; the cells that would turn to
+   * mud, row by row; the cells of the plants a haste would help, the plant on the drop cell first when
+   * it is one of them (the drop cell itself is not listed when its plant gains nothing: the drop point
+   * is x, y). Empty for clouds and strikes.
+   */
   cells: number[]
+  /**
+   * NEW. Ids of the plants a haste would help, in the order of `cells` (empty for the other kinds):
+   * every plant on the drop cell or around it that attacks on an interval (hasted, and cured if it is
+   * wilted), and every other attacker there that is wilted (a slow plant: cured only).
+   */
+  plants: number[]
+  /**
+   * NEW. Haste only: the ids among `plants` that are wilted right now and would be cured, so the ghost
+   * can show the wilt lifting. Empty otherwise.
+   */
+  cured: number[]
+  /**
+   * NEW. Id of the insect a strike would hit right now, or -1 (always -1 for the other kinds). The
+   * shell rings it while the bonus is aimed, so the player sees who the bird will take.
+   */
+  insect: number
 }
 
 /** call: 'fighting' = a wave is under way and rushing is not possible (not allowed, still spawning, or no wave left). */
@@ -939,7 +1067,7 @@ export interface DareStatus {
 // ---------------------------------------------------------------------------------------------------
 
 /** CHANGED: 'burr' is new. The order of the members is the order hashWorld mixes stats.damageBySource in. */
-export type DamageSource = 'plant' | 'spray' | 'fire' | 'burr'
+export type DamageSource = 'plant' | 'spray' | 'fire' | 'burr' | 'strike'
 
 /** CHANGED: new events, and 'attack', 'hit', 'spawned' and 'bonusUsed' gained fields (each says which). */
 export type SimEvent =
@@ -1058,10 +1186,42 @@ export type SimEvent =
       source: DamageSource
     }
   | { type: 'bite'; insect: number; kind: InsectId; bites: number; bitesLeft: number }
+  /** NEW. `plant` wilted for `ticks` (snipped by `insect`, or caught in the stench of dead `insect`). */
+  | { type: 'wilted'; plant: number; cell: number; ticks: number; cause: 'snip' | 'stench'; insect: number }
+  /** NEW. A dying insect let off its stench at (x, y). `plants` are the ones it wilted (may be empty). */
+  | { type: 'stench'; insect: number; x: number; y: number; radius: number; plants: number[] }
+  /** NEW. An insect began to dash from (x, y) down a straight of `cells` cells. */
+  | { type: 'dashStarted'; insect: number; x: number; y: number; heading: Heading; cells: number }
+  /**
+   * NEW. Its dash ended at (x, y): it has to turn. No event when it dies or bites while dashing, and none
+   * when the level ends: presentation ends a dash effect on 'died', 'bite', 'won' and 'lost' as well.
+   */
+  | { type: 'dashEnded'; insect: number; x: number; y: number }
   | { type: 'waveStarted'; wave: number; rush: boolean; bonus: number }
   /** The last insect of `wave` is gone. `bonus` dew was paid, `jar` was added to the jar. */
   | { type: 'waveCleared'; wave: number; bonus: number; jar: number }
-  | { type: 'bonusUsed'; bonus: BonusId; zone: number; x: number; y: number; radius: number; cells: number[] }
+  /**
+   * CHANGED: `zone` is -1 for a bonus that leaves no zone (haste, strike); `cells` also lists mud cells
+   * and the cells of the plants a haste helped (as BonusCheck.cells); `plants` and `cured` are new (as
+   * BonusCheck.plants and BonusCheck.cured: the plants helped, and those among them whose wilt ended).
+   */
+  | {
+      type: 'bonusUsed'
+      bonus: BonusId
+      zone: number
+      x: number
+      y: number
+      radius: number
+      cells: number[]
+      plants: number[]
+      cured: number[]
+    }
+  /**
+   * NEW. A strike bonus hit `insect` at (x, y) for `damage`. Follows its 'bonusUsed'. `damage` is the
+   * effect's damage as written (250): like `hit.damage` it is what the blow dealt, not capped by the hp
+   * the insect had left (stats.damageBySource counts only that).
+   */
+  | { type: 'strike'; bonus: BonusId; insect: number; kind: InsectId; x: number; y: number; damage: number }
   /** The jar filled and became one charge of `bonus`. */
   | { type: 'chargeGained'; bonus: BonusId }
   /** A command was refused. `reason` is one of the *Reason strings above. */

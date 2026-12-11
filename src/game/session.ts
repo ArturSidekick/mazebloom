@@ -8,11 +8,11 @@
 import type { AudioEngine } from '../audio/types.ts'
 import type { Armed, Renderer } from '../render/types.ts'
 import { TICK_DT } from '../sim/constants.ts'
-import { createWorld, plantById, step } from '../sim/index.ts'
-import type { Command, GameDefs, LevelDef, SimEvent, World } from '../sim/types.ts'
+import { createWorld, plantAtCell, plantById, step } from '../sim/index.ts'
+import type { BonusEffect, Command, GameDefs, LevelDef, SimEvent, World } from '../sim/types.ts'
 import type { PlayingHud } from '../ui/types.ts'
 import { advanceClock, createClock, type Clock } from './clock.ts'
-import { reasonText } from './reasons.ts'
+import { bonusReasonText, reasonText } from './reasons.ts'
 import {
   activeStep,
   createTutorial,
@@ -108,6 +108,14 @@ export interface Session {
   advance(ticks: number): number
 }
 
+type BonusCommand = Extract<Command, { type: 'bonus' }>
+
+/** A bonus drop handed to step(), and whether a plant stood on its cell when it was sent. */
+interface Drop {
+  command: BonusCommand
+  onPlant: boolean
+}
+
 export function createSession(level: LevelDef, options: SessionOptions, deps: SessionDeps): Session {
   const world = createWorld(level, options.seed, options.defs)
   const clock = createClock()
@@ -128,6 +136,14 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
   let hitStop = 0
   /** Times (session seconds) at which a dew sound is due, soonest first. */
   const dewDue: number[] = []
+  /**
+   * The bonus drops handed to step() whose answer has not been read yet, in the order they were sent.
+   * A `rejected` event names no bonus, and a refusal for its target is worded per effect: each answer
+   * (bonusUsed or rejected) takes the first drop it fits. Emptied at every flush, which reads them all.
+   * `onPlant` is read when the drop is sent, before its tick, because a haste refused there is worded
+   * by whether it had a plant to land on, and a plant placed later in a batch must not change that.
+   */
+  let drops: Drop[] = []
 
   deps.renderer.reset(world)
   if (tutorial && steps) updateTutorial(tutorial, steps, world, { armed, selected }, 0)
@@ -138,14 +154,35 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
     toastLeft = TOAST_SECONDS
   }
 
+  function plantOn(drop: BonusCommand): boolean {
+    return plantAtCell(world, drop.x, drop.y) !== null
+  }
+
   function over(): boolean {
     return world.phase === 'won' || world.phase === 'lost'
+  }
+
+  /** The drop a bonus answer is about, taken off the list, with its effect; null if unknown. */
+  function answeredDrop(
+    fits: (drop: BonusCommand) => boolean,
+  ): { effect: BonusEffect['kind'] | null; onPlant: boolean } | null {
+    const index = drops.findIndex((drop) => fits(drop.command))
+    if (index < 0) return null
+    const drop = drops[index]!
+    drops.splice(index, 1)
+    const { bonus } = drop.command
+    const effect = Object.hasOwn(world.defs.bonuses, bonus) ? world.defs.bonuses[bonus].effect.kind : null
+    return { effect, onPlant: drop.onPlant }
   }
 
   function react(e: SimEvent): void {
     switch (e.type) {
       case 'rejected': {
-        const text = reasonText(e.command, e.reason)
+        const drop = e.command === 'bonus' ? answeredDrop((d) => d.x === e.x && d.y === e.y) : null
+        const text =
+          e.command === 'bonus'
+            ? bonusReasonText(e.reason, drop?.effect ?? null, drop?.onPlant)
+            : reasonText(e.command, e.reason)
         if (text) say(text, 'warn')
         break
       }
@@ -160,6 +197,7 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
         if (e.plant === selected) selected = -1
         break
       case 'bonusUsed':
+        answeredDrop((drop) => drop.bonus === e.bonus)
         // one drop per pick-up; a refused drop keeps it in hand for another try
         if (armed?.kind === 'bonus' && armed.bonus === e.bonus) armed = null
         break
@@ -191,6 +229,7 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
       for (const e of events) react(e)
       events.length = 0
     }
+    drops = []
     if (selected >= 0 && !plantById(world, selected)) selected = -1
     // always read, so a stop asked for under reduced motion does not wait for the setting to change
     const stop = deps.renderer.takeHitStop()
@@ -199,7 +238,11 @@ export function createSession(level: LevelDef, options: SessionOptions, deps: Se
 
   function tick(dt: number): void {
     const commands = queue
-    if (commands.length > 0) queue = []
+    if (commands.length > 0) {
+      queue = []
+      for (const command of commands)
+        if (command.type === 'bonus') drops.push({ command, onPlant: plantOn(command) })
+    }
     step(world, commands)
     if (tutorial && steps) updateTutorial(tutorial, steps, world, { armed, selected }, dt)
   }

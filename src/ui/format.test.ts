@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AIM_TEXT,
+  aimText,
   bonusAria,
+  BOSS_LEVEL_TEXT,
+  bossAria,
+  bossBarTraits,
+  bossesMoreLabel,
+  bossesMoreText,
+  bossHealthText,
+  bossName,
+  bossPercent,
+  bossPlace,
+  bossValueText,
   bugsLeftLabel,
   callAria,
   callTitle,
@@ -17,6 +29,7 @@ import {
   goalsAria,
   groupChips,
   growAria,
+  hintStrip,
   MIN_NAME_FIT,
   areaAria,
   areaKicker,
@@ -49,6 +62,7 @@ import {
   starsAria,
   starsEarned,
   statAria,
+  stripFit,
   VOLUME_STEP,
   volumeText,
   volumeValue,
@@ -67,11 +81,23 @@ import {
   statusSeconds,
   tierPips,
   tierText,
+  TRAIT_LABELS,
   upgradeAria,
   whereAria,
   type ChipSizes,
 } from './format.ts'
-import type { Goals, LevelCard, StarResult, TrayBonus, TrayPlant, UpgradeInfo, WaveChip } from './types.ts'
+import type {
+  BossBar,
+  Goals,
+  InsectTrait,
+  LevelCard,
+  PlayingHud,
+  StarResult,
+  TrayBonus,
+  TrayPlant,
+  UpgradeInfo,
+  WaveChip,
+} from './types.ts'
 
 const ants = (count: number, entrance: number, size = 0.5): WaveChip => ({
   insect: 'ant',
@@ -392,6 +418,7 @@ describe('accessible names', () => {
     usable: true,
     hotkey: 'Q',
     fresh: false,
+    aim: 'field',
     breaksDare: false,
   }
 
@@ -566,6 +593,7 @@ describe('level cards', () => {
     bestBites: 17,
     maxBites: 20,
     arrivals: [],
+    boss: false,
   }
 
   it('heads a card with its label, or its number where it has none', () => {
@@ -609,6 +637,14 @@ describe('level cards', () => {
 
   it('says which level the menu points at', () => {
     expect(levelAria(card, '', true)).toMatch(/ Up next\.$/)
+  })
+
+  it('says in words that a boss walks on a level, open or locked', () => {
+    expect(levelAria(card)).not.toContain(BOSS_LEVEL_TEXT)
+    expect(levelAria({ ...card, boss: true })).toContain(`Two trails. ${BOSS_LEVEL_TEXT}.`)
+    expect(levelAria({ ...card, boss: true, unlocked: false, lockNote: 'Win 1-1 first' })).toContain(
+      BOSS_LEVEL_TEXT,
+    )
     expect(menuFocusKey({ focus: 'rockery', focusArea: null })).toBe('level:rockery')
     expect(menuFocusKey({ focus: null, focusArea: 2 })).toBe('area:2')
     expect(menuFocusKey({ focus: null, focusArea: null })).toBe('')
@@ -810,5 +846,160 @@ describe('fitScale: a name too wide for its box is drawn smaller, never under th
     expect(fitScale(0, 0)).toBe(1)
     expect(fitScale(80, 0)).toBe(1)
     expect(fitScale(Number.NaN, 74)).toBe(1)
+  })
+})
+
+describe('trait badges: a word for every trait', () => {
+  it('words each of the seven traits, every word its own', () => {
+    const traits: InsectTrait[] = ['armoured', 'boss', 'unslowable', 'snips', 'stench', 'heals', 'dashes']
+    expect(Object.keys(TRAIT_LABELS).sort()).toEqual([...traits].sort())
+    const words = traits.map((t) => TRAIT_LABELS[t])
+    expect(words.every((w) => w.trim() !== '')).toBe(true)
+    expect(new Set(words).size).toBe(words.length)
+  })
+
+  it('reads a wave group with every trait it has', () => {
+    const chip: WaveChip = {
+      insect: 'rhino',
+      name: 'Rhinoceros Beetle',
+      size: 1,
+      count: 1,
+      entrance: 2,
+      traits: ['boss', 'unslowable', 'dashes'],
+      fresh: true,
+    }
+    expect(chipLabel(chip)).toBe('1 Rhinoceros Beetle (boss, never slowed, charges) from burrow 2, new')
+  })
+})
+
+describe('the aim of a bonus: what the description strip says it must be dropped on', () => {
+  const held = (aim: TrayBonus['aim'], armed = true): Pick<TrayBonus, 'armed' | 'aim'> => ({ aim, armed })
+
+  it('says nothing for a bonus that may land anywhere', () => {
+    expect(AIM_TEXT.field).toBe('')
+    expect(aimText([held('field')])).toBe('')
+  })
+
+  it('names a plant or a bug for a bonus that must land on one, in words', () => {
+    expect(aimText([held('field', false), held('plant')])).toBe(AIM_TEXT.plant)
+    expect(aimText([held('insect')])).toBe(AIM_TEXT.insect)
+    expect(AIM_TEXT.plant).toMatch(/plant/)
+    expect(AIM_TEXT.insect).toMatch(/bug/)
+  })
+
+  it('says nothing while no bonus is in hand (a plant is, or nothing)', () => {
+    expect(aimText([held('plant', false), held('insect', false)])).toBe('')
+    expect(aimText([])).toBe('')
+  })
+
+  // Found in review: the contract's comment on PlayingHud.hint can be read as the shell saying the aim
+  // first, in the hint's text. The strip then said it twice, and the blurb lost its second line.
+  it('is said once, beside the name, also when the hint says it first in its text', () => {
+    const blurb = 'Wakes one plant up for a while.'
+    const title = 'Compost Tea'
+    const plain = { kind: 'hint', title, aim: AIM_TEXT.plant, text: blurb }
+    for (const text of [
+      blurb,
+      `${AIM_TEXT.plant}. ${blurb}`,
+      `${AIM_TEXT.plant}.${blurb}`,
+      `${AIM_TEXT.plant}: ${blurb}`,
+      ` ${AIM_TEXT.plant.toLowerCase()} ${blurb}`,
+    ]) {
+      expect(hintStrip({ title, text }, [held('plant')]), text).toEqual(plain)
+    }
+    expect(
+      hintStrip({ title: 'Bird Whistle', text: `${AIM_TEXT.insect}. ${blurb}` }, [held('insect')]),
+    ).toEqual({ kind: 'hint', title: 'Bird Whistle', aim: AIM_TEXT.insect, text: blurb })
+  })
+
+  it('leaves a text alone that only starts like the aim words, or whose bonus is not in hand', () => {
+    const text = `${AIM_TEXT.plant}s grow. Then they bloom.`
+    expect(hintStrip({ title: 'X', text }, [held('plant')]).text).toBe(text)
+    const said = `${AIM_TEXT.plant}. A cup.`
+    expect(hintStrip({ title: 'X', text: said }, [held('plant', false)])).toEqual({
+      kind: 'hint',
+      title: 'X',
+      aim: '',
+      text: said,
+    })
+    expect(hintStrip({ title: 'X', text: said }, [held('field')]).text).toBe(said)
+  })
+})
+
+describe('the rush strip: where the boss bars lie on the top edge of the Call button', () => {
+  // in CSS pixels from the button's top edge: `above` is where the tray's row above it ends (negative:
+  // above the edge), `title` where its title starts
+  it('straddles the edge at its full height when the gap above the button allows', () => {
+    expect(stripFit(-8, 18)).toEqual({ top: -6, height: 14 })
+    expect(stripFit(-Infinity, 18)).toEqual({ top: -6, height: 14 })
+  })
+
+  it('is the small strip in the 6 px gaps of a crowded tray, as before', () => {
+    expect(stripFit(-6, 6)).toEqual({ top: -5, height: 10 })
+  })
+
+  // Found in review: on a phone on its side 360 px high the bonus cards end 2.9 px inside the button's
+  // edge, and the strip at -6 lay 8.9 px over them. It moves down, under the cards and over the title.
+  it('moves inside the edge, clear of the cards and of the title, when the cards come down to the button', () => {
+    const fit = stripFit(2.9, 14)
+    expect(fit.height).toBe(10)
+    expect(fit.top).toBeGreaterThanOrEqual(2.9)
+    expect(fit.top + fit.height).toBeLessThanOrEqual(14)
+  })
+
+  it('keeps clear of the title when nothing can clear both', () => {
+    const fit = stripFit(38.9, 14)
+    expect(fit.height).toBe(10)
+    expect(fit.top + fit.height).toBeLessThanOrEqual(14)
+  })
+})
+
+describe('boss bars', () => {
+  const bar: BossBar = {
+    insectId: 7,
+    kind: 'rhino',
+    name: 'Rhinoceros Beetle',
+    hp: 0.6,
+    traits: ['boss', 'unslowable', 'dashes'],
+    state: 'Charging',
+  }
+  const hud = (kind: PlayingHud['call']['kind'], bosses: BossBar[]) => ({
+    call: { kind, enabled: kind === 'rush', bonus: 15, breaksDare: false },
+    bosses,
+  })
+
+  it('stand in the slab while the wave is fought, as a strip while a rush is on offer, else nowhere', () => {
+    expect(bossPlace(hud('fighting', [bar]))).toBe('slab')
+    expect(bossPlace(hud('rush', [bar]))).toBe('strip')
+    expect(bossPlace(hud('call', [bar]))).toBeNull()
+    expect(bossPlace(hud('over', [bar]))).toBeNull()
+    expect(bossPlace(hud('fighting', []))).toBeNull()
+  })
+
+  it('read a living boss as at least 1% and a whole percent', () => {
+    expect(bossPercent(0.6)).toBe(60)
+    expect(bossPercent(0.001)).toBe(1)
+    expect(bossPercent(0)).toBe(0)
+    expect(bossPercent(1.2)).toBe(100)
+    expect(bossHealthText(0.456)).toBe('46% health')
+  })
+
+  it('draw every trait but boss beside the name: the bar says that already', () => {
+    expect(bossBarTraits(bar.traits)).toEqual(['unslowable', 'dashes'])
+    expect(bossBarTraits(['boss'])).toEqual([])
+  })
+
+  it('are named by name and traits, and read their health and state', () => {
+    expect(bossName(bar)).toBe('Rhinoceros Beetle (boss, never slowed, charges)')
+    expect(bossValueText(bar)).toBe('60% health, charging')
+    expect(bossValueText({ ...bar, state: '' })).toBe('60% health')
+    expect(bossAria(bar)).toBe('Rhinoceros Beetle (boss, never slowed, charges), 60% health, charging')
+  })
+
+  it('count the bosses beyond the two bars as "+N", and in words', () => {
+    expect(bossesMoreText(0)).toBe('')
+    expect(bossesMoreText(2)).toBe('+2')
+    expect(bossesMoreLabel(1)).toBe('1 more boss')
+    expect(bossesMoreLabel(3)).toBe('3 more bosses')
   })
 })

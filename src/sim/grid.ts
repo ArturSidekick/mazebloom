@@ -285,3 +285,41 @@ export function flowIfBlocked(
   walkable[cell] = before
   return flow
 }
+
+/**
+ * The straights of `route` a dasher walking it dashes: index ranges into `route`, first and last cell of
+ * each maximal run of cells in one row or column that is at least `minCells` cells long.
+ *
+ * Two runs share their corner cell: it is the last cell of one straight and the first of the next, as
+ * the dash test at that centre ends one dash and may start the next. A straight may end on the apple.
+ * Two cells of `route` that are not neighbours (no route the sim traces has them) end a straight. Pure.
+ */
+export function dashRuns(
+  route: readonly number[],
+  cols: number,
+  minCells: number,
+): { from: number; to: number }[] {
+  const runs: { from: number; to: number }[] = []
+  if (route.length < 2) return runs
+  let start = 0
+  let along = stepHeading(cols, route[0]!, route[1]!)
+  for (let i = 1; i < route.length; i++) {
+    const next = i + 1 < route.length ? stepHeading(cols, route[i]!, route[i + 1]!) : -1
+    if (next === along && next >= 0) continue
+    if (along >= 0 && i - start + 1 >= minCells) runs.push({ from: start, to: i })
+    start = i
+    along = next
+  }
+  return runs
+}
+
+/** The heading of one step from cell `a` to its neighbour `b`, or -1 when they are no neighbours. */
+function stepHeading(cols: number, a: number, b: number): Heading | -1 {
+  const d = b - a
+  if (d === -cols) return 0
+  if (d === cols) return 2
+  // A step east or west stays in its row.
+  if (d === 1) return b % cols === 0 ? -1 : 1
+  if (d === -1) return a % cols === 0 ? -1 : 3
+  return -1
+}

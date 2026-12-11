@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Command } from '../sim/types.ts'
 import {
+  BONUS_TARGET,
+  bonusReasonText,
   FINAL_NOTE,
   growNote,
+  HASTE_NO_GAIN,
   KNOWN_REASONS,
   reasonText,
   SELL_NOTE_FULL,
@@ -82,6 +85,41 @@ describe('reasonText', () => {
     expect(reasonText('upgrade', 'notWall')).toBeNull()
     expect(reasonText('nonsense' as Command['type'], 'dew')).toBeNull()
     expect(reasonText('toString' as Command['type'], 'dew')).toBeNull()
+  })
+})
+
+describe('bonusReasonText (a bonus refused for its target, per effect)', () => {
+  it('a haste asks for a plant, a strike finds no bug in reach, a burn or mud finds no ground', () => {
+    expect(bonusReasonText('target', 'haste')).toBe('Drop it on a plant')
+    expect(bonusReasonText('target', 'strike')).toBe('No bug in reach')
+    expect(bonusReasonText('target', 'burn')).toBe("Can't drop it there")
+    expect(bonusReasonText('target', 'mud')).toBe("Can't drop it there")
+  })
+
+  it('a haste dropped on a plant that nothing around can use says so, not to drop it on a plant', () => {
+    expect(bonusReasonText('target', 'haste', true)).toBe(HASTE_NO_GAIN)
+    expect(HASTE_NO_GAIN).not.toBe(BONUS_TARGET.haste)
+    expectPlain(HASTE_NO_GAIN, 6)
+    // only a haste's words depend on what stood on the cell
+    for (const kind of ['cloud', 'burn', 'mud', 'strike'] as const)
+      expect(bonusReasonText('target', kind, true), kind).toBe(BONUS_TARGET[kind])
+    expect(bonusReasonText('cooldown', 'haste', true)).toBe(reasonText('bonus', 'cooldown'))
+  })
+
+  it('words every other reason as reasonText does, and a target of an unknown bonus too', () => {
+    for (const reason of [...KNOWN_REASONS.bonus, 'over', 'moon']) {
+      expect(bonusReasonText(reason, 'haste'), reason).toBe(
+        reason === 'target' ? 'Drop it on a plant' : reasonText('bonus', reason),
+      )
+    }
+    expect(bonusReasonText('target', null)).toBe(reasonText('bonus', 'target'))
+  })
+
+  it('are short plain sentences', () => {
+    for (const [kind, text] of Object.entries(BONUS_TARGET)) {
+      expect(text, kind).toBeTruthy()
+      expectPlain(text, 6)
+    }
   })
 })
 

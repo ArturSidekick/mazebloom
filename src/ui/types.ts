@@ -41,6 +41,12 @@
  *   chip for the burrows left out. Chips are drawings on a button and NEVER tap targets: a button
  *   cannot hold buttons, and a tap there calls the wave. Everything the slab leaves out is on the pause
  *   sheet (see Screen 'paused'): every group, one row each, with its labelled traits.
+ * - Boss bars take no room of their own: they sit in the Call button's slab while it reads 'fighting'
+ *   (it does nothing then) and shrink to a strip along its top edge while a rush is on offer. Two bars
+ *   at most; more bosses show as "+N" (PlayingHud.bossesMore). In the slab a bar is the boss's icon,
+ *   its name and the bar; on a narrow viewport the traits and the state word are left out. As a strip
+ *   it is the bar alone with the icon at its head. Boss bars are not tap targets either (the pause
+ *   sheet lists the bosses alive, with traits and state).
  * - The selection is a floating panel beside the plant on wide screens, with everything SelectionInfo
  *   holds. On narrow viewports it is a sheet docked in place of the tray's plant rows (bonuses and Call
  *   stay): THE SAME BOX, never taller, so it never covers the plant, its coverage or a field row. It
@@ -77,8 +83,9 @@ import type { BonusId, Dare, FeatureId, InsectId, Phase, PlantId } from '../sim/
 /**
  * NEW. What an insect can do, as a badge: an icon with a text label, never a colour alone. The shell
  * derives them from InsectDef: armour > 0 gives 'armoured'.
+ * From slice 2 also `boss`, and one per ability kind.
  */
-export type InsectTrait = 'armoured'
+export type InsectTrait = 'armoured' | 'boss' | 'unslowable' | 'snips' | 'stench' | 'heals' | 'dashes'
 
 /** NEW. The three stars of a level, in their fixed order. */
 export interface StarSet {
@@ -144,6 +151,12 @@ export interface TrayBonus {
   /** NEW. The "new" mark, by the one rule stated at TrayPlant.fresh (its key unseen when the attempt started). */
   fresh: boolean
   /**
+   * NEW. What it must be dropped on, for the description strip: anywhere on the field (spray, fire,
+   * watering can), a plant (compost tea), or near an insect (bird whistle: it takes the insect nearest
+   * the spot, and the field rings that insect while the bonus is aimed).
+   */
+  aim: 'field' | 'plant' | 'insect'
+  /**
    * NEW. True when one more drop of it would break the Dare: the slot wears the cracked-star mark. From
    * sim.wouldBreakDare(world, { type: 'bonus', bonus, x: -1, y: -1 }), which looks at neither the cell
    * nor the phase, the charges or the cooldown: on a "without Bug Spray" level the slot wears the mark
@@ -188,7 +201,7 @@ export interface StatLine {
 
 /** NEW. Something holding the selected plant back or pushing it on, with the seconds left. */
 export interface PlantStatus {
-  kind: 'rooting'
+  kind: 'rooting' | 'wilted' | 'hasted'
   /** "Rooting". */
   label: string
   seconds: number
@@ -319,6 +332,25 @@ export type UiTarget =
 // ---------------------------------------------------------------------------------------------------
 
 /**
+ * NEW. The health bar of a boss on the field. It lives in the Call button's slab (see the layout
+ * budget) and is not a tap target there; the pause sheet lists the bosses alive. With a mouse or the
+ * keyboard, pointing at a bar rings the boss on the field: the HUD reports it with
+ * HudHandlers.markBoss and the shell sets ViewState.markedInsect. A desktop extra.
+ */
+export interface BossBar {
+  /** Id of the insect; a new id is a new bar (animate it in). */
+  insectId: number
+  kind: InsectId
+  name: string
+  /** Health left, 0..1, as a share of this insect's own maximum (Insect.maxHp). */
+  hp: number
+  /** Shown with their labels on the pause sheet; in the slab only on wide screens, as glyphs. */
+  traits: InsectTrait[]
+  /** A short state word to show beside the name ("Charging"), or ''. Left out of the slab on a narrow viewport. */
+  state: string
+}
+
+/**
  * NEW. The two stars still to play for, shown in the top bar as two star glyphs with a short counter.
  * null until the 'stars' card has been seen (so never during a first run, whose tutorial must not be
  * argued with by a goal the player has not been told about).
@@ -394,8 +426,14 @@ export interface PlayingHud {
    * NEW. The description strip (see the layout budget), or null. The shell sets it while a tray item is
    * in hand and no ghost of it is on the field: `title` is the item's name and role ("Lancegrass,
    * Piercer"; a bonus has no role: "Bug Spray"), `text` its blurb.
+   * From slice 2 a bonus that must be dropped on a plant or near an insect says so first ("Drop it on
+   * a plant.").
    */
   hint: { title: string; text: string } | null
+  /** NEW. The first two bosses alive, oldest first; usually none. */
+  bosses: BossBar[]
+  /** NEW. Bosses alive beyond those two (rushed boss waves): shown as "+N". */
+  bossesMore: number
   /**
    * NEW. null until the 'stars' card has been seen (see Goals): until save.seen holds 'feature:stars',
    * on a practice level as on a campaign level. Also null on a level without a Dare (a test level;
@@ -480,6 +518,8 @@ export interface LevelCard {
   maxBites: number
   /** NEW. What the level introduces, as small icons on the card. */
   arrivals: IconRef[]
+  /** NEW. True when a boss walks on this level. */
+  boss: boolean
 }
 
 /** NEW. One of the areas on the level select. */
@@ -653,6 +693,7 @@ export interface MenuView {
  * - guide: the Field guide. `over` says what is behind it and where "back" leads; `hud` is the field
  *   behind it when it was opened from the pause sheet, else null.
  * - settings: `over` and `hud` as for the guide.
+ * The pause sheet also lists the bosses alive, one row per BossBar (traits with labels, state).
  */
 export type Screen =
   | ({ screen: 'menu' } & MenuView)
@@ -704,6 +745,13 @@ export interface HudHandlers {
    * whenever a plant with an upgrade on offer is selected, hover or not.
    */
   previewUpgrade(plantId: number | null): void
+  /**
+   * NEW. The pointer is over the bar of this boss, or the keyboard focus is on it (null: it left). The
+   * shell rings that insect on the field (ViewState.markedInsect) for as long. Like previewUpgrade it
+   * is a desktop extra and never a tap: a bar is not a tap target, and a touch never reports it. The
+   * shell drops the mark by itself when the boss dies or the level ends.
+   */
+  markBoss(insectId: number | null): void
   /**
    * The sell button was pressed, whichever word it wears. The shell sends the one `sell` command; the
    * sim undoes this calm's spending or sells the plant (SelectionInfo.sell.undo says which it will be).

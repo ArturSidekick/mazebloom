@@ -17,7 +17,16 @@ import {
   validateDefs,
 } from './index.ts'
 import { createWorld, drawLevel, only, run, runUntil } from './testkit.ts'
-import type { BonusEffect, Command, GameDefs, LevelDef, PlantAttack, PlantTier, RulesDef } from './types.ts'
+import type {
+  BonusEffect,
+  Command,
+  GameDefs,
+  InsectAbility,
+  LevelDef,
+  PlantAttack,
+  PlantTier,
+  RulesDef,
+} from './types.ts'
 
 const RULES: RulesDef = {
   sellRefund: 0.5,
@@ -203,6 +212,22 @@ const sting = (defs: GameDefs, tier = 1) => tiers(defs, 'duskbloom')[tier - 1]!.
 const burr = (defs: GameDefs, tier = 1) => tiers(defs, 'hitchburr')[tier - 1]!.attack as Burr
 const cloud = (defs: GameDefs) => defs.bonuses.spray.effect as Cloud
 const burn = (defs: GameDefs) => defs.bonuses.fire.effect as Burn
+type Mud = Extract<BonusEffect, { kind: 'mud' }>
+type Haste = Extract<BonusEffect, { kind: 'haste' }>
+type Strike = Extract<BonusEffect, { kind: 'strike' }>
+const mud = (defs: GameDefs) => defs.bonuses.can.effect as Mud
+const haste = (defs: GameDefs) => defs.bonuses.tea.effect as Haste
+const strike = (defs: GameDefs) => defs.bonuses.whistle.effect as Strike
+/** The one ability of that kind of the species of TEST_DEFS that has it. */
+const has = <K extends InsectAbility['kind']>(
+  defs: GameDefs,
+  kind: K,
+): Extract<InsectAbility, { kind: K }> => {
+  const holder = { snip: 'leafcutter', stench: 'stink', heal: 'nurse', dash: 'rhino', unslowable: 'rhino' }[
+    kind
+  ] as keyof GameDefs['insects']
+  return defs.insects[holder].abilities.find((a) => a.kind === kind) as Extract<InsectAbility, { kind: K }>
+}
 
 /** validateDefs on a copy of TEST_DEFS changed in one place. */
 function refusals(change: (defs: GameDefs) => void): string[] {
@@ -389,6 +414,11 @@ describe('validateDefs', () => {
     ['an insect with no hp', (d) => (d.insects.ant.hp = 0), /insect "ant": hp 0/],
     ['an insect that does not move', (d) => (d.insects.rove.speed = 0), /insect "rove": speed 0/],
     ['an insect that moves backwards', (d) => (d.insects.rove.speed = -1), /insect "rove": speed -1/],
+    [
+      'an insect of half a cell a tick: a snipper would leave its burrow cell before it looked',
+      (d) => (d.insects.rove.speed = 30),
+      /insect "rove": speed 30 is not below 30 cells a second/,
+    ],
     ['bites that are not whole', (d) => (d.insects.shield.bites = 1.5), /insect "shield": bites 1\.5/],
     ['negative bites', (d) => (d.insects.aphid.bites = -1), /insect "aphid": bites -1/],
     [
@@ -398,6 +428,60 @@ describe('validateDefs', () => {
     ],
     ['a negative bounty', (d) => (d.insects.ant.bounty = -2), /insect "ant": bounty -2/],
     ['negative armour', (d) => (d.insects.shield.armour = -6), /insect "shield": armour -6/],
+    // Abilities.
+    [
+      'two abilities of one kind',
+      (d) => d.insects.rhino.abilities.push({ kind: 'unslowable' }),
+      /insect "rhino" has two abilities of the kind "unslowable"/,
+    ],
+    [
+      'two snips of one kind, whatever their numbers',
+      (d) => d.insects.leafcutter.abilities.push({ kind: 'snip', duration: 2, every: 3 }),
+      /insect "leafcutter" has two abilities of the kind "snip"/,
+    ],
+    ['a snip that is ready again after no cell', (d) => (has(d, 'snip').every = 0), /snip every 0/],
+    ['a snip counted in half cells', (d) => (has(d, 'snip').every = 4.5), /snip every 4\.5/],
+    ['a snip that wilts for no time', (d) => (has(d, 'snip').duration = 0), /snip duration 0/],
+    ['a snip that wilts above 600 seconds', (d) => (has(d, 'snip').duration = 601), /snip duration 601/],
+    ['a stench of no radius', (d) => (has(d, 'stench').radius = 0), /"stink": stench radius 0/],
+    ['a stench that wilts for no time', (d) => (has(d, 'stench').duration = -1), /stench duration -1/],
+    ['a heal of no radius', (d) => (has(d, 'heal').radius = -1), /"nurse": heal radius -1/],
+    ['a heal that mends nothing', (d) => (has(d, 'heal').perSecond = 0), /heal perSecond 0/],
+    ['a healer that mends nobody', (d) => (has(d, 'heal').maxTargets = 0), /heal maxTargets 0/],
+    ['a healer with a cap that is not whole', (d) => (has(d, 'heal').maxTargets = 2.5), /maxTargets 2\.5/],
+    [
+      'a healer that mends more than 99',
+      (d) => (has(d, 'heal').maxTargets = 100),
+      /maxTargets 100 is above 99/,
+    ],
+    ['a dash down a straight of one cell', (d) => (has(d, 'dash').minCells = 1), /dash minCells 1/],
+    ['a dash straight that is not whole', (d) => (has(d, 'dash').minCells = 3.5), /dash minCells 3\.5/],
+    ['a dash that stands still', (d) => (has(d, 'dash').speed = 0), /"rhino": dash speed 0/],
+    [
+      'a dash of half a cell a tick',
+      (d) => (has(d, 'dash').speed = 30),
+      /"rhino": dash speed 30 is not below 30 cells a second/,
+    ],
+    // Mud, haste, strike.
+    ['mud on an even square', (d) => (mud(d).size = 2), /bonus "can": size 2/],
+    ['mud on a square of no cells', (d) => (mud(d).size = -1), /bonus "can": size -1/],
+    ['mud on a square larger than 9', (d) => (mud(d).size = 11), /bonus "can": size 11/],
+    ['mud on a square that is not whole', (d) => (mud(d).size = 2.5), /bonus "can": size 2\.5/],
+    ['mud that nearly stops a walker', (d) => (mud(d).factor = 0.05), /bonus "can": factor 0\.05/],
+    ['mud that speeds a walker up', (d) => (mud(d).factor = 1.5), /bonus "can": factor 1\.5/],
+    ['mud that lasts no time', (d) => (mud(d).duration = 0), /bonus "can": duration 0/],
+    ['a haste of rate 1: nothing gained', (d) => (haste(d).rate = 1), /bonus "tea": rate 1 /],
+    ['a haste that slows', (d) => (haste(d).rate = 0.5), /bonus "tea": rate 0\.5/],
+    ['a haste above rate 10', (d) => (haste(d).rate = 10.5), /bonus "tea": rate 10\.5/],
+    ['a haste that lasts no time', (d) => (haste(d).duration = 0), /bonus "tea": duration 0/],
+    ['a strike that reaches nobody', (d) => (strike(d).radius = 0), /bonus "whistle": radius 0/],
+    ['a strike that does no harm', (d) => (strike(d).damage = 0), /bonus "whistle": damage 0/],
+    ['a strike that heals', (d) => (strike(d).damage = -5), /bonus "whistle": damage -5/],
+    [
+      'a strike by an order that is none',
+      (d) => (strike(d).target = 'fullest' as Strike['target']),
+      /bonus "whistle": the target "fullest" is no strike order/,
+    ],
     // Bonuses.
     ['a cloud of no radius', (d) => (cloud(d).radius = 0), /bonus "spray": radius 0/],
     ['a cloud of negative radius', (d) => (cloud(d).radius = -2), /bonus "spray": radius -2/],
@@ -508,6 +592,35 @@ describe('validateDefs', () => {
     ['a burr that never hops', (d) => (burr(d, 3).hops = 0)],
     ['a fire with no afterburn', (d) => Object.assign(burn(d), { ablazeDuration: 0, ablazeDps: 0 })],
     ['a cloud that does no harm', (d) => (cloud(d).dps = 0)],
+    ['a snip ready at every cell', (d) => (has(d, 'snip').every = 1)],
+    ['a dash down any straight of two cells', (d) => (has(d, 'dash').minCells = 2)],
+    ['a healer that mends 99, or one', (d) => (has(d, 'heal').maxTargets = 99)],
+    ['a healer that mends one', (d) => (has(d, 'heal').maxTargets = 1)],
+    ['a dash slower than the walk it replaces', (d) => (has(d, 'dash').speed = 0.1)],
+    ['a walk just short of half a cell a tick', (d) => (d.insects.leafcutter.speed = 29.9)],
+    ['a dash just short of half a cell a tick', (d) => (has(d, 'dash').speed = 29.9)],
+    [
+      'an insect with every ability of slice 2 at once',
+      (d) => {
+        d.insects.ant.abilities = [
+          ...d.insects.rhino.abilities,
+          ...d.insects.leafcutter.abilities,
+          ...d.insects.stink.abilities,
+          ...d.insects.nurse.abilities,
+        ]
+      },
+    ],
+    ['mud of one cell, and of nine by nine', (d) => (mud(d).size = 1)],
+    ['mud of nine by nine', (d) => (mud(d).size = 9)],
+    ['mud of factor exactly 0.1, and exactly 1', (d) => (mud(d).factor = 0.1)],
+    ['mud of factor exactly 1', (d) => (mud(d).factor = 1)],
+    ['a haste at a rate that is not whole', (d) => (haste(d).rate = 1.5)],
+    ['a haste of rate exactly 10', (d) => (haste(d).rate = 10)],
+    ['a strike by toughest', (d) => (strike(d).target = 'toughest')],
+    [
+      'a strike by weakest, for less than a hp',
+      (d) => Object.assign(strike(d), { target: 'weakest', damage: 0.5 }),
+    ],
     ['an attacker one dew dearer than the wall', (d) => (tiers(d, 'gumweed')[0]!.cost = 11)],
     ['an attacker with one tier only', (d) => (d.plants.coilvine.tiers.length = 1)],
     [

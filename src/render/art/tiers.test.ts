@@ -53,6 +53,8 @@ function pose(tier: number, over: Partial<PlantPose> = {}): PlantPose {
     pop: 1,
     tier,
     ready: 1,
+    wilt: 0,
+    haste: 0,
     ...over,
   }
 }

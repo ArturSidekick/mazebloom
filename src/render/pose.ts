@@ -63,7 +63,19 @@ export const BAR_FADE_SECONDS = 0.3
 export const STURDY_HITS = 4
 
 export function newPlantPose(): PlantPose {
-  return { px: 0, t: 0, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1, ready: 1 }
+  return {
+    px: 0,
+    t: 0,
+    attack: 0,
+    attackAngle: 0,
+    reach: 0,
+    rooting: 0,
+    pop: 1,
+    tier: 1,
+    ready: 1,
+    wilt: 0,
+    haste: 0,
+  }
 }
 
 export function newInsectPose(): InsectPose {
@@ -77,6 +89,9 @@ export function newInsectPose(): InsectPose {
     sprayed: false,
     limping: false,
     burr: 0,
+    healed: false,
+    dashing: false,
+    carrying: false,
   }
 }
 
@@ -136,7 +151,19 @@ export function fillPlantPose(
     }
   }
   pose.ready = readyShare(plant.cooldown, interval)
+  pose.wilt = timerShare(plant.wilt, plant.wiltTotal)
+  pose.haste = timerShare(plant.haste, plant.hasteTotal)
   return pose
+}
+
+/**
+ * The share of a timer still to run, 0..1: 0 when it is not running. A timer whose total is unknown (0)
+ * but that runs counts as full, so a state the sim reports is never drawn as absent.
+ */
+export function timerShare(left: number, total: number): number {
+  if (!(left > 0)) return 0
+  if (!(total > 0)) return 1
+  return Math.max(0, Math.min(1, left / total))
 }
 
 /** The screen angle (0 = right, clockwise) from grid point (x0, y0) to (x1, y1); 0 when they meet. */
@@ -181,6 +208,10 @@ export function fillInsectPose(
   pose.sprayed = insect.inSpray
   pose.limping = limping
   pose.burr = burrShare(insect)
+  pose.healed = insect.healedBy >= 0
+  pose.dashing = insect.dashing
+  // Only a snipper ever waits: snipWait stays 0 for every other insect.
+  pose.carrying = insect.snipWait > 0
   return pose
 }
 

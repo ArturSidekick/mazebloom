@@ -65,6 +65,11 @@ function plant(over: Partial<Plant> = {}): Plant {
     tier: 1,
     kindBefore: 'lancegrass',
     tierBefore: 1,
+    wilt: 0,
+    wiltTotal: 0,
+    haste: 0,
+    hasteRate: 1,
+    hasteTotal: 0,
     ...over,
   }
 }
@@ -96,6 +101,9 @@ function insect(over: Partial<Insect> = {}): Insect {
     burrLeft: 0,
     burrTotal: 0,
     burrKind: null,
+    healedBy: -1,
+    dashing: false,
+    snipWait: 0,
     ...over,
   }
 }

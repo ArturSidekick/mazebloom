@@ -689,6 +689,317 @@ export const RECIPES: Record<SoundId, Recipe> = {
       }
     },
   },
+  // The sounds of slice 2: four insects and three bonuses. Like the plants of slice 1, each is told
+  // from the MVP set by its shape and none is louder, peakier or brighter than the MVP's blows; the
+  // boss sounds and the bonuses are long and soft rather than loud.
+  snip: {
+    duration: 0.13,
+    battle: true,
+    build(v) {
+      // A Leafcutter cuts: two dry blade-on-blade snicks, close together, and the papery tear of the
+      // leaf coming away under them, falling. No tone that rings: it is a cut, not a blow.
+      for (const [i, at] of [0, 0.05].entries()) {
+        noise(v, {
+          filter: 'bandpass',
+          at,
+          freq: 2300 - i * 300,
+          q: 3,
+          attack: 0.001,
+          decay: 0.014,
+          peak: 0.7 - i * 0.14,
+          offset: 0.21 + i * 0.3,
+        })
+        tone(v, { type: 'sine', at, freq: note(3), to: note(1), glide: 0.01, decay: 0.012, peak: 0.08 })
+      }
+      noise(v, {
+        filter: 'bandpass',
+        at: 0.055,
+        freq: 1500,
+        to: 700,
+        q: 1.2,
+        attack: 0.01,
+        decay: 0.06,
+        peak: 0.2,
+        offset: 0.77,
+      })
+    },
+  },
+  stench: {
+    duration: 0.3,
+    battle: true,
+    build(v) {
+      // A Stink Bug's cloud: a slow, low, breathy puff that wells up and sours, sagging in pitch, with a
+      // wobble in it. The only battle sound that swells instead of striking, so it is not a blow.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 700,
+        to: 260,
+        q: 1.4,
+        attack: 0.09,
+        decay: 0.26,
+        peak: 0.3,
+        offset: 0.44,
+      })
+      tone(v, {
+        freq: note(-7),
+        to: note(-8),
+        glide: 0.3,
+        attack: 0.08,
+        decay: 0.26,
+        peak: 0.1,
+        lowpass: 700,
+      })
+      tone(v, {
+        type: 'sine',
+        freq: note(-7) * 1.03,
+        to: note(-8) * 1.03,
+        glide: 0.3,
+        attack: 0.08,
+        decay: 0.24,
+        peak: 0.07,
+      })
+    },
+  },
+  dash: {
+    duration: 0.2,
+    battle: true,
+    build(v) {
+      // A charge begins: a dusty scrape kicked up behind, and a low growl that climbs as the beetle
+      // gathers speed. The rumble (rumble.ts) swells in under it and runs until the dash ends. The growl
+      // is a filtered sawtooth, never a sine thud, so a charge is not taken for a plant going in.
+      noise(v, { filter: 'lowpass', freq: 500, to: 1800, q: 0.8, attack: 0.02, decay: 0.12, peak: 0.16 })
+      tone(v, {
+        type: 'sawtooth',
+        freq: note(-15),
+        to: note(-12),
+        glide: 0.18,
+        attack: 0.03,
+        decay: 0.2,
+        peak: 0.12,
+        lowpass: 420,
+      })
+    },
+  },
+  dashEnd: {
+    duration: 0.22,
+    battle: true,
+    build(v) {
+      // A charge skids to a stop: a scraping slide that falls and dulls, then a small settling knock.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 1700,
+        to: 450,
+        q: 1.6,
+        attack: 0.01,
+        decay: 0.15,
+        peak: 0.22,
+        offset: 0.36,
+      })
+      tone(v, { type: 'triangle', at: 0.13, freq: note(-8), decay: 0.06, peak: 0.1, lowpass: 600 })
+    },
+  },
+  bossArrive: {
+    duration: 0.95,
+    battle: false,
+    build(v) {
+      // A boss walks on: a low horn call of two long notes, the second a step lower, over a dull drum.
+      // Slow attacks and a low register keep it under a blow's loudness: it is grave, not loud.
+      tone(v, { type: 'sine', freq: 70, to: 52, glide: 0.2, attack: 0.004, decay: 0.3, peak: 0.12 })
+      for (const [i, step] of [-7, -8].entries()) {
+        fm(v, {
+          at: i * 0.3,
+          freq: note(step),
+          ratio: 1,
+          index: 1.6,
+          attack: 0.05,
+          decay: i === 1 ? 0.55 : 0.28,
+          peak: 0.08,
+        })
+        tone(v, { type: 'sine', at: i * 0.3, freq: note(step - 5), attack: 0.05, decay: 0.5, peak: 0.05 })
+      }
+    },
+  },
+  bossFall: {
+    duration: 0.8,
+    battle: false,
+    build(v) {
+      // A boss falls: its shell cracks, a heavy body drops, and three bells tumble down and settle on
+      // the root: the fight's one big release, told from the small pop of every other bug.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 1100,
+        q: 0.8,
+        attack: 0.001,
+        decay: 0.03,
+        peak: 0.2,
+        offset: 0.08,
+      })
+      noise(v, {
+        filter: 'lowpass',
+        at: 0.01,
+        freq: 900,
+        to: 200,
+        q: 0.6,
+        attack: 0.01,
+        decay: 0.2,
+        peak: 0.12,
+        offset: 0.52,
+      })
+      tone(v, {
+        type: 'triangle',
+        freq: note(-5),
+        to: note(-10),
+        glide: 0.25,
+        decay: 0.3,
+        peak: 0.1,
+        lowpass: 900,
+      })
+      for (const [i, step] of [7, 5, 3].entries()) {
+        fm(v, {
+          at: 0.14 + i * 0.1,
+          freq: note(step),
+          ratio: 2,
+          index: 0.8,
+          attack: 0.003,
+          decay: i === 2 ? 0.5 : 0.2,
+          peak: 0.05,
+        })
+      }
+      tone(v, { type: 'sine', at: 0.34, freq: note(-5), attack: 0.01, decay: 0.42, peak: 0.06 })
+    },
+  },
+  can: {
+    duration: 0.62,
+    battle: false,
+    build(v) {
+      // The Watering Can: a soft shower of water falling, with a few quick bubbling bloops as the soil
+      // drinks it, then a low wet settle as the patch turns to mud.
+      noise(v, { filter: 'bandpass', freq: 2200, to: 1300, q: 0.9, attack: 0.05, decay: 0.5, peak: 0.14 })
+      for (const [i, at] of [0.06, 0.14, 0.2, 0.29, 0.37].entries()) {
+        const step = [3, 5, 2, 4, 1][i] ?? 3
+        tone(v, {
+          type: 'sine',
+          at,
+          freq: note(step) * 0.5,
+          to: note(step),
+          glide: 0.03,
+          attack: 0.003,
+          decay: 0.05,
+          peak: 0.1 - i * 0.01,
+        })
+      }
+      noise(v, {
+        filter: 'lowpass',
+        at: 0.32,
+        freq: 600,
+        to: 200,
+        q: 0.7,
+        attack: 0.05,
+        decay: 0.3,
+        peak: 0.12,
+        offset: 0.4,
+      })
+    },
+  },
+  tea: {
+    duration: 0.42,
+    battle: false,
+    build(v) {
+      // Compost Tea: a thick pour, slower and lower than the can: three glugs climbing as the plants
+      // fill, over a dark brown wash.
+      noise(v, { filter: 'lowpass', freq: 900, to: 500, q: 0.8, attack: 0.05, decay: 0.42, peak: 0.08 })
+      for (const [i, step] of [-3, -2, 0].entries()) {
+        tone(v, {
+          type: 'sine',
+          at: i * 0.13,
+          freq: note(step) * 0.7,
+          to: note(step),
+          glide: 0.05,
+          attack: 0.008,
+          decay: 0.1,
+          peak: 0.1,
+          lowpass: 1500,
+        })
+      }
+    },
+  },
+  perkUp: {
+    duration: 0.3,
+    battle: true,
+    build(v) {
+      // Compost Tea ended a wilt: the plant springs upright. Two quick bright plucks leaping up a
+      // fourth and a soft leafy flick. Grow is one long glide and upgrade three rungs; this is a hop.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 1800,
+        to: 3000,
+        q: 1,
+        attack: 0.02,
+        decay: 0.05,
+        peak: 0.04,
+        offset: 0.9,
+      })
+      fm(v, { at: 0.02, freq: note(4), ratio: 2, index: 0.7, attack: 0.003, decay: 0.08, peak: 0.08 })
+      fm(v, { at: 0.09, freq: note(7), ratio: 2, index: 0.7, attack: 0.003, decay: 0.2, peak: 0.09 })
+    },
+  },
+  whistle: {
+    duration: 0.42,
+    battle: false,
+    build(v) {
+      // The Bird Whistle: a blackbird's call, two quick rising chirps and a falling note, sung on a
+      // pure tone with a flutter. Kept to the middle of the range, so it is a call and not a shriek.
+      for (const [i, [at, from, to]] of (
+        [
+          [0, 5, 8],
+          [0.07, 6, 9],
+          [0.15, 9, 6],
+        ] as const
+      ).entries()) {
+        const last = i === 2
+        tone(v, {
+          type: 'sine',
+          at,
+          freq: note(from),
+          to: note(to),
+          glide: last ? 0.2 : 0.05,
+          attack: 0.006,
+          decay: last ? 0.24 : 0.05,
+          peak: 0.09,
+        })
+      }
+    },
+  },
+  peck: {
+    duration: 0.11,
+    battle: true,
+    build(v) {
+      // The blackbird's peck: one hard woody knock of a beak, a dull thump of the blow going home, and a
+      // flurry of feathers after it. Heavier than a hit, which a peck of its weight should be.
+      noise(v, {
+        filter: 'bandpass',
+        freq: 1400,
+        q: 2,
+        attack: 0.001,
+        decay: 0.012,
+        peak: 0.25,
+        offset: 0.66,
+      })
+      tone(v, { freq: note(2), to: note(-1), glide: 0.02, attack: 0.001, decay: 0.03, peak: 0.12 })
+      tone(v, { type: 'sine', freq: 200, to: 90, glide: 0.05, attack: 0.002, decay: 0.07, peak: 0.2 })
+      noise(v, {
+        filter: 'bandpass',
+        at: 0.03,
+        freq: 2600,
+        to: 1600,
+        q: 0.8,
+        attack: 0.015,
+        decay: 0.08,
+        peak: 0.04,
+        offset: 0.18,
+      })
+    },
+  },
 }
 
 export const SOUND_IDS = Object.keys(RECIPES) as SoundId[]

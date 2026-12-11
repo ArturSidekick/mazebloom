@@ -2,6 +2,104 @@
 
 Notable changes to Mazebloom. Versions follow the tags of this repository.
 
+## 0.4.0
+
+The third step of the full game: four new insects, one of them the first boss, and three new bonuses,
+built on abilities written as data, the wilt and three new bonus effects. **No new content for a player
+yet:** no level fields the new insects or offers the new bonuses until a later step adds the levels
+that do, so the three levels play exactly as in 0.3.0, game for game. Two things on them sound
+different (see Smaller changes). The web version is 0.3.0; 0.4.0 runs from the repository.
+
+### The four insects (in the data, drawn and sounded; not yet on any level)
+
+- **Leafcutter Ant** snips the attacker beside its trail. Before it leaves its burrow the plant it will
+  cut wears a pair of scissors; once cut, the plant wilts: it droops in a dry straw-green, stops
+  fighting, and a timer ring shows how long until it stands up again. Walls (Bramblets) never wilt.
+- **Stink Bug** carries a dotted ring. When it dies, every attacker inside the ring wilts for a while,
+  so where it is killed matters.
+- **Nurse Ant** mends the three most hurt bugs around her; thin threads run from her to each bug she
+  mends, never more than three.
+- **Rhinoceros Beetle**, the first boss: armoured, never slowed, and it charges down any straight of
+  four cells or more. The straights it will charge wear rails before it gets there, the field rumbles
+  while it charges, a boss arrives with its own sound, and it falls with its own sound and a bigger
+  burst. While a boss is on the field its health bar sits in the Call slab (two bars at most, and a
+  count such as "+2" for the rest), the pause sheet lists the bosses alive, and the card of a level with
+  a boss wears a Boss badge on the menu. Pointing at a boss's bar, or reaching it with the keyboard,
+  rings that boss on the field.
+- Every insect's traits (boss, snips, stench, heals, charges, never slowed, armoured) are shown as
+  badges in words on its card and in the wave list, and a boss's on the pause sheet. A boss bar with
+  room to spare shows them as glyphs beside the name; on a narrow phone the bar is the boss's picture,
+  name and health; and while a rush is on offer the bars shrink to a strip on the Rush button, each the
+  boss's picture and health alone.
+
+### The three bonuses (in the data, drawn and sounded; not yet on any level)
+
+- **Watering Can** turns a three-by-three patch to mud for a while. Most bugs wade through it at 30% of
+  their speed; a boss that is never slowed does not.
+- **Compost Tea**, dropped on a plant, makes it and its neighbours attack twice as fast for a while;
+  they wear droplets and sway faster. A wilted plant it reaches springs upright at once. While it is
+  aimed, a teal outline marks the plants in its ring that it could help; aimed where it would land, its
+  shadow also shows which of them it would speed up and cure. Aimed where the drop would be refused (off
+  a plant, where no plant in its ring could gain, in calm, or in the moment after another drop), it
+  shows no droplets and no cure: at most that outline.
+- **Bird Whistle** calls a blackbird onto the bug nearest the drop for one heavy peck, armour or not.
+  While it is aimed, the bug it would take is ringed, also in the moment after another drop, before it
+  can be blown: the ring is how the player aims it.
+- While tea or the whistle is in hand, the description strip shows its blurb and, beside its name,
+  what it must land on ("Drop it on a plant", "Drop it near a bug"); a refused drop says why ("No bug
+  in reach", "Nothing there to speed up"). Bonuses take the keys Q, W, E, R and T.
+- Eleven new sounds, measured against the MVP's blows: the snip, the stench, the charge's rumble and
+  its stop, a boss arriving and falling, the can, the tea, the perk-up of a cured plant, the whistle
+  and the peck. The rumble is the only sound that loops; it stops when the charge ends, the boss dies,
+  the level ends or the player leaves it, and it holds while the game is paused or a card lies over the
+  fight.
+
+### Smaller changes (on the three levels too)
+
+- A card that lies over a wave being fought holds the game's sound together with the fight: the card
+  of a plant asked for in the middle of a wave (a tap on its picture), or the card of a stop that a
+  rush brings up. Nothing plays behind it, a stop's card opens without its chime and the tap that
+  opened a plant's card is not heard; the sound comes back as the card closes.
+- Menu or Restart on the pause sheet cuts the sounds that were ringing when the game was paused, where
+  before they could play out over the menu or the new attempt.
+
+### Under the hood
+
+- The simulation gains abilities as data (`unslowable`, `snip`, `stench`, `heal`, `dash`), the wilt,
+  bosses, and the `mud`, `haste` and `strike` bonus effects, with their counters. `validateDefs`
+  refuses an insect speed or a charge speed of 30 cells a second or more, so a snipping ant never
+  leaves or skips a cell before it looks.
+- The bots drop the new bonuses (the build notation gains W, T and B for drops), and every hand-timed
+  sample still plays as in 0.3.0; their recorded hashes were taken again once, because the world's
+  hash now covers the new state.
+- The browser suite plays the new insects and bonuses on test levels, on desktop and phone: the
+  scissors, the droop, its timer ring and the plant standing up again; a stench wilting the plants in
+  its ring; a Nurse's threads reaching only the bugs she mends; the rails, the charge and the boss bar
+  in the Call slab (and, on the desktop, reached with the keyboard); five bonuses, eight plants and two
+  boss bars on a 360 x 640 phone; mud slowing a bug; tea curing a wilted plant and speeding a healthy
+  one; the whistle's ring and peck; the strip's words for each bonus in hand; the rumble stopping when
+  the player leaves a level by Menu or Restart, and holding behind a card.
+- `npm run perf`, the frame budget, measured on the production build in the same scene as 0.3.0
+  (twenty sighted plants against forty ants), four runs: 481 to 501 frames, 39 insects at the most,
+  frame callback p50 1.1 to 1.3 ms, p95 1.9 to 2.2 ms, longest 4.9 to 13.7 ms; 106 to 125 frames missed
+  in ten seconds, for the reasons 0.3.0 gives.
+- The three levels were replayed with their sensible builds on 0.3.0 and on 0.4.0 and thirty frames
+  compared, on the desktop and the phone: each level in its first calm and at four moments of its
+  fights, paused, with reduced motion on. Identical to the pixel. These builds drop no bonus, so no
+  spray cloud or fire is in any of those frames.
+
+### Known limits
+
+- The numbers of the four insects and three bonuses are first guesses, proven on test levels only: no
+  balance gate has judged them on a real level yet.
+- The new sounds have been measured against the MVP's blows (no louder, peakier or brighter), not
+  heard by a person, and the new insects and bonuses have not been played on a real phone.
+- The frame budget's scene holds none of the new insects or bonuses: what the threads, rings, rails,
+  mud and droplets cost on a throttled phone is not measured yet.
+- A plant set down beside a ready Leafcutter Ant on the very tick it steps into its next cell is marked
+  but not cut, for that one tick. This is accepted.
+- Everything listed under 0.3.0's known limits still stands.
+
 ## 0.3.0
 
 The second step of the full game: four new plants, built on two new kinds of attack. **No new content

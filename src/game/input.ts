@@ -103,7 +103,7 @@ function blindsFor(world: World, check: PlaceCheck, x: number, y: number): Plant
   return sightLost(world, x, y)
 }
 
-/** The tray item a key picks up on this level, or null. Plants are 1-8 in tray order, bonuses Q and W. */
+/** The tray item a key picks up on this level, or null. Plants are 1-8 in tray order, bonuses Q to T. */
 export function itemForKey(world: World, key: string, code: string): Armed | null {
   const digit = /^Digit(\d)$/.exec(code)?.[1] ?? key
   const plantIndex = PLANT_HOTKEYS.indexOf(digit as (typeof PLANT_HOTKEYS)[number])

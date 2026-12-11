@@ -37,6 +37,17 @@ export type SoundId =
   | 'sting' // NEW. Duskbloom's hit
   | 'burr' // NEW. a burr sticks
   | 'burrHop' // NEW. a burr jumps to a neighbour
+  | 'snip' // NEW. a Leafcutter cuts a plant
+  | 'stench' // NEW. a Stink Bug's cloud
+  | 'dash' // NEW. a charge begins (a low rumble runs until it ends)
+  | 'dashEnd' // NEW. a charge skids to a stop
+  | 'bossArrive' // NEW. a boss appears
+  | 'bossFall' // NEW. a boss dies
+  | 'can' // NEW. Watering Can
+  | 'tea' // NEW. Compost Tea
+  | 'perkUp' // NEW. Compost Tea ended a wilt
+  | 'whistle' // NEW. Bird Whistle: the call
+  | 'peck' // NEW. Bird Whistle: the blow
 
 export interface PlayOptions {
   /** Playback pitch multiplier (1 = as designed). */

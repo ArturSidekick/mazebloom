@@ -5,7 +5,7 @@
  *   dev/gallery.html                 animated live
  *   dev/gallery.html?t=1.3           time frozen at 1.3 s, for repeatable screenshots
  *   dev/gallery.html?only=insects    one section (plants, tiers, lance, wall, insects, shapes, apple,
- *                                    props, marks, star, scene, icons)
+ *                                    props, marks, wilt, fieldmarks, star, scene, icons)
  *   dev/gallery.html?size=32         one cell size
  *   dev/gallery.html?grey=1          the whole page in grey: is anything told by colour alone?
  *
@@ -25,7 +25,14 @@ import {
   drawApple,
   drawBonusIcon,
   BURR_HOOKS,
+  drawBird,
   drawBurr,
+  drawCureTick,
+  drawDashRail,
+  drawHasteDrops,
+  drawMud,
+  drawSnipMark,
+  drawWiltMark,
   drawBurrow,
   drawDew,
   drawInsect,
@@ -87,7 +94,20 @@ function cycle(t: number, period: number, still: number): number {
 }
 
 function plantPose(px: number, t: number, over: Partial<PlantPose> = {}): PlantPose {
-  return { px, t, attack: 0, attackAngle: 0, reach: 0, rooting: 0, pop: 1, tier: 1, ready: 1, ...over }
+  return {
+    px,
+    t,
+    attack: 0,
+    attackAngle: 0,
+    reach: 0,
+    rooting: 0,
+    pop: 1,
+    tier: 1,
+    ready: 1,
+    wilt: 0,
+    haste: 0,
+    ...over,
+  }
 }
 
 function insectPose(kind: InsectId, px: number, t: number, over: Partial<InsectPose> = {}): InsectPose {
@@ -102,6 +122,9 @@ function insectPose(kind: InsectId, px: number, t: number, over: Partial<InsectP
     sprayed: false,
     limping: false,
     burr: 0,
+    healed: false,
+    dashing: false,
+    carrying: false,
     ...over,
   }
 }
@@ -410,7 +433,11 @@ function insectTiles(kind: InsectId): Tile[] {
     ['burred, whole', { burr: 1 }],
     ['burred, worn to 0.3', { burr: 0.3 }],
     ['limping, burred, slowed', { limping: true, burr: 0.6, slowed: true }],
+    ['healed', { healed: true }],
+    ['dashing', { dashing: true }],
   ]
+  // Only a snipper carries a piece of leaf between its snips; open jaws are the ready pose above.
+  if (kind === 'leafcutter') states.push(['carrying a leaf', { carrying: true }])
   for (const [label, over] of states) {
     tiles.push({
       label,
@@ -646,6 +673,148 @@ function starTiles(): Tile[] {
   }))
 }
 
+// --- slice 2: wilt and haste, and the marks of the new insects and bonuses -------------------------
+
+/** Every attacker healthy, wilted (and wilted while rooting: the rooting ring wins), hasted, and cured. */
+function wiltTiles(): Tile[] {
+  const tiles: Tile[] = []
+  for (const kind of PLANT_IDS) {
+    if (PLANTS[kind].wall) continue
+    const name = PLANTS[kind].name
+    const plain = (
+      label: string,
+      over: Partial<PlantPose>,
+      extra?: (ctx: Ctx, px: number, t: number) => void,
+    ): Tile => ({
+      label,
+      w: 1.2,
+      h: 1.2,
+      draw: (ctx, px, t) => {
+        drawPlant(ctx, kind, plantPose(px, t, over))
+        extra?.(ctx, px, t)
+      },
+    })
+    tiles.push(plain(`${name}`, {}))
+    tiles.push(plain('wilted 0.8', { wilt: 0.8 }))
+    tiles.push(plain('wilted 0.3', { wilt: 0.3 }))
+    tiles.push(plain('wilted, rooting', { wilt: 0.6, rooting: 0.5 }))
+    tiles.push(plain('tea would cure it', { wilt: 0.6 }, (ctx, px) => drawCureTick(ctx, px)))
+    for (const share of [1, 0.5, 0.2]) {
+      tiles.push(
+        plain(`hasted ${share}, still`, { haste: share }, (ctx, px, t) =>
+          drawHasteDrops(ctx, px, share, t, true),
+        ),
+      )
+    }
+    tiles.push(
+      plain('hasted, moving', { haste: 0.9 }, (ctx, px, t) => drawHasteDrops(ctx, px, 0.9, t, frozen)),
+    )
+  }
+  return tiles
+}
+
+/** The marks of slice 2 at the field's sizes: scissors, rails, mud, the bird. */
+function fieldMarkTiles(): Tile[] {
+  const tiles: Tile[] = [
+    {
+      label: 'snip mark beside a Lancegrass',
+      // Room for the blades, which run out past the cell's corner on a small cell.
+      w: 1.7,
+      h: 1.7,
+      ox: 0.6,
+      oy: 0.6,
+      draw: (ctx, px, t) => {
+        drawPlant(ctx, 'lancegrass', plantPose(px, t))
+        drawSnipMark(ctx, px, false)
+      },
+    },
+    {
+      label: 'snip mark struck: a ghost takes it',
+      // Room for the blades, which run out past the cell's corner on a small cell.
+      w: 1.7,
+      h: 1.7,
+      ox: 0.6,
+      oy: 0.6,
+      draw: (ctx, px, t) => {
+        drawPlant(ctx, 'coilvine', plantPose(px, t))
+        drawSnipMark(ctx, px, true)
+      },
+    },
+    {
+      label: 'snip mark on a wilted plant',
+      // Room for the blades, which run out past the cell's corner on a small cell.
+      w: 1.7,
+      h: 1.7,
+      ox: 0.6,
+      oy: 0.6,
+      draw: (ctx, px, t) => {
+        drawPlant(ctx, 'gumweed', plantPose(px, t, { wilt: 0.5 }))
+        drawSnipMark(ctx, px, false)
+      },
+    },
+    {
+      label: 'snip mark on a plant still rooting (its cream ring)',
+      w: 1.7,
+      h: 1.7,
+      ox: 0.6,
+      oy: 0.6,
+      draw: (ctx, px, t) => {
+        drawPlant(ctx, 'bramblet', plantPose(px, t, { rooting: 0.6 }))
+        drawSnipMark(ctx, px, false)
+      },
+    },
+    {
+      label: 'dash rails, 5 cells',
+      w: 5.4,
+      h: 1.2,
+      ox: 0.7,
+      draw: (ctx, px) => drawDashRail(ctx, px, 5),
+    },
+    {
+      label: 'rails turned down, 4 cells',
+      w: 1.2,
+      h: 4.4,
+      oy: 0.7,
+      draw: (ctx, px) => {
+        ctx.rotate(Math.PI / 2)
+        drawDashRail(ctx, px, 4)
+      },
+    },
+    {
+      label: 'mud, 3 x 3',
+      w: 3.4,
+      h: 3.4,
+      ox: 0.7,
+      oy: 0.7,
+      draw: (ctx, px, t) => {
+        for (let y = 0; y < 3; y++) {
+          for (let x = 0; x < 3; x++) {
+            ctx.save()
+            ctx.translate(x, y)
+            drawMud(ctx, px, t + x * 0.7 + y * 0.3, 1)
+            ctx.restore()
+          }
+        }
+        ctx.save()
+        ctx.translate(1, 1)
+        drawInsect(ctx, 'ant', INSECTS.ant.size, insectPose('ant', px, t, { slowed: true }))
+        ctx.restore()
+      },
+    },
+    { label: 'mud fading 0.4', w: 1.2, h: 1.2, draw: (ctx, px, t) => drawMud(ctx, px, t, 0.4) },
+    { label: 'wilt mark alone', w: 1.2, h: 1.2, draw: (ctx, px) => drawWiltMark(ctx, px, 0.7) },
+  ]
+  for (const swoop of [0, 0.25, 0.5, 0.75, 1]) {
+    tiles.push({
+      label: `bird, swoop ${swoop}`,
+      w: 1.8,
+      h: 1.8,
+      draw: (ctx, px, t) => drawBird(ctx, px, frozen ? swoop : (t % 1.2) / 1.2),
+    })
+  }
+  return tiles
+}
+
 // --- a small bed, to judge everything together -------------------------------------------------------
 
 const SCENE_COLS = 9
@@ -762,14 +931,16 @@ const SECTIONS: Section[] = [
   {
     id: 'insects',
     title: 'Insects',
-    note: 'Facing +x. Ink bodies, one accent each; told apart by shape and gait.',
+    note: 'Facing +x. Ink bodies, one accent each; told apart by shape and gait. Healed: plus marks beside it; dashing: long and low, dust behind; a Leafcutter carries a leaf piece between snips, jaws open when it may snip.',
     tiles: INSECT_IDS.flatMap(insectTiles),
+    sizes: SMALL_SIZES,
   },
   {
     id: 'shapes',
     title: 'Silhouettes',
     note: 'Ink only: can you still tell who is who?',
     tiles: shapeTiles(),
+    sizes: SMALL_SIZES,
   },
   {
     id: 'apple',
@@ -784,6 +955,20 @@ const SECTIONS: Section[] = [
     note: 'Marks keep a floor of 5 px on screen. Paving is flat ground told by its bond of stones: no shadow and no lump, unlike a rock. A burr counts its wear in hooks, one lost at a time; a landing ring counts in seed pips the bugs its burst can hit.',
     tiles: markTiles(),
     sizes: [24, 32, 48],
+  },
+  {
+    id: 'wilt',
+    title: 'Wilt and haste',
+    note: 'A wilted plant droops, flattens and loses its highlight; a dry leaf sits at its top right and its one timer ring runs down (while it roots, the rooting ring is that ring). A hasted plant has no ring: droplets on its left flank count down three, two, one. With tea aimed, an up-tick says the wilt would end.',
+    tiles: wiltTiles(),
+    sizes: [24, 48],
+  },
+  {
+    id: 'fieldmarks',
+    title: 'Scissors, rails, mud, the bird',
+    note: 'Scissors beside a plant a Leafcutter will cut (struck through where a ghost would take the mark); rails along a straight a beetle will charge, an arrowhead at the far end and no chevron; a 3 x 3 patch of mud; the blackbird of the Bird Whistle, no eye and no red.',
+    tiles: fieldMarkTiles(),
+    sizes: SMALL_SIZES,
   },
   {
     id: 'star',
@@ -893,7 +1078,15 @@ const FEATURE_LABELS: Record<FeatureId, string> = {
   tier3: 'tier 3',
   stars: 'stars',
 }
-const TRAIT_LABELS: Record<TraitIconId, string> = { armoured: 'armoured' }
+const TRAIT_LABELS: Record<TraitIconId, string> = {
+  armoured: 'armoured',
+  boss: 'boss',
+  unslowable: 'never slowed',
+  snips: 'snips',
+  stench: 'stench',
+  heals: 'heals',
+  dashes: 'dashes',
+}
 const DARE_LABELS: Record<Dare['kind'], string> = {
   maxPlants: 'max plants',
   maxBonuses: 'max bonuses',

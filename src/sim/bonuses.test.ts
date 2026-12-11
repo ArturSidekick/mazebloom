@@ -28,6 +28,9 @@ describe('checkBonus reasons, in order', () => {
     y,
     radius,
     cells,
+    plants: [],
+    cured: [],
+    insect: -1,
   })
 
   it('over (beats tray)', () => {
@@ -109,10 +112,23 @@ describe('charges and the shared cooldown', () => {
       y: 0.5,
       radius: 1.75,
       cells: [],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
     step(world, [drop('spray', 5)])
     expect(world.events).toEqual([
-      { type: 'bonusUsed', bonus: 'spray', zone: 0, x: 5.5, y: 0.5, radius: 1.75, cells: [] },
+      {
+        type: 'bonusUsed',
+        bonus: 'spray',
+        zone: 0,
+        x: 5.5,
+        y: 0.5,
+        radius: 1.75,
+        cells: [],
+        plants: [],
+        cured: [],
+      },
     ])
     // The zone and the cooldown have already lived through this tick's battle.
     expect(world.zones).toEqual([
@@ -243,6 +259,9 @@ describe('Fire', () => {
       y: 2.5,
       radius: 0,
       cells: [12, 7, 13, 17, 11, 2, 8, 6, 14],
+      plants: [],
+      cured: [],
+      insect: -1,
     })
     world.events.length = 0
     step(world, [drop('fire', 2, 2)])
@@ -255,6 +274,8 @@ describe('Fire', () => {
         y: 2.5,
         radius: 0,
         cells: [12, 7, 13, 17, 11, 2, 8, 6, 14],
+        plants: [],
+        cured: [],
       },
     ])
     expect(world.zones).toEqual([

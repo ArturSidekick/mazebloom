@@ -20,6 +20,11 @@ const heard: Record<SimEvent['type'], boolean> = {
   burred: false,
   burrDropped: false,
   burrHopped: false,
+  wilted: false,
+  stench: false,
+  dashStarted: false,
+  dashEnded: false,
+  strike: false,
   spawned: false,
   died: false,
   bite: false,
@@ -101,7 +106,17 @@ describe('events', () => {
     step(world, [{ type: 'call' }, { type: 'bonus', bonus: 'spray', x: 8, y: 0 }])
     expect(take(world)).toEqual([
       { type: 'waveStarted', wave: 1, rush: false, bonus: 0 },
-      { type: 'bonusUsed', bonus: 'spray', zone: 0, x: 8.5, y: 0.5, radius: 1.75, cells: [] },
+      {
+        type: 'bonusUsed',
+        bonus: 'spray',
+        zone: 0,
+        x: 8.5,
+        y: 0.5,
+        radius: 1.75,
+        cells: [],
+        plants: [],
+        cured: [],
+      },
       { type: 'spawned', insect: 1, kind: 'ant', entrance: 1 },
       { type: 'attack', ...lance, arm: 1, reach: 4, targets: [1] },
       { type: 'hit', insect: 1, plant: 0, x: 8.5 - 1.2 / 60, y: 0.5, damage: 10, blocked: 0, limp: false },
@@ -237,6 +252,77 @@ describe('events', () => {
     take(world)
     expect(world.phase).not.toBe('wave')
     for (const type of ['burst', 'burred', 'burrDropped', 'burrHopped'] as const)
+      expect(heard[type], type).toBe(true)
+  })
+
+  it('a game of snips, stench, a charge and a strike: each new event follows from the one that caused it', () => {
+    // A long top row ending in a turn down to the apple: a Leafcutter, a Stink Bug, a Rhinoceros Beetle
+    // and two ants walk past attackers below the row; a Bird Whistle drops mid-wave.
+    const level = drawLevel(['E.................', '..................', '.................A'], {
+      bonuses: [{ id: 'whistle', charges: 1 }],
+      waves: [wave('1L', '1K+1', '1H+2', '2A@1+3')],
+      appleBites: 100,
+    })
+    const world = createWorld(level)
+    step(world, [
+      { type: 'place', plant: 'lancegrass', x: 3, y: 1 },
+      { type: 'place', plant: 'coilvine', x: 6, y: 1 },
+      { type: 'place', plant: 'lancegrass', x: 8, y: 1 },
+      { type: 'place', plant: 'lancegrass', x: 13, y: 1 },
+    ])
+    take(world)
+    step(world, [{ type: 'call' }])
+    const dashing = new Set<number>()
+    const live = new Set<number>()
+    for (let t = 0; t < 6000 && world.phase === 'wave'; t++) {
+      const events = take(world)
+      events.forEach((event, i) => {
+        const earlier = events.slice(0, i)
+        if (event.type === 'spawned') live.add(event.insect)
+        if (event.type === 'died' || event.type === 'bite') live.delete(event.insect)
+        if (event.type === 'wilted' && event.cause === 'snip') {
+          // Cut by a snipper on the field, beside the plant.
+          expect(live.has(event.insect)).toBe(true)
+          expect(
+            world.defs.insects[world.insects.find((x) => x.id === event.insect)!.kind].abilities,
+          ).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'snip' })]))
+        }
+        if (event.type === 'stench') {
+          // Right after the death of the one that let it off.
+          expect(earlier.at(-1)).toMatchObject({ type: 'died', insect: event.insect })
+        }
+        if (event.type === 'wilted' && event.cause === 'stench') {
+          const stench = earlier.findLast((e) => e.type === 'stench')
+          expect(stench).toMatchObject({ insect: event.insect })
+          expect(stench?.type === 'stench' && stench.plants.includes(event.plant)).toBe(true)
+        }
+        if (event.type === 'dashStarted') {
+          expect(dashing.has(event.insect)).toBe(false)
+          dashing.add(event.insect)
+        }
+        if (event.type === 'dashEnded') expect(dashing.delete(event.insect)).toBe(true)
+        if (event.type === 'strike')
+          expect(earlier.at(-1)).toMatchObject({ type: 'bonusUsed', bonus: 'whistle' })
+      })
+      for (const id of dashing) if (!live.has(id)) dashing.delete(id)
+      // The whistle on the Beetle once it is well on its way.
+      const rhino = world.insects.find((x) => x.kind === 'rhino')
+      const drop =
+        rhino && world.charges.whistle! > 0 && rhino.x > 4
+          ? [
+              {
+                type: 'bonus' as const,
+                bonus: 'whistle' as const,
+                x: Math.floor(rhino.x),
+                y: Math.floor(rhino.y),
+              },
+            ]
+          : []
+      step(world, drop)
+    }
+    take(world)
+    expect(world.phase).not.toBe('wave')
+    for (const type of ['wilted', 'stench', 'dashStarted', 'dashEnded', 'strike'] as const)
       expect(heard[type], type).toBe(true)
   })
 

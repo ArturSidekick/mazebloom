@@ -1,7 +1,16 @@
 import type { InsectId, LevelDef, SpawnGroup, WaveDef } from '../sim/types.ts'
 import type { AreaDef } from '../sim/types.ts'
 
-const CODES: Record<string, InsectId> = { A: 'ant', R: 'rove', S: 'shield', P: 'aphid' }
+const CODES: Record<string, InsectId> = {
+  A: 'ant',
+  R: 'rove',
+  S: 'shield',
+  P: 'aphid',
+  L: 'leafcutter',
+  N: 'nurse',
+  K: 'stink',
+  H: 'rhino',
+}
 
 /**
  * Compact wave notation, one string per spawn group:
@@ -12,7 +21,8 @@ const CODES: Record<string, InsectId> = { A: 'ant', R: 'rove', S: 'shield', P: '
  *   '5R@0.6+6'      five Rove Beetles, 0.6 s apart, starting 6 s into the wave
  *   '16P@0.2/E2'    a pack of sixteen Aphids from entrance 2
  *
- * Types: A Garden Ant, R Rove Beetle, S Shield Bug, P Aphid. Entrances are numbered from 1.
+ * Types: A Garden Ant, R Rove Beetle, S Shield Bug, P Aphid, L Leafcutter Ant, N Nurse Ant, K Stink Bug,
+ * H Rhinoceros Beetle (a boss). Entrances are numbered from 1.
  */
 export function wave(...groups: string[]): WaveDef {
   return { groups: groups.map(parseGroup) }

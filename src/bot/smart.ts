@@ -15,7 +15,7 @@
  */
 import { secondsToTicks } from '../sim/constants.ts'
 import { tracePath } from '../sim/grid.ts'
-import { checkBonus, cloneWorld, step } from '../sim/index.ts'
+import { abilityOf, checkBonus, cloneWorld, coverageOf, step, walkerWay } from '../sim/index.ts'
 import type { BonusId, Command, Insect, World } from '../sim/types.ts'
 
 /** The policy looks at the field this often (ticks). */
@@ -105,10 +105,19 @@ function jarWouldOverflow(world: World): boolean {
 }
 
 /**
- * The cells worth trying for `bonus` against `lead`: on its way to the apple, and where the leakers on
- * the field stand thickest right now.
+ * The cells worth trying for `bonus` against `lead`, the leaker nearest its bite: on its way to the apple,
+ * and where the leakers on the field stand thickest right now (levels.md, "Drop policies"). The forecast
+ * judges every one of them, so they need no value, only a sensible place:
+ *  - cloud: one and two cells ahead on its way, and the cell whose cloud holds the most leaker hp;
+ *  - burn: its next cell, and two and four cells ahead;
+ *  - mud: one and three cells ahead, and the cell whose square holds the most leakers that can be
+ *    slowed; none when the lead cannot be slowed;
+ *  - haste: the plants the sim would take it on whose coverage holds the lead's cell or one of the next
+ *    four of its way, at most four, nearest the lead first, then the lower plant id;
+ *  - strike: the lead's own cell, and the cell of the leaker with the most hp when that is another.
+ * "Ahead" counts as the cloud and the burn always have: ahead[0] is the cell the lead walks to.
  */
-function candidates(world: World, bonus: BonusId, lead: Insect, leaking: Insect[]): number[] {
+export function dropCandidates(world: World, bonus: BonusId, lead: Insect, leaking: Insect[]): number[] {
   const { cols, rows } = world
   const effect = world.defs.bonuses[bonus].effect
   const ahead = tracePath(world.flow, cols, rows, lead.to, lead.heading)
@@ -116,35 +125,95 @@ function candidates(world: World, bonus: BonusId, lead: Insect, leaking: Insect[
   const add = (cell: number | undefined) => {
     if (cell !== undefined && !cells.includes(cell)) cells.push(cell)
   }
-  if (effect.kind === 'cloud') {
-    add(ahead[Math.min(1, ahead.length - 1)])
-    add(ahead[Math.min(2, ahead.length - 1)])
-    // The cell whose cloud holds the most leaker hit points right now, anywhere on the field.
-    const cap = effect.dps * effect.duration
-    const r2 = effect.radius * effect.radius
-    let best = -1
-    let bestValue = 0
-    for (let c = 0; c < cols * rows; c++) {
-      const cx = (c % cols) + 0.5
-      const cy = Math.floor(c / cols) + 0.5
-      let value = 0
-      for (const insect of leaking) {
-        const dx = insect.x - cx
-        const dy = insect.y - cy
-        if (dx * dx + dy * dy <= r2) value += Math.min(insect.hp, cap)
+  switch (effect.kind) {
+    case 'cloud': {
+      add(ahead[Math.min(1, ahead.length - 1)])
+      add(ahead[Math.min(2, ahead.length - 1)])
+      // The cell whose cloud holds the most leaker hit points right now, anywhere on the field.
+      const cap = effect.dps * effect.duration
+      const r2 = effect.radius * effect.radius
+      let best = -1
+      let bestValue = 0
+      for (let c = 0; c < cols * rows; c++) {
+        const cx = (c % cols) + 0.5
+        const cy = Math.floor(c / cols) + 0.5
+        let value = 0
+        for (const insect of leaking) {
+          const dx = insect.x - cx
+          const dy = insect.y - cy
+          if (dx * dx + dy * dy <= r2) value += Math.min(insect.hp, cap)
+        }
+        if (value > bestValue) {
+          bestValue = value
+          best = c
+        }
       }
-      if (value > bestValue) {
-        bestValue = value
-        best = c
-      }
+      if (best >= 0) add(best)
+      break
     }
-    if (best >= 0) add(best)
-  } else {
-    add(ahead[0])
-    add(ahead[Math.min(2, ahead.length - 1)])
-    add(ahead[Math.min(4, ahead.length - 1)])
+    case 'burn':
+      add(ahead[0])
+      add(ahead[Math.min(2, ahead.length - 1)])
+      add(ahead[Math.min(4, ahead.length - 1)])
+      break
+    case 'mud':
+      if (!slowable(world, lead)) break
+      add(ahead[Math.min(1, ahead.length - 1)])
+      add(ahead[Math.min(3, ahead.length - 1)])
+      add(thickestMud(world, bonus, leaking))
+      break
+    case 'haste':
+      for (const cell of hasteCells(world, bonus, lead)) add(cell)
+      break
+    case 'strike': {
+      add(lead.cell)
+      let most: Insect | null = null
+      for (const insect of leaking) if (most === null || insect.hp > most.hp) most = insect
+      if (most !== null && most !== lead) add(most.cell)
+      break
+    }
   }
   return cells
+}
+
+/** Mud slows it: not an unslowable insect (and from slice 5, not a flyer). */
+function slowable(world: World, insect: Insect): boolean {
+  return abilityOf(world.defs.insects[insect.kind], 'unslowable') === null
+}
+
+/** The drop cell whose mud square holds the most leakers that can be slowed (the first wins a tie). */
+function thickestMud(world: World, bonus: BonusId, leaking: Insect[]): number | undefined {
+  const { cols, rows } = world
+  let best: number | undefined
+  let most = 0
+  for (let c = 0; c < cols * rows; c++) {
+    const x = c % cols
+    const check = checkBonus(world, bonus, x, (c - x) / cols)
+    if (!check.ok) continue
+    let count = 0
+    for (const insect of leaking) if (slowable(world, insect) && check.cells.includes(insect.cell)) count += 1
+    if (count > most) {
+      most = count
+      best = c
+    }
+  }
+  return best
+}
+
+/** At most four plant cells to pour a haste on, whose plants reach the lead now or on its next four cells. */
+function hasteCells(world: World, bonus: BonusId, lead: Insect): number[] {
+  const way = walkerWay(world, lead).slice(0, 5)
+  const near: { cell: number; id: number; d2: number }[] = []
+  for (const plant of world.plants) {
+    if (!checkBonus(world, bonus, plant.x, plant.y).ok) continue
+    const cover = coverageOf(world, plant)
+    if (!way.some((cell) => cover.includes(cell))) continue
+    const dx = plant.x + 0.5 - lead.x
+    const dy = plant.y + 0.5 - lead.y
+    near.push({ cell: plant.cell, id: plant.id, d2: dx * dx + dy * dy })
+  }
+  near.sort((a, b) => a.d2 - b.d2 || a.id - b.id)
+  return near.slice(0, 4).map((p) => p.cell)
 }
 
 export interface SmartOptions {
@@ -207,7 +276,7 @@ export function createSmartBonus(
     let bestEnd = known
     for (const offered of world.level.bonuses) {
       if ((world.charges[offered.id] ?? 0) <= 0 || !may(offered.id)) continue
-      for (const cell of candidates(world, offered.id, lead, leaking)) {
+      for (const cell of dropCandidates(world, offered.id, lead, leaking)) {
         const x = cell % world.cols
         const y = (cell - x) / world.cols
         if (!checkBonus(world, offered.id, x, y).ok) continue

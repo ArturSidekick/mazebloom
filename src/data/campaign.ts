@@ -148,6 +148,27 @@ function areaProblems(
 }
 
 /**
+ * Every mud bonus against every tier of every slow plant: mud must slow harder than any sap, or a Watering
+ * Can dropped inside a Gumweed's aura adds nothing (slows never stack: the strongest applies). Judged on
+ * the definitions, not per level, so a tray that pairs them later cannot be the first to find out.
+ */
+function mudProblems(defs: GameDefs): string[] {
+  const out: string[] = []
+  for (const bonus of Object.values(defs.bonuses)) {
+    const effect = bonus.effect
+    if (effect.kind !== 'mud') continue
+    for (const plant of Object.values(defs.plants)) {
+      plant.tiers.forEach((tier, t) => {
+        if (tier.attack.kind === 'slow' && !(effect.factor < tier.attack.factor)) {
+          out.push(`bonus ${bonus.id}: its mud is no slower than the sap of ${plant.id} tier ${t + 1}`)
+        }
+      })
+    }
+  }
+  return out
+}
+
+/**
  * Authoring policy for the shipped campaign (levels.md, section 6). Empty = sound. Runs validateDefs
  * once and validateLevel on every level, then the campaign's own rules. Never throws, whatever it is
  * given: a broken level is named, not tripped over.
@@ -187,6 +208,7 @@ export function validateCampaign(
     }
   }
   out.push(...areaProblems(levels, areas, rules))
+  out.push(...mudProblems(defs))
   return out
 }
 

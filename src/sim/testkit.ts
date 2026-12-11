@@ -103,6 +103,7 @@ const ANY_PLANT: readonly PlantId[] = [
   'coilvine',
   'gumweed',
 ]
+// The MVP two only, for the same reason: slice 2's bonuses join no random script.
 const ANY_BONUS: readonly BonusId[] = ['spray', 'fire']
 
 /**

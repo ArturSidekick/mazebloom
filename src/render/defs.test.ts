@@ -38,6 +38,7 @@ function view(world: World, over: Partial<ViewState> = {}): ViewState {
     pointer: null,
     selectedPlant: -1,
     upgradePreview: null,
+    markedInsect: -1,
     hintCells: [],
     showTrail: false,
     dewAnchor: null,

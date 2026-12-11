@@ -46,6 +46,20 @@ const SCENES = [
   'blinds',
   'burr-aim',
   'burrs',
+  'snips',
+  'snips-ghost',
+  'snips-walk',
+  'rails',
+  'charge',
+  'stench',
+  'heal',
+  'strike',
+  'swoop',
+  'wilt',
+  'ghost-can',
+  'ghost-tea',
+  'tea',
+  'mud',
 ]
 
 /** A review page for development: one shape of window is enough. */
@@ -96,6 +110,14 @@ interface SceneHook {
   blinds(): SceneCell[]
   bare(): SceneCell[]
   burr(): { routes: (number[] | null)[]; coverage: number[]; cells: number; cols: number } | null
+  marks(): {
+    snips: { id: number; x: number; y: number }[]
+    struck: number[]
+    ghost: boolean
+    rails: SceneCell[][]
+    marked: { id: number; x: number; y: number } | null
+  }
+  mud(): SceneCell[]
 }
 
 /** A cell as the hook gives it: its screen centre and its place on the grid. */
@@ -477,4 +499,98 @@ test('burrs: a burred bug carries its burr through the fight', async ({ page, er
   const near = { x0: 0, y0: 0, x1: 1, y1: 1 }
   const hits = await painted(page, burred, [PALETTE.burr], near)
   expect(hits.filter((n) => n > 0).length, `burrs drawn at ${cell} px a cell`).toBeGreaterThan(0)
+})
+
+// --- slice 2: the marks of the ground insects and the three new bonuses ---------------------------
+
+test('mud: every cell of the Watering Can turns to mud, darker than the bare straw', async ({
+  page,
+  errors,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', DESKTOP_ONLY)
+  // A second after the drop: the splash is over and the mud has settled.
+  await open(page, errors, 'mud', 70)
+  const { mud, bare } = await hook(page, (h) => ({ mud: h.mud(), bare: h.bare() }))
+  expect(mud.length).toBeGreaterThan(0)
+  // The corners of a cell, clear of the bugs wading down the middle row.
+  const corner = { x0: 0.08, y0: 0.08, x1: 0.3, y1: 0.3 }
+  const samples = 24 * 24
+  // Laid over the straw at a little below full strength, mud is told by how dark the cell has gone.
+  const dark = await darkened(page, mud, 120, corner)
+  expect(dark.every((hits) => hits > samples * 0.6)).toBe(true)
+  const dry = await darkened(page, bare.slice(0, 6), 120, corner)
+  expect(dry.every((hits) => hits < samples * 0.2)).toBe(true)
+})
+
+test('strike: the aimed Bird Whistle rings the bug it would take', async ({ page, errors }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', DESKTOP_ONLY)
+  await open(page, errors, 'strike', 2)
+  const { marked, cell } = await hook(page, (h) => ({ marked: h.marks().marked, cell: h.cell }))
+  expect(marked).not.toBeNull()
+  // The ring is cream arcs on ink round the bug: cream in a band round it.
+  const reach = 0.75
+  const ring = { x0: 0.5 - reach, y0: 0.5 - reach, x1: 0.5 + reach, y1: 0.5 + reach }
+  const [cream] = await painted(page, [marked!], [PALETTE.cream], ring)
+  expect(cream, 'cream of the ring').toBeGreaterThan(8)
+  expect(cell).toBeGreaterThan(0)
+})
+
+test('snips: the attackers a due Leafcutter will cut wear the scissors, and no wall does', async ({
+  page,
+  errors,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', DESKTOP_ONLY)
+  await open(page, errors, 'snips', 2)
+  const { snips, plants } = await hook(page, (h) => ({ snips: h.marks().snips, plants: h.plants() }))
+  expect(snips.length).toBeGreaterThan(0)
+  for (const mark of snips) {
+    const plant = plants.find((p) => p.id === mark.id)
+    expect(plant?.kind).not.toBe('bramblet')
+  }
+  // The scissors sit at the bottom right of the plant's cell: cream blades on ink.
+  const spot = { x0: 0.62, y0: 0.5, x1: 1, y1: 0.98 }
+  const cream = await painted(page, snips, [PALETTE.cream], spot)
+  expect(cream.every((hits) => hits > 4)).toBe(true)
+})
+
+test('snips-walk: a walking Leafcutter’s marks show with the trail hidden', async ({
+  page,
+  errors,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', DESKTOP_ONLY)
+  await open(page, errors, 'snips-walk', 2)
+  const { snips } = await hook(page, (h) => ({ snips: h.marks().snips }))
+  expect(snips.length).toBeGreaterThan(0)
+})
+
+test('snips-ghost: an attacker aimed where it would be cut first takes the mark, struck on the old one', async ({
+  page,
+  errors,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', DESKTOP_ONLY)
+  await open(page, errors, 'snips-ghost', 2)
+  const marks = await hook(page, (h) => h.marks())
+  expect(marks.ghost).toBe(true)
+  expect(marks.struck.length).toBeGreaterThan(0)
+})
+
+test('rails: the straights a due beetle will charge carry rails, two cells long at least', async ({
+  page,
+  errors,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', DESKTOP_ONLY)
+  await open(page, errors, 'rails', 2)
+  const rails = await hook(page, (h) => h.marks().rails)
+  expect(rails.length).toBeGreaterThan(0)
+  for (const rail of rails) {
+    expect(rail.length).toBeGreaterThanOrEqual(2)
+    // A bar along both edges of every cell of it: cream on ink near the top and the bottom edge.
+    const edges = await painted(page, rail, [PALETTE.cream], { x0: 0.2, y0: 0, x1: 0.8, y1: 0.12 })
+    const other = await painted(page, rail, [PALETTE.cream], { x0: 0.2, y0: 0.88, x1: 0.8, y1: 1 })
+    // Either pair of edges, as the straight runs across or down the screen.
+    const across = await painted(page, rail, [PALETTE.cream], { x0: 0, y0: 0.2, x1: 0.12, y1: 0.8 })
+    const down = await painted(page, rail, [PALETTE.cream], { x0: 0.88, y0: 0.2, x1: 1, y1: 0.8 })
+    const lit = rail.map((_, i) => Math.min(edges[i]!, other[i]!) > 0 || Math.min(across[i]!, down[i]!) > 0)
+    expect(lit.filter(Boolean).length).toBeGreaterThanOrEqual(rail.length - 1)
+  }
 })

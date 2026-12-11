@@ -58,6 +58,8 @@ import {
   arrivalOf,
   bugsLeft,
   guideView,
+  insectAlive,
+  markedInsect,
   menuView,
   NO_STARS,
   openAreas,
@@ -176,6 +178,13 @@ export function createApp(parts: AppParts): App {
   let resultRang = false
   /** Sounds due at a time of the performance clock: the stars filling on the result sheet. */
   let due: { at: number; id: SoundId; pitch: number }[] = []
+  /** The boss the HUD last named (HudHandlers.markBoss), or -1: rung on the field while it lives. */
+  let markedBoss = -1
+  /**
+   * The sound was suspended because something came to lie over a fight (holdsFight): the sim stands still
+   * behind it, so must a charge's rumble.
+   */
+  let holdQuiet = false
 
   const motion = win.matchMedia ? win.matchMedia('(prefers-reduced-motion: reduce)') : null
   const systemReduced = (): boolean => motion?.matches === true
@@ -226,6 +235,31 @@ export function createApp(parts: AppParts): App {
     return session && !session.clock.paused && !session.outcome && !held() ? session : null
   }
 
+  /**
+   * A card or a sheet lies over a wave being fought. The sim stands still behind it (held), but a looping
+   * sound would not: a Rhinoceros Beetle's rumble would run on behind the selection's card, or behind the
+   * card of a stop a rush brought up. Not in calm, where nothing loops and a card's own chime and taps
+   * must be heard; not once the level is over, when the audio has ended its loops by itself.
+   */
+  function holdsFight(): boolean {
+    return session !== null && !session.outcome && session.world.phase === 'wave' && held()
+  }
+
+  /**
+   * Suspends the sound when a hold over a fight begins and resumes it when the hold ends, unless the game
+   * is paused by then (the pause has its own suspend, and Resume brings the sound back). While suspended
+   * play() does nothing: a tap for opening such a hold is lost, and the tap for closing one is played
+   * after this has run.
+   */
+  function syncHold(): void {
+    const want = holdsFight()
+    if (want === holdQuiet) return
+    holdQuiet = want
+    const paused = session?.clock.paused === true
+    if (want && !paused) audio.suspend()
+    else if (!want && !paused) audio.resume()
+  }
+
   function setPaused(paused: boolean): void {
     if (!session || session.outcome || session.clock.paused === paused) return
     session.clock.paused = paused
@@ -234,7 +268,8 @@ export function createApp(parts: AppParts): App {
       audio.suspend()
       return
     }
-    audio.resume()
+    // a card over the fight keeps it quiet until it closes (syncHold)
+    if (!holdQuiet) audio.resume()
     // The paused sheet focused its Resume button and is hidden only on the next frame: let go of it now,
     // or a Space pressed in between belongs to that button and the wave is not called.
     const focused = doc.activeElement as HTMLElement | null
@@ -327,6 +362,8 @@ export function createApp(parts: AppParts): App {
     tutorialMarked = false
     resultRang = false
     due = []
+    markedBoss = -1
+    holdQuiet = false
     attempts += 1
     // a blur from before the level (on the menu, or in the last one) is not this level's business
     blurredAt = null
@@ -348,6 +385,8 @@ export function createApp(parts: AppParts): App {
     asked = null
     blurredAt = null
     due = []
+    markedBoss = -1
+    holdQuiet = false
     cards = atMenu(save)
     input.reset()
     audio.reset()
@@ -383,6 +422,8 @@ export function createApp(parts: AppParts): App {
     cameFrom = null
     blurredAt = null
     due = []
+    markedBoss = -1
+    holdQuiet = false
     sheet = closeSheet()
     speed = save.settings.speed
     applySettings()
@@ -457,6 +498,14 @@ export function createApp(parts: AppParts): App {
       // The added cells show whenever an upgrade is on offer (ViewState.upgradePreview); a hover adds
       // nothing the renderer can draw yet.
     },
+    markBoss(insectId) {
+      // a desktop extra: the ring is dropped by itself once that boss is gone (frame)
+      const world = session && !session.outcome ? session.world : null
+      markedBoss =
+        world && typeof insectId === 'number' && Number.isInteger(insectId) && insectAlive(world, insectId)
+          ? insectId
+          : -1
+    },
     sell(plantId) {
       const s = live()
       const plant = s ? plantById(s.world, plantId) : null
@@ -504,18 +553,20 @@ export function createApp(parts: AppParts): App {
       afterSim()
     },
     dismissArrival() {
-      audio.play('tap')
       if (asked) {
         asked = null
-        return
+      } else {
+        const closed = closeCard(cards, save)
+        cards = closed.cards
+        if (closed.save !== save) {
+          save = closed.save
+          persist()
+        }
+        if (closed.sendCall) session?.command({ type: 'call' })
       }
-      const closed = closeCard(cards, save)
-      cards = closed.cards
-      if (closed.save !== save) {
-        save = closed.save
-        persist()
-      }
-      if (closed.sendCall) session?.command({ type: 'call' })
+      // after the sound is back from a hold over a fight, or the tap would not be heard
+      syncHold()
+      audio.play('tap')
     },
     inspect(ref) {
       audio.play('tap')
@@ -530,8 +581,11 @@ export function createApp(parts: AppParts): App {
       const s = live()
       const plant = s && s.selected >= 0 ? plantById(s.world, s.selected) : null
       if (!s || !plant) return
-      audio.play('tap')
       asked = { card: selectionCard(selectionOf(s.world, plant, facts(), { x: 0, y: 0, cell: 0 })) }
+      // Mid-wave the card holds the fight and its sound: the tap is then lost, as it must be (one played
+      // just before the suspend would only be heard when the card closes).
+      syncHold()
+      audio.play('tap')
     },
     openGuide() {
       audio.play('tap')
@@ -593,6 +647,7 @@ export function createApp(parts: AppParts): App {
     for (const [name, run] of Object.entries(raw) as [string, (...args: unknown[]) => void][]) {
       out[name] = (...args: unknown[]) => {
         run(...args)
+        syncHold()
         if (hudReady) hud.render(buildScreen(camera()))
       }
     }
@@ -767,6 +822,7 @@ export function createApp(parts: AppParts): App {
       touch: pointer.touch,
       pointer: pointer.pointer,
       selectedPlant: s.selected,
+      markedInsect: markedInsect(world, pointer.ghost, markedBoss),
       upgradePreview: panel ? upgradePreview(world, s.selected, facts()) : null,
       hintCells: s.hints(),
       // in calm the trail is the whole point; in a fight it only matters while a plant is in hand
@@ -793,6 +849,10 @@ export function createApp(parts: AppParts): App {
       const s = session
       if (!s.outcome && !s.clock.paused && !overlay && !asked)
         cards = raiseStop(cards, s.world.phase, s.world.wave)
+      // before the sounds of this frame: a card that came up over a fight opens silent, not late
+      syncHold()
+      // the boss the HUD named is rung only while it lives, and never once the level is over
+      if (markedBoss >= 0 && (s.outcome || !insectAlive(s.world, markedBoss))) markedBoss = -1
       cam = camera()
       if (cam) draw(s, cam, dt)
     }
@@ -809,7 +869,7 @@ export function createApp(parts: AppParts): App {
     if (doc.hidden) {
       setPaused(true)
       audio.suspend()
-    } else if (!session?.clock.paused) {
+    } else if (!session?.clock.paused && !holdQuiet) {
       audio.resume()
     }
   })

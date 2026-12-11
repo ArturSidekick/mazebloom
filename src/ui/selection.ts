@@ -42,7 +42,7 @@ import {
   tierText,
   upgradeAria,
 } from './format.ts'
-import { glyph } from './icons.ts'
+import { glyph, type GlyphId } from './icons.ts'
 import { costTag, marks, padlock, tierRow } from './marks.ts'
 import {
   clearanceForCell,
@@ -56,6 +56,16 @@ import type { HudHandlers, PlantStatus, SelectionInfo, StatLine, UiTarget } from
 
 /** Counts the panels made, for the ids their parts refer to each other by. */
 let panels = 0
+
+/**
+ * The glyph before a status's seconds. The docked sheet prints no label, so each status has its own
+ * shape there: never a colour alone.
+ */
+const STATUS_GLYPHS: Record<PlantStatus['kind'], GlyphId> = {
+  rooting: 'timer',
+  wilted: 'wilt',
+  hasted: 'haste',
+}
 
 /** Most statuses the selection lists. */
 export const STATUS_MAX = 3
@@ -277,7 +287,13 @@ export function createSelection(handlers: HudHandlers): SelectionPanel {
     const seconds = el('span', 'mb-num')
     const set = textSetter(seconds)
     statusRows.push((next) => set(statusSeconds(next.seconds)))
-    const row = el('li', 'mb-status', glyph('timer', 15), el('span', 'mb-status__label', s.label), seconds)
+    const row = el(
+      'li',
+      'mb-status',
+      glyph(STATUS_GLYPHS[s.kind], 15),
+      el('span', 'mb-status__label', s.label),
+      seconds,
+    )
     row.dataset.status = s.kind
     return row
   }

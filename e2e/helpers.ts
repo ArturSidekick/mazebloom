@@ -264,18 +264,21 @@ export async function frameCosts(page: Page, seconds: number): Promise<FrameTime
 
 /**
  * One drawing call on the field canvas, in viewport CSS pixels (the space of cellPoint): a text with its
- * font size, an arc or an ellipse with its centre and radius (an ellipse's larger one), a 'move' or
- * 'line' of a path with the point it goes to, or a dab (a 'fill' or 'stroke' call) with the colour it
- * was made in.
+ * font size, an arc with its centre, radius and the angles it runs between (as given, in the context's
+ * space), an ellipse with its centre and larger radius, a 'move', 'line' or 'curve' (a quadratic curve) of
+ * a path with the point it goes to, or a dab (a 'fill' or 'stroke' call) with the colour it was made in,
+ * where the context's origin stood (a sprite drawn in its own frame dabs at that frame's origin: a plant
+ * at its cell's centre, a bug at its body), and for a stroke whether it was dashed.
  */
 export type Traced =
   | { kind: 'text'; text: string; size: number; x: number; y: number; width: number }
-  | { kind: 'arc'; x: number; y: number; r: number }
+  | { kind: 'arc'; x: number; y: number; r: number; from: number; to: number }
   | { kind: 'ellipse'; x: number; y: number; r: number }
   | { kind: 'move'; x: number; y: number }
   | { kind: 'line'; x: number; y: number }
-  | { kind: 'fill'; colour: string }
-  | { kind: 'stroke'; colour: string }
+  | { kind: 'curve'; x: number; y: number }
+  | { kind: 'fill'; colour: string; x: number; y: number }
+  | { kind: 'stroke'; colour: string; x: number; y: number; dashed: boolean }
 
 /**
  * Makes the page able to trace what one frame draws on the field (tracedFrame), from its first script
@@ -301,7 +304,9 @@ export async function traceField(page: Page): Promise<void> {
       }
     }
     const field = (ctx: CanvasRenderingContext2D) => tracer.on && ctx.canvas.id === 'field'
-    const wrap = <K extends 'fillText' | 'arc' | 'ellipse' | 'moveTo' | 'lineTo' | 'fill' | 'stroke'>(
+    const wrap = <
+      K extends 'fillText' | 'arc' | 'ellipse' | 'moveTo' | 'lineTo' | 'quadraticCurveTo' | 'fill' | 'stroke',
+    >(
       name: K,
       note: (ctx: CanvasRenderingContext2D, args: Parameters<CanvasRenderingContext2D[K]>) => void,
     ) => {
@@ -322,9 +327,9 @@ export async function traceField(page: Page): Promise<void> {
       const width = ctx.measureText(String(text)).width * at.scale
       out.push({ kind: 'text', text, size: px * at.scale, x: at.x, y: at.y, width })
     })
-    wrap('arc', (ctx, [x, y, r]) => {
+    wrap('arc', (ctx, [x, y, r, from, to]) => {
       const at = place(ctx, x, y)
-      out.push({ kind: 'arc', x: at.x, y: at.y, r: r * at.scale })
+      out.push({ kind: 'arc', x: at.x, y: at.y, r: r * at.scale, from, to })
     })
     wrap('ellipse', (ctx, [x, y, rx, ry]) => {
       const at = place(ctx, x, y)
@@ -338,30 +343,48 @@ export async function traceField(page: Page): Promise<void> {
       const at = place(ctx, x, y)
       out.push({ kind: 'line', x: at.x, y: at.y })
     })
-    const dab = (kind: 'fill' | 'stroke') => (ctx: CanvasRenderingContext2D) => {
-      const style = kind === 'fill' ? ctx.fillStyle : ctx.strokeStyle
-      out.push({ kind, colour: typeof style === 'string' ? style : '' })
-    }
-    wrap('fill', dab('fill'))
-    wrap('stroke', dab('stroke'))
+    wrap('quadraticCurveTo', (ctx, [, , x, y]) => {
+      const at = place(ctx, x, y)
+      out.push({ kind: 'curve', x: at.x, y: at.y })
+    })
+    wrap('fill', (ctx) => {
+      const at = place(ctx, 0, 0)
+      const style = ctx.fillStyle
+      out.push({ kind: 'fill', colour: typeof style === 'string' ? style : '', x: at.x, y: at.y })
+    })
+    wrap('stroke', (ctx) => {
+      const at = place(ctx, 0, 0)
+      const style = ctx.strokeStyle
+      const dashed = ctx.getLineDash().length > 0
+      out.push({ kind: 'stroke', colour: typeof style === 'string' ? style : '', x: at.x, y: at.y, dashed })
+    })
   })
 }
 
 /** Every call the next whole frame makes on the field canvas, in order (traceField must be on). */
-export function tracedFrame(page: Page): Promise<Traced[]> {
+export async function tracedFrame(page: Page): Promise<Traced[]> {
+  return (await tracedFrameAt(page)).calls
+}
+
+/**
+ * Every call the next whole frame makes on the field canvas, and the tick of the world that frame drew:
+ * for a frame of a running game, which the test then matches to the same tick of a game played headless.
+ */
+export function tracedFrameAt(page: Page): Promise<{ tick: number; calls: Traced[] }> {
   return page.evaluate(
     () =>
-      new Promise<Traced[]>((done) => {
+      new Promise<{ tick: number; calls: Traced[] }>((done) => {
         const tracer = (window as unknown as { __trace?: { on: boolean; out: Traced[] } }).__trace
         if (!tracer) throw new Error('the page does not trace its field: call traceField() before boot()')
         // The game's loop asked for its next frame before this did, so it runs first in each frame: the
-        // tracer is switched on after one game frame and off after the next, which it records whole.
+        // tracer is switched on after one game frame and off after the next, which it records whole. The
+        // tick is read after that frame was drawn and before the next one steps the world.
         requestAnimationFrame(() => {
           tracer.out.length = 0
           tracer.on = true
           requestAnimationFrame(() => {
             tracer.on = false
-            done(tracer.out.splice(0))
+            done({ tick: window.__game.state().tick, calls: tracer.out.splice(0) })
           })
         })
       }),
@@ -373,16 +396,27 @@ export function tracedFrame(page: Page): Promise<Traced[]> {
  * hook's cell centres, so it holds on a board turned for a portrait screen. Grid points are as the sim
  * gives them: the middle of cell (x, y) is (x + 0.5, y + 0.5).
  */
-export async function gridOnScreen(page: Page): Promise<{ at(gx: number, gy: number): Point; cell: number }> {
+export async function gridOnScreen(
+  page: Page,
+): Promise<{ at(gx: number, gy: number): Point; toGrid(p: Point): Point; cell: number }> {
   const o = await cellPoint(page, 0, 0)
   const ex = await cellPoint(page, 1, 0)
   const ey = await cellPoint(page, 0, 1)
+  const ux = { x: ex.x - o.x, y: ex.y - o.y }
+  const uy = { x: ey.x - o.x, y: ey.y - o.y }
+  const det = ux.x * uy.y - ux.y * uy.x
   return {
     at: (gx, gy) => ({
-      x: o.x + (ex.x - o.x) * (gx - 0.5) + (ey.x - o.x) * (gy - 0.5),
-      y: o.y + (ex.y - o.y) * (gx - 0.5) + (ey.y - o.y) * (gy - 0.5),
+      x: o.x + ux.x * (gx - 0.5) + uy.x * (gy - 0.5),
+      y: o.y + ux.y * (gx - 0.5) + uy.y * (gy - 0.5),
     }),
-    cell: Math.hypot(ex.x - o.x, ex.y - o.y),
+    // the inverse: where a screen point lies on the grid (a turned board too)
+    toGrid: (p) => {
+      const dx = p.x - o.x
+      const dy = p.y - o.y
+      return { x: (dx * uy.y - dy * uy.x) / det + 0.5, y: (ux.x * dy - ux.y * dx) / det + 0.5 }
+    },
+    cell: Math.hypot(ux.x, ux.y),
   }
 }
 

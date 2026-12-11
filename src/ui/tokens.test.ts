@@ -63,6 +63,10 @@ describe('CSS colour tokens', () => {
       // set by the HUD from TypeScript: the tray's plant columns, the tutorial caption's band
       '--plant-cols',
       '--band',
+      // set by the HUD: where the Call slab's line of chips starts, for the boss bars that take it
+      '--line-top',
+      // set by the HUD: where the rush strip lies on the Call button's top edge (format.ts, stripFit)
+      '--strip-top',
     ])
     for (const name of ['hud.css', 'base.css']) {
       for (const m of read(name).matchAll(/var\((--[a-z-]+)/g)) {

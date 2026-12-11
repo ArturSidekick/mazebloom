@@ -8,11 +8,13 @@ Plays with a mouse or with touch. No installs, no accounts, no tracking.
 
 **Play it in your browser: https://artursidekick.github.io/mazebloom/** (the web version is `v0.3.0`).
 
-> Status: 0.3.0, the second step of the full game. The same three levels, four plants, four insects and
+> Status: 0.4.0, the third step of the full game. The same three levels, four plants, four insects and
 > two bonuses as the MVP, with three stars per level, an Undo, settings, a Field guide and cards that
-> introduce what is new. Four more plants are built (Scatterpod, Hitchburr, Arrowleaf, Duskbloom) but
-> no level offers them yet. The full game (twenty levels in four areas, more of everything) is in
-> development. See the [changelog](CHANGELOG.md).
+> introduce what is new. Four more plants (Scatterpod, Hitchburr, Arrowleaf, Duskbloom), four more
+> insects (Leafcutter Ant, Nurse Ant, Stink Bug and a boss, the Rhinoceros Beetle) and three more
+> bonuses (Watering Can, Compost Tea, Bird Whistle) are built, but no level offers them yet. The web
+> version is 0.3.0; 0.4.0 runs from the repository. The full game (twenty levels in four areas, more of
+> everything) is in development. See the [changelog](CHANGELOG.md).
 
 ## Run it
 

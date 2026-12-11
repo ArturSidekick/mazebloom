@@ -244,7 +244,22 @@ sounded, worded in the HUD and played by the bots, with the frame budget's test 
 No new content reaches a player yet: no campaign level offers the new plants until slice 3, so the three
 MVP levels play exactly as in `v0.2.0`, game for game (a few things on them look different: see the
 CHANGELOG); the plants play on fixture levels (the browser suite) and are shown on the dev review pages.
-Next: slice 2, five abilities, wilt, the bosses, four insects and three bonuses.
+**Slice 2, ground insects and three bonuses, is `v0.4.0`:** abilities as data (`unslowable`, `snip`,
+`stench`, `heal`, `dash`), wilt, bosses and three bonus effects (`mud`, `haste`, `strike`), with the
+Leafcutter Ant, Nurse Ant, Stink Bug and Rhinoceros Beetle and the Watering Can, Compost Tea and Bird
+Whistle in the data, drawn (scissors, the droop and its timer ring, rails, the dotted stench ring, the
+heal threads, mud, droplets, the ring round the bug a strike would take or the boss the HUD names),
+sounded (the charge's rumble is the one looping sound), in the HUD (boss bars in the Call slab, trait
+badges, the aim of a bonus) and played by the bots (drops W, T and B). Again no new content reaches a
+player: no level fields them until slice 3, and the three MVP levels play exactly as in `v0.3.0`, game
+for game; they play on fixture levels (the browser suite) and are shown on the dev review pages.
+Decisions of slice 2 that later slices keep: `validateDefs` refuses an insect speed or a dash speed of
+30 cells a second or more, so a snipper never leaves or skips a cell before it looks (slice 4's slime
+must hold the bound for the speed times the slime factor); the snip race is accepted (a plant placed
+beside a ready snipper on the very tick it crosses into its next cell is marked but not cut, for that
+one tick); and a bonus's hint text is its blurb alone, while the words of what it must be dropped on
+belong to the HUD (`TrayBonus.aim`). Next: slice 3, nine new levels (twelve in areas 1 to 3, opening
+areas 2 and 3) and the gates H, M, P and A.
 
 Release finish line. `v1.0.0` is tagged only when every line is true and checked by a command:
 

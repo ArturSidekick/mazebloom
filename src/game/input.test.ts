@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { plantAtCell, plantCoverage, sightLost, step } from '../sim/index.ts'
 import type { Command, World } from '../sim/types.ts'
 import { commandFor, ghostFor, itemForKey, sameItem, wouldGrow } from './input.ts'
-import { createWorld, DARE_PLANTS, SHOTS, TEST_DEFS, TEST_LEVELS } from './testkit.ts'
+import { createWorld, DARE_PLANTS, DROPS, SHOTS, TEST_DEFS, TEST_LEVELS } from './testkit.ts'
 
 /** A fixture level (0 First Furrow, 1 Twin Burrows, 2 Rockery) on the fixture definitions. */
 function world(level = 0): World {
@@ -44,6 +44,21 @@ describe('what is in hand', () => {
     })
     expect(itemForKey(shots, '9', 'Digit9')).toBeNull()
     expect(itemForKey(shots, '0', 'Digit0')).toBeNull()
+  })
+
+  it('a tray of five bonuses is picked up by Q, W, E, R and T, in tray order', () => {
+    const drops = createWorld(DROPS, 1)
+    const keys = ['q', 'W', 'e', 'R', 't']
+    DROPS.bonuses.forEach((offered, i) => {
+      const key = keys[i]!
+      expect(itemForKey(drops, key, `Key${key.toUpperCase()}`)).toEqual({ kind: 'bonus', bonus: offered.id })
+    })
+    expect(DROPS.bonuses.map((b) => b.id)).toEqual(['spray', 'fire', 'can', 'tea', 'whistle'])
+    expect(itemForKey(drops, 'y', 'KeyY')).toBeNull()
+    // two bonuses: E, R and T pick up nothing
+    const rockery = world(2)
+    expect(itemForKey(rockery, 'e', 'KeyE')).toBeNull()
+    expect(itemForKey(rockery, 't', 'KeyT')).toBeNull()
   })
 })
 

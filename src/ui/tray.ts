@@ -7,6 +7,7 @@
  */
 import { bonusIcon, dewIcon, insectIcon, plantIcon, traitIcon } from '../render/art/index.ts'
 import type { BonusId, InsectId, PlantId } from '../sim/types.ts'
+import { createBosses } from './bosses.ts'
 import {
   attrSetter,
   button,
@@ -24,6 +25,7 @@ import {
 } from './dom.ts'
 import {
   bonusAria,
+  bossPlace,
   callAria,
   callTitle,
   chipsKey,
@@ -33,7 +35,9 @@ import {
   percent,
   pips,
   plantAria,
+  stripFit,
   type BurrowGroup,
+  type StripFit,
 } from './format.ts'
 import { costTag, marks } from './marks.ts'
 import type { HudHandlers, PlayingHud, TrayBonus, TrayPlant, UiTarget } from './types.ts'
@@ -265,7 +269,36 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
   const setCallLabel = attrSetter(call, 'aria-label')
   const setChipsHidden = hiddenSetter(callChips)
 
-  const root = el('div', 'mb-tray', plantRow, tools, call)
+  // the boss bars lie over the button, on its grid area (bosses.ts)
+  const bosses = createBosses(handlers)
+  const root = el('div', 'mb-tray', plantRow, tools, call, bosses.root)
+  // Pointing at a bar is reported by where the pointer is: as a strip the bars take no pointer events,
+  // so that a press there is a press of the Rush button. A touch never points (HudHandlers.markBoss).
+  root.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'touch') bosses.pointAt({ x: event.clientX, y: event.clientY })
+  })
+  root.addEventListener('pointerleave', () => bosses.pointAt(null))
+  // where the line of chips starts in the slab, for the bars that take it while the wave is fought
+  let lineTop = 0
+  // where the strip lies on the button's top edge while a rush is on offer
+  let strip: StripFit = stripFit(-Infinity, Infinity)
+  let lineKey = ''
+
+  /**
+   * The room for the rush strip: where the tray's lowest row above the button ends and where the
+   * button's title starts, from the button's top edge. Read from the boxes on screen; the button is not
+   * pressed or lifted while a rush is on offer and the layout changes, so its box is where it stands.
+   */
+  function stripRoom(): StripFit {
+    const box = call.getBoundingClientRect()
+    let above = -Infinity
+    for (const row of [plantRow, tools]) {
+      const r = row.getBoundingClientRect()
+      const across = Math.min(r.right, box.right) - Math.max(r.left, box.left)
+      if (r.width > 0 && r.top < box.top && across > 0) above = Math.max(above, r.bottom - box.top)
+    }
+    return stripFit(above, callHead.getBoundingClientRect().top - box.top)
+  }
 
   const plants = new Map<PlantId, Item<TrayPlant>>()
   const bonuses = new Map<BonusId, Item<TrayBonus>>()
@@ -406,7 +439,17 @@ export function createTray(handlers: HudHandlers, onLayout: () => void): Tray {
 
       const showChips =
         (kind === 'call' || kind === 'rush') && hud.nextWave !== null && hud.nextWave.length > 0
-      setChipsHidden(!showChips)
+      const place = bossPlace(hud)
+      // in the fight the empty line of chips keeps the title where it stands in calm, and the bars lie on it
+      setChipsHidden(!showChips && place !== 'slab')
+      const nextLine = place === null ? '' : `${layout}|${place}`
+      if (nextLine !== lineKey) {
+        lineKey = nextLine
+        // read only when the layout changed: the slab's parts and the tray's rows have fixed heights
+        if (place === 'slab') lineTop = call.clientTop + callChips.offsetTop
+        if (place === 'strip') strip = stripRoom()
+      }
+      bosses.update(hud.bosses, hud.bossesMore, place, lineTop, strip)
       const nextKey = showChips ? chipsKey(hud.nextWave) : ''
       if (nextKey !== chipKey) {
         chipKey = nextKey

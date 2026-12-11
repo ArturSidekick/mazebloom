@@ -3,9 +3,10 @@
  * listens to its events and never changes either. A frame is painted back to front:
  *
  *   lawn and bed with rocks, ponds and paving (cached) > pond ripple > burrows > coverage tints, the
- *   hatched band a plant cannot see and the upgrade preview > trail > zones > landing rings > plants >
- *   tier pips > insects > apple > pods in the air > effects > burrow badges > blinds crosses, ghost,
- *   selection ring, hints
+ *   hatched band a plant cannot see and the upgrade preview > trail > dash rails > zones (spray, fire,
+ *   mud) > landing rings > plants > tier pips > haste droplets and scissors > heal and stench rings >
+ *   insects > apple > pods in the air > effects > burrow badges > blinds crosses, ghost, selection
+ *   ring, hints > the ring round the marked insect
  *
  * Each layer lives in its own file; this one wires them together and owns the canvas size, the screen
  * shake and the few caches that depend on the world. Every number comes from the world drawn
@@ -16,14 +17,43 @@ import type { World } from '../sim/types.ts'
 import { createBackground } from './background.ts'
 import { createEffects } from './effects.ts'
 import { createEntities } from './entities.ts'
-import { blockedCells, createGhostLayer } from './ghost.ts'
+import { blockedCells, createGhostLayer, drawMarkRing } from './ghost.ts'
+import { createPreviews, type Rail } from './previews.ts'
 import { PALETTE } from './palette.ts'
+import { drawDashRail } from './art/index.ts'
+import { gridToScreen } from './camera.ts'
+import type { Camera } from './camera.ts'
+import type { Ctx } from './draw.ts'
 import { createShots } from './shots.ts'
 import { createTrail } from './trail.ts'
 import type { Renderer } from './types.ts'
 import { drawZones } from './zones.ts'
 
 const NO_CELLS: readonly number[] = []
+
+/**
+ * The rails of each straight a dasher will charge, on the ground: from the first cell's centre along
+ * the straight (turned to it on screen, so a transposed board needs nothing more).
+ */
+export function drawRails(ctx: Ctx, cam: Camera, cols: number, rails: readonly Rail[]): void {
+  const px = 1 / cam.cell
+  for (let i = 0; i < rails.length; i++) {
+    const rail = rails[i]!
+    if (rail.length < 2) continue
+    const a = rail[0]!
+    const b = rail[1]!
+    const ax = a % cols
+    const bx = b % cols
+    const p = gridToScreen(cam, ax + 0.5, (a - ax) / cols + 0.5)
+    const q = gridToScreen(cam, bx + 0.5, (b - bx) / cols + 0.5)
+    ctx.save()
+    ctx.translate(p.x, p.y)
+    ctx.rotate(Math.atan2(q.y - p.y, q.x - p.x))
+    ctx.scale(cam.cell, cam.cell)
+    drawDashRail(ctx, px, rail.length)
+    ctx.restore()
+  }
+}
 
 export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   const found = canvas.getContext('2d')
@@ -41,6 +71,7 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   const entities = createEntities(makeCanvas, effects)
   const shots = createShots()
   const ghost = createGhostLayer(makeCanvas)
+  const previews = createPreviews()
 
   let width = 1
   let height = 1
@@ -110,6 +141,7 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       entities.reset()
       background.invalidate()
       shots.reset()
+      previews.reset()
       coverageWorld = null
       coverage = NO_CELLS
       blocked.length = 0
@@ -129,6 +161,14 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       // A paused game holds its particles and turning insects; idle sway keeps running on view.time
       // (unless the player asked for less motion).
       const step = view.paused || !(dt > 0) ? 0 : dt
+      // A charge rumbles the board while it runs: read from the world, so a level's end stops it.
+      let charging = false
+      if (!reduced && world.phase === 'wave') {
+        for (let i = 0; i < world.insects.length && !charging; i++) {
+          charging = world.insects[i]!.dashing && world.insects[i]!.hp > 0
+        }
+      }
+      effects.rumble(charging)
       effects.update(step)
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -159,16 +199,34 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       // Called whatever showTrail says: the trail hides its chevrons itself, and a burr plant selected
       // in a fight (where the shell hides the trail) still shows its specks and its line.
       trail.draw(ctx, world, view, selected)
+      // The scissors and the rails: what the sim says the new insects will do, shown whether or not the
+      // trail is (a fight hides the trail; the marks must still say what the walking insects will do).
+      const marks = previews.get(world, view.ghost)
+      drawRails(ctx, cam, world.cols, marks.rails)
       drawZones(ctx, world, cam, view.time, reduced)
       shots.drawGround(ctx, world, cam, step, effects)
       effects.drawGround(ctx, view)
       entities.drawPlants(ctx, world, cam, idle, dpr, reduced)
-      entities.drawInsects(ctx, world, cam, view.time, step)
+      entities.drawPlantMarks(
+        ctx,
+        world,
+        cam,
+        idle,
+        reduced || view.paused,
+        marks.snips.plants,
+        marks.snips.struck,
+      )
+      entities.drawInsects(ctx, world, cam, view.time, step, reduced)
       entities.drawApple(ctx, world, cam, idle, effects.flinch())
       shots.drawAir(ctx, cam)
       effects.draw(ctx, view)
       trail.drawBadges(ctx, world, view, width, height)
-      ghost.drawOver(ctx, world, view, width, height, dpr)
+      ghost.drawOver(ctx, world, view, width, height, dpr, marks.snips.ghost)
+      // Who a strike would take, or the boss the HUD names: ringed over everything.
+      if (view.markedInsect >= 0) {
+        const at = entities.drawnAt(view.markedInsect)
+        if (at) drawMarkRing(ctx, cam, at.x, at.y, at.r, view.time, reduced)
+      }
     },
 
     takeHitStop() {

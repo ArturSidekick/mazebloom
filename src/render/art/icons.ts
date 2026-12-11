@@ -14,8 +14,9 @@ import { PALETTE } from '../palette.ts'
 import { drawApple } from './apple.ts'
 import { drawInsect } from './insects.ts'
 import { drawPlant } from './plants.ts'
-import { dewPath, drawBonusIcon, drawDew, drawStar, drawTierPips } from './props.ts'
+import { dewPath, drawBonusIcon, drawDew, drawScissors, drawStar, drawTierPips } from './props.ts'
 import {
+  TAU,
   buildScallop,
   circle,
   detailW,
@@ -79,6 +80,8 @@ export function plantIcon(kind: PlantId, size: number, tier = 1): HTMLCanvasElem
         pop: 1,
         tier,
         ready: 1,
+        wilt: 0,
+        haste: 0,
       })
       drawTierPips(ctx, tier, px)
     }),
@@ -105,6 +108,9 @@ export function insectIcon(kind: InsectId, size: number, body = INSECTS[kind].si
         sprayed: false,
         limping: false,
         burr: 0,
+        healed: false,
+        dashing: false,
+        carrying: false,
       })
     }),
   )
@@ -373,10 +379,108 @@ const FEATURE_ICONS: Record<FeatureId, IconDraw> = {
  * here because the renderer may not import the HUD: a trait added there fails to compile where the
  * HUD passes it to traitIcon, until it is added here with its drawing.
  */
-export type TraitIconId = 'armoured'
+export type TraitIconId = 'armoured' | 'boss' | 'unslowable' | 'snips' | 'stench' | 'heals' | 'dashes'
+
+/** A boss: a three-pointed crown with a bead on each point. Gold, as a prize is; never red. */
+const crown: IconDraw = (ctx, px) => {
+  const w = lineW(px)
+  ctx.beginPath()
+  ctx.moveTo(-0.36, 0.3)
+  ctx.lineTo(-0.4, -0.2)
+  ctx.lineTo(-0.18, 0.02)
+  ctx.lineTo(0, -0.3)
+  ctx.lineTo(0.18, 0.02)
+  ctx.lineTo(0.4, -0.2)
+  ctx.lineTo(0.36, 0.3)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.star, w)
+  ctx.beginPath()
+  ctx.moveTo(-0.3, 0.17)
+  ctx.lineTo(0.3, 0.17)
+  stroke(ctx, PALETTE.ink, detailW(px))
+  ctx.beginPath()
+  for (const [x, y] of [
+    [-0.4, -0.27],
+    [0, -0.37],
+    [0.4, -0.27],
+  ] as const) {
+    ctx.moveTo(x + 0.07, y)
+    ctx.arc(x, y, 0.07, 0, TAU)
+  }
+  fillInk(ctx, PALETTE.flameHot, detailW(px))
+}
+
+/** Never slowed: a drop of gum struck through with an ink bar. A shape, so not red. */
+const unslowed: IconDraw = (ctx, px) => {
+  const w = lineW(px)
+  ctx.beginPath()
+  ctx.moveTo(0, -0.38)
+  ctx.bezierCurveTo(0.1, -0.16, 0.3, 0.0, 0.3, 0.14)
+  ctx.arc(0, 0.14, 0.3, 0, Math.PI)
+  ctx.bezierCurveTo(-0.3, 0.0, -0.1, -0.16, 0, -0.38)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.gum, w)
+  ctx.beginPath()
+  ctx.moveTo(-0.38, 0.38)
+  ctx.lineTo(0.38, -0.38)
+  band(ctx, PALETTE.cream, Math.max(0.07, 1.4 * px), w)
+}
+
+/** Snips: the open scissors the field sets beside a plant a Leafcutter will cut. */
+const snips: IconDraw = (ctx, px) => {
+  ctx.scale(0.92, 0.92)
+  drawScissors(ctx, lineW(px) / 0.92)
+}
+
+/** Stench: three curls of smell rising, side by side. */
+const curls: IconDraw = (ctx, px) => {
+  ctx.beginPath()
+  for (const x of [-0.24, 0, 0.24]) {
+    ctx.moveTo(x, 0.38)
+    ctx.bezierCurveTo(x - 0.16, 0.18, x + 0.16, 0.02, x, -0.14)
+    ctx.bezierCurveTo(x - 0.1, -0.24, x + 0.04, -0.38, x + 0.1, -0.32)
+  }
+  band(ctx, PALETTE.wilt, Math.max(0.08, 1.6 * px), lineW(px))
+}
+
+/** Heals: a plus sign made of two leaf bits, as on the Nurse Ant's back. */
+const mends: IconDraw = (ctx, px) => {
+  const w = lineW(px)
+  leaf(ctx, 0, -0.42, 0, 0.42, 0.11)
+  fillInk(ctx, PALETTE.leafLight, w)
+  leaf(ctx, -0.42, 0, 0.42, 0, 0.11)
+  fillInk(ctx, PALETTE.leafLight, w)
+}
+
+/** Dashes: a bold arrow with three streaks of dust behind it. */
+const charge: IconDraw = (ctx, px) => {
+  const w = lineW(px)
+  ctx.beginPath()
+  for (const y of [-0.18, 0, 0.18]) {
+    ctx.moveTo(-0.44, y)
+    ctx.lineTo(-0.16, y)
+  }
+  stroke(ctx, PALETTE.ink, Math.max(0.05, 1.3 * px))
+  ctx.beginPath()
+  ctx.moveTo(-0.08, -0.12)
+  ctx.lineTo(0.12, -0.12)
+  ctx.lineTo(0.12, -0.3)
+  ctx.lineTo(0.44, 0)
+  ctx.lineTo(0.12, 0.3)
+  ctx.lineTo(0.12, 0.12)
+  ctx.lineTo(-0.08, 0.12)
+  ctx.closePath()
+  fillInk(ctx, PALETTE.cream, w)
+}
 
 const TRAIT_ICONS: Record<TraitIconId, IconDraw> = {
   armoured: shield,
+  boss: crown,
+  unslowable: unslowed,
+  snips,
+  stench: curls,
+  heals: mends,
+  dashes: charge,
 }
 
 /** One drawing per kind of Dare: what the Dare counts. A rush Dare wears the mark of the rush rule. */

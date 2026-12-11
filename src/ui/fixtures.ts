@@ -10,7 +10,9 @@
  *                      paused-wave-list | menu-areas | won-stars | selection-dare-wave |
  *                      selection-dare-upgrade | selection-capped | goals-over | lost-kept |
  *                      menu-area-next | selection-scatterpod | selection-hitchburr |
- *                      selection-arrowleaf | selection-duskbloom
+ *                      selection-arrowleaf | selection-duskbloom | boss-wave | bosses-crowded |
+ *                      boss-rush | paused-bosses | selection-wilted | selection-hasted | hint-tea |
+ *                      hint-whistle | arrival-boss | wave-new-bugs
  *   &ax=0.5&ay=0.4     where the selected plant stands, as a share of the free field (selection states)
  *   &cell=64           the side of the selected plant's cell, as the shell's camera would give it
  *   &tray=crowded      any state with the fullest tray the HUD lays out: eight plants, five bonuses
@@ -21,12 +23,13 @@
  *                      (also the tier of selection-scatterpod and the other new plants' states)
  *   &stats=[...]       the stat lines of the selected plant and of the card, as JSON StatLine[]: to
  *                      try another wording than the page's own (see statsOf) in the real layout
+ *   &longname          the first boss bar of bosses-crowded and boss-rush has a name far longer than
+ *                      any of the game's, which the bar ends in an ellipsis
  *
  * Without &cell the selected plant's cell is as large as the camera would draw it on the smallest level,
  * which is the worst case for the selection panel. The other states have the tray of a level of the
  * MVP: its four plants. The crowded states fill the tray as the full game may: every plant of the game
- * (eight) and five bonuses. The bonuses the game does not have yet are fakes that exist only on this
- * page (they borrow the art of a real bonus); the game data is not touched. The stat lines of the
+ * (eight) and its five bonuses. The game data is not touched. The stat lines of the
  * selections and cards are the page's own, in the shell's manner (game/screen.ts, statLines) and in
  * the words slice 1 gives the shot and burr plants ("Range 3 to 5.5", "Splash 1, up to 4 bugs", "Burr
  * 1 a cell for 16 cells"), each new plant shown at the tier whose offer changes its longest line.
@@ -50,18 +53,20 @@ import {
   upgradeNote,
 } from '../game/reasons.ts'
 import { PALETTE } from '../render/palette.ts'
-import type { Arrival, BonusId, InsectId, PlantId, PlantTier } from '../sim/types.ts'
+import type { Arrival, BonusId, InsectAbility, InsectId, PlantId, PlantTier } from '../sim/types.ts'
 import { MOTION_ATTRIBUTE } from './dom.ts'
 import { SPEEDS, tierText } from './format.ts'
 import { createHud } from './hud.ts'
 import type {
   AreaCard,
   ArrivalCard,
+  BossBar,
   Goals,
   GuideView,
   Hud,
   HudHandlers,
   IconRef,
+  InsectTrait,
   LevelCard,
   MenuView,
   MotionSetting,
@@ -122,6 +127,16 @@ export const STATES = [
   'selection-hitchburr',
   'selection-arrowleaf',
   'selection-duskbloom',
+  'boss-wave',
+  'bosses-crowded',
+  'boss-rush',
+  'paused-bosses',
+  'selection-wilted',
+  'selection-hasted',
+  'hint-tea',
+  'hint-whistle',
+  'arrival-boss',
+  'wave-new-bugs',
 ] as const
 export type StateId = (typeof STATES)[number]
 
@@ -129,6 +144,9 @@ export interface LogEntry {
   name: string
   args: unknown[]
 }
+
+/** A name longer than any the game has: a bar ends it in an ellipsis and never wraps (&longname). */
+const LONG_BOSS_NAME = 'Great Horned Rhinoceros Beetle of the Lower Rockery'
 
 const params = new URLSearchParams(location.search)
 const anchorShare = { x: Number(params.get('ax') ?? 0.5), y: Number(params.get('ay') ?? 0.42) }
@@ -138,6 +156,7 @@ const askedGrow = Number(params.get('grow') ?? 0)
 const askedPlant = PLANT_IDS.find((id) => id === params.get('plant') && !PLANTS[id].wall) ?? 'lancegrass'
 const askedTier = Number(params.get('tier') ?? 2)
 const askedStats = parseStats(params.get('stats'))
+const longName = params.has('longname') ? LONG_BOSS_NAME : 'Rhinoceros Beetle'
 
 /** &stats: a JSON list of stat lines, or null when absent or not one. */
 function parseStats(text: string | null): StatLine[] | null {
@@ -155,20 +174,6 @@ function parseStats(text: string | null): StatLine[] | null {
     return null
   }
 }
-
-/**
- * Bonuses the game does not have (yet), to fill the tray as the full game may. The ids are cast: only
- * this page ever sees them, and the art falls back to a real bonus's drawing.
- */
-interface FakeEntry {
-  id: string
-  name: string
-}
-const FAKE_BONUSES: FakeEntry[] = [
-  { id: 'fixture-frost', name: 'Frost Jar' },
-  { id: 'fixture-ladybirds', name: 'Ladybirds' },
-  { id: 'fixture-raincloud', name: 'Rain Cloud' },
-]
 
 /** The tray of a level of the MVP, which every state shows unless it fills the tray. */
 const LEVEL_TRAY: readonly PlantId[] = ['bramblet', 'lancegrass', 'coilvine', 'gumweed']
@@ -202,26 +207,19 @@ function eightPlants(dew: number, armed: PlantId | null): TrayPlant[] {
   return PLANT_IDS.map((id) => plant(id, dew, armed))
 }
 
+/** The bonuses in the order of the game's data, and the keys the shell gives them. */
+const BONUS_IDS = Object.keys(BONUSES) as BonusId[]
+const BONUS_KEYS = ['Q', 'W', 'E', 'R', 'T']
+
+/** The five bonuses of the game, in the order of its data: the fullest tray the HUD lays out. */
 function fiveBonuses(patch: Partial<TrayBonus>): TrayBonus[] {
-  const keys = ['E', 'R', 'T']
-  return [
-    bonus('spray', { charges: 2, max: 3, ...patch }),
-    bonus('fire', { charges: 1, max: 2, ...patch }),
-    ...FAKE_BONUSES.map((f, i): TrayBonus => ({
-      bonus: f.id as BonusId,
-      name: f.name,
-      blurb: 'A bonus that exists only on the HUD review page.',
-      charges: i,
-      max: 2 + (i % 2),
-      armed: false,
-      cooldown: 0,
-      usable: false,
-      hotkey: keys[i] ?? '',
-      fresh: false,
-      breaksDare: false,
-      ...patch,
-    })),
-  ]
+  return BONUS_IDS.map((id, i) => bonus(id, { charges: i % 3, max: 2 + (i % 2), ...patch }))
+}
+
+/** What a bonus must be dropped on, as the shell words TrayBonus.aim from its effect. */
+function aimOf(id: BonusId): TrayBonus['aim'] {
+  const kind = BONUSES[id].effect.kind
+  return kind === 'haste' ? 'plant' : kind === 'strike' ? 'insect' : 'field'
 }
 
 function bonus(id: BonusId, patch: Partial<TrayBonus>): TrayBonus {
@@ -235,9 +233,40 @@ function bonus(id: BonusId, patch: Partial<TrayBonus>): TrayBonus {
     armed: false,
     cooldown: 0,
     usable: false,
-    hotkey: id === 'spray' ? 'Q' : 'W',
+    hotkey: BONUS_KEYS[BONUS_IDS.indexOf(id)] ?? '',
     fresh: false,
+    aim: aimOf(id),
     breaksDare: false,
+    ...patch,
+  }
+}
+
+/** A species' badges as the shell derives them (InsectDef): boss first, then its abilities, then armour. */
+function traitsOf(id: InsectId): InsectTrait[] {
+  const def = INSECTS[id]
+  const traits: InsectTrait[] = def.boss ? ['boss'] : []
+  for (const ability of def.abilities) traits.push(ABILITY_TRAITS[ability.kind])
+  if (def.armour > 0) traits.push('armoured')
+  return traits
+}
+
+const ABILITY_TRAITS: Record<InsectAbility['kind'], InsectTrait> = {
+  unslowable: 'unslowable',
+  snip: 'snips',
+  stench: 'stench',
+  heal: 'heals',
+  dash: 'dashes',
+}
+
+/** A boss on the field, as the shell gives it to the HUD. */
+function bossBar(insectId: number, hp: number, state = '', patch: Partial<BossBar> = {}): BossBar {
+  return {
+    insectId,
+    kind: 'rhino',
+    name: INSECTS.rhino.name,
+    hp,
+    traits: traitsOf('rhino'),
+    state,
     ...patch,
   }
 }
@@ -250,7 +279,7 @@ function chip(insect: InsectId, count: number, entrance: number, fresh = false):
     size: def.size,
     count,
     entrance,
-    traits: def.armour > 0 ? ['armoured'] : [],
+    traits: traitsOf(insect),
     fresh,
   }
 }
@@ -310,6 +339,8 @@ function playing(patch: Partial<PlayingHud> = {}): PlayingHud {
     nextWave: BIG_WAVE.slice(),
     selection: null,
     hint: null,
+    bosses: [],
+    bossesMore: 0,
     goals: null,
     speed: 1,
     paused: false,
@@ -596,6 +627,7 @@ function levelCard(i: number, patch: Partial<LevelCard> = {}): LevelCard {
     bestBites: i === 0 ? 17 : null,
     maxBites: level.appleBites,
     arrivals: (level.arrivals ?? []).map(refOf),
+    boss: false,
     ...patch,
   }
 }
@@ -616,6 +648,7 @@ function fakeLevel(area: number, place: number, name: string, patch: Partial<Lev
     bestBites: null,
     maxBites: 20,
     arrivals: [],
+    boss: false,
     ...patch,
   }
 }
@@ -696,7 +729,13 @@ function areasView(): MenuView {
     levelCard(0, { stars: ALL_STARS, bestBites: 19 }),
     levelCard(1, { stars: WIN_ONLY, bestBites: 14 }),
     levelCard(2, { unlocked: true, lockNote: '' }),
-    fakeLevel(1, 4, 'Stone Steps', { unlocked: true, dareText: 'Never dig up a plant' }),
+    // a boss walks here: the level card wears the boss badge, its glyph and its word
+    fakeLevel(1, 4, 'Stone Steps', {
+      unlocked: true,
+      dareText: 'Never dig up a plant',
+      boss: true,
+      arrivals: [{ kind: 'insect', insect: 'rhino' }],
+    }),
     fakeLevel(1, 5, 'Long Border', { lockNote: 'Win 1-3 or 1-4 first' }),
   ]
   return {
@@ -1315,6 +1354,118 @@ export function buildScreen(state: StateId, field: Rect): Screen {
       }
     case 'paused':
       return { screen: 'paused', hud: fighting({ paused: true }) }
+    case 'boss-wave':
+      // one boss under fire, charging: its bar stands in the fought slab, in the line of the chips
+      return { screen: 'playing', hud: fighting({ bosses: [bossBar(41, 0.62, 'Charging')] }) }
+    case 'bosses-crowded':
+      // a rushed boss wave: two bars and "+1", and the fullest tray at once (with &tray=crowded)
+      return {
+        screen: 'playing',
+        hud: fighting({
+          bosses: [bossBar(41, 0.62, 'Charging', { name: longName }), bossBar(57, 0.18)],
+          bossesMore: 1,
+        }),
+      }
+    case 'boss-rush':
+      // a rush on offer while two bosses walk: the bars shrink to a strip along the button's top edge,
+      // clear of the cracked star
+      return {
+        screen: 'playing',
+        hud: fighting({
+          dew: 96,
+          bugsLeft: 6,
+          call: { kind: 'rush', enabled: true, bonus: 15, breaksDare: true },
+          bosses: [bossBar(41, 0.62, 'Charging', { name: longName }), bossBar(57, 0.18)],
+          bossesMore: 2,
+          nextWave: [chip('rhino', 1, 1, true), chip('ant', 12, 2)],
+        }),
+      }
+    case 'paused-bosses':
+      // the pause sheet lists the bosses alive with every trait in words, and counts the rest
+      return {
+        screen: 'paused',
+        hud: fighting({
+          paused: true,
+          bosses: [bossBar(41, 0.62, 'Charging'), bossBar(57, 0.18)],
+          bossesMore: 1,
+          nextWave: [chip('rhino', 1, 1), chip('nurse', 2, 2), chip('ant', 12, 2)],
+        }),
+      }
+    case 'selection-wilted':
+      // cut by a Leafcutter: the plant blocks and does not fight; a tier bought now also roots it
+      return {
+        screen: 'playing',
+        hud: fighting({
+          dew: 96,
+          selection: upgradable(anchor, 1, true, {
+            status: [
+              { kind: 'wilted', label: 'Wilted', seconds: 4.2 },
+              { kind: 'rooting', label: 'Rooting', seconds: 1.6 },
+            ],
+          }),
+        }),
+      }
+    case 'selection-hasted':
+      // all three statuses at once (a wilt the tea did not reach is not a real case; the page shows
+      // the three glyphs together); with &grow=5 on a wall the statuses stand on the icon's edge
+      return {
+        screen: 'playing',
+        hud: fighting({
+          dew: 96,
+          selection: upgradable(anchor, 2, true, {
+            status: [
+              { kind: 'hasted', label: 'Hasted', seconds: 6.5 },
+              { kind: 'wilted', label: 'Wilted', seconds: 2.1 },
+              { kind: 'rooting', label: 'Rooting', seconds: 0.8 },
+            ],
+          }),
+        }),
+      }
+    case 'hint-tea':
+    case 'hint-whistle': {
+      // a bonus that must land on a plant or near a bug: the strip says so beside its name
+      const id: BonusId = state === 'hint-tea' ? 'tea' : 'whistle'
+      return {
+        screen: 'playing',
+        hud: fighting({
+          bonuses: fiveBonuses({ usable: true, charges: 2 }).map((b) => ({ ...b, armed: b.bonus === id })),
+          hint: { title: BONUSES[id].name, text: BONUSES[id].blurb },
+        }),
+      }
+    }
+    case 'arrival-boss':
+      // a boss's card: every trait it has, each a badge with its word
+      return {
+        screen: 'arrival',
+        over: 'field',
+        hud: playing({ waveNumber: 4 }),
+        menu: null,
+        card: card({
+          key: 'insect:rhino',
+          icon: { kind: 'insect', insect: 'rhino' },
+          kicker: 'New bug',
+          title: INSECTS.rhino.name,
+          tag: 'Boss',
+          lines: [INSECTS.rhino.blurb],
+          traits: traitsOf('rhino'),
+        }),
+        index: 0,
+        count: 1,
+        mode: 'new',
+      }
+    case 'wave-new-bugs':
+      // the four bugs of slice 2 in the next wave: the slab draws each one's first trait as a glyph
+      return {
+        screen: 'playing',
+        hud: playing({
+          nextWave: [
+            chip('leafcutter', 3, 1, true),
+            chip('nurse', 2, 1),
+            chip('stink', 4, 2),
+            chip('rhino', 1, 2, true),
+          ],
+        }),
+      }
     case 'won':
       return {
         screen: 'result',
@@ -1355,6 +1506,8 @@ function crowd(hud: PlayingHud): Pick<PlayingHud, 'plants' | 'bonuses'> {
     plants: eightPlants(hud.dew, armed).map((p, i) => ({ ...p, fresh: fresh && i % 3 === 0, breaksDare })),
     bonuses: fiveBonuses(wave ? { cooldown: 0.4 } : {}).map((b, i) => ({
       ...b,
+      // the bonus in hand stays in hand (the hint states): the strip says what it must be dropped on
+      armed: hud.bonuses.some((own) => own.bonus === b.bonus && own.armed),
       fresh: (hud.bonuses[i]?.fresh ?? false) || (fresh && i === 4),
       breaksDare: hud.bonuses[i]?.breaksDare ?? false,
     })),

@@ -45,7 +45,15 @@ const FEATURE_IDS = Object.keys({
   stars: true,
 } satisfies Record<FeatureId, true>) as FeatureId[]
 /** The HUD's own union (src/ui/types.ts): every trait it can hand over must be one traitIcon takes. */
-const TRAIT_IDS = Object.keys({ armoured: true } satisfies Record<InsectTrait, true>) as InsectTrait[]
+const TRAIT_IDS = Object.keys({
+  armoured: true,
+  boss: true,
+  unslowable: true,
+  snips: true,
+  stench: true,
+  heals: true,
+  dashes: true,
+} satisfies Record<InsectTrait, true>) as InsectTrait[]
 const DARE_KINDS = Object.keys({
   maxPlants: true,
   maxBonuses: true,
@@ -166,6 +174,8 @@ describe('drawPlant', () => {
                 pop: 1,
                 tier: 1,
                 ready: 1,
+                wilt: 0,
+                haste: 0,
               }
               expectNoRed(
                 kind,
@@ -184,6 +194,8 @@ describe('drawPlant', () => {
               pop: 1,
               tier: 1,
               ready: 1,
+              wilt: 0,
+              haste: 0,
             }
             const popping = {
               px,
@@ -195,6 +207,8 @@ describe('drawPlant', () => {
               pop: k,
               tier: 1,
               ready: 1,
+              wilt: 0,
+              haste: 0,
             }
             expectNoRed(
               kind,
@@ -222,9 +236,13 @@ describe('drawPlant', () => {
         pop: -0.2,
         tier: 1,
         ready: -0.5,
+        wilt: 1.7,
+        haste: 2,
       }
       check(kind, (ctx) => drawPlant(ctx, kind, pose))
-      check(kind, (ctx) => drawPlant(ctx, kind, { ...pose, attack: -1, rooting: -1, pop: 2 }))
+      check(kind, (ctx) =>
+        drawPlant(ctx, kind, { ...pose, attack: -1, rooting: -1, pop: 2, wilt: -1, haste: -1 }),
+      )
     }
   })
 
@@ -240,6 +258,8 @@ describe('drawPlant', () => {
         pop: 1,
         tier: 1,
         ready: 1,
+        wilt: 0,
+        haste: 0,
       }
       check(kind, (ctx) => drawPlant(ctx, kind, pose), 150)
     }
@@ -326,6 +346,9 @@ describe('drawInsect', () => {
         sprayed: true,
         limping: false,
         burr: 0,
+        healed: false,
+        dashing: false,
+        carrying: false,
       }
       drawInsect(ctx, kind, size(kind), pose)
       // The only spray-coloured fill is the beads, and no spray-coloured shape is as big as the body.
@@ -352,6 +375,9 @@ describe('drawInsect', () => {
                 sprayed: (states & 4) !== 0,
                 limping: (states & 1) !== 0,
                 burr: (states % 3) / 2,
+                healed: false,
+                dashing: false,
+                carrying: false,
               }
               expectNoRed(
                 kind,
@@ -375,6 +401,9 @@ describe('drawInsect', () => {
       sprayed: false,
       limping: false,
       burr: 0,
+      healed: false,
+      dashing: false,
+      carrying: false,
     }
     const calls = Object.fromEntries(
       INSECT_IDS.map((kind) => [

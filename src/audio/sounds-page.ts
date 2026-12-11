@@ -7,9 +7,10 @@
  * its edges (a click is a sample far from zero where the sound starts or stops) and its pitch contour.
  */
 import { DEFS } from '../data/defs.ts'
-import type { PlantId, SimEvent } from '../sim/types.ts'
+import type { BonusId, InsectId, PlantId, SimEvent } from '../sim/types.ts'
 import { createAudio, createMasterChain, outputLevel, VOICE_CAP } from './engine.ts'
 import { LIMP_PITCH, rateLimitOf, STREAK_MAX } from './events.ts'
+import { RUMBLE_FADE_IN, RUMBLE_FADE_OUT, startRumble } from './rumble.ts'
 import { stepRatio } from './scale.ts'
 import { makeNoiseBuffer, RECIPES, renderSound, SOUND_IDS } from './sounds.ts'
 import type { SoundId } from './types.ts'
@@ -257,6 +258,100 @@ async function analyzeTimbre(id: SoundId, pitch = 1): Promise<Timbre> {
   return { id, pitch, loudness: loudestWindow(raw), above3k, above6k }
 }
 
+/** What the charge's rumble is measured by: the numbers of a sound and of its timbre, and its edges. */
+export interface RumbleStats {
+  /** Seconds it ran before stop(). */
+  seconds: number
+  peak: number
+  /** The loudest 20 ms (RMS), as Timbre.loudness. */
+  loudness: number
+  /** RMS over the time it ran. */
+  rms: number
+  above3k: number
+  allFinite: boolean
+  /** The very first sample: zero, or it starts with a click. */
+  firstSample: number
+  /** Largest sample from the end of its fade out on: under SILENCE, or stop() did not stop it. */
+  tailPeak: number
+  /** Time of the last sample above SILENCE. */
+  audibleUntil: number
+  /**
+   * A hit's peak through the master chain alone, and the same hit's share of the output when it lands
+   * on the running rumble (the rumble's own render taken away). Not equal, and not meant to be: anything
+   * summed into the compressor adds to its reduction, and how much hangs on the noise's phase where the
+   * hit lands (measured in Chromium: 3% to 13% lower, at most about 1.2 dB). Far lower would mean the
+   * rumble ducks the fight.
+   */
+  hitAlone: number
+  hitOverRumble: number
+}
+
+/** The rumble rendered raw for `seconds`, then stopped, into `ctx`'s destination or a node given. */
+function scheduleRumble(ctx: BaseAudioContext, out: AudioNode, seconds: number, at = 0): void {
+  startRumble(ctx, out, makeNoiseBuffer(ctx), at).stop(at + seconds)
+}
+
+async function renderRumble(seconds: number, above: number | null): Promise<Float32Array> {
+  const ctx = new OfflineAudioContext(
+    1,
+    Math.ceil((seconds + RUMBLE_FADE_OUT + MARGIN) * SAMPLE_RATE),
+    SAMPLE_RATE,
+  )
+  let out: AudioNode = ctx.destination
+  if (above !== null) {
+    const filters = [0, 1].map(() => {
+      const f = ctx.createBiquadFilter()
+      f.type = 'highpass'
+      f.frequency.value = above
+      f.Q.value = -3.0103
+      return f
+    })
+    const [first, second] = filters as [BiquadFilterNode, BiquadFilterNode]
+    first.connect(second).connect(ctx.destination)
+    out = first
+  }
+  scheduleRumble(ctx, out, seconds)
+  return (await ctx.startRendering()).getChannelData(0)
+}
+
+/** The master chain's output for the rumble from LEAD_IN on, with or without a hit `hitAt` into it. */
+async function renderRumbleMaster(seconds: number, hitAt: number | null): Promise<Float32Array> {
+  const end = Math.max(seconds + RUMBLE_FADE_OUT, hitAt === null ? 0 : hitAt + RECIPES.hit.duration)
+  const ctx = new OfflineAudioContext(1, Math.ceil((LEAD_IN + end + MARGIN) * SAMPLE_RATE), SAMPLE_RATE)
+  const input = createMasterChain(ctx, 1).input
+  if (seconds > 0) scheduleRumble(ctx, input, seconds, LEAD_IN)
+  if (hitAt !== null) renderSound(ctx, input, makeNoiseBuffer(ctx), 'hit', LEAD_IN + hitAt, 1)
+  return (await ctx.startRendering()).getChannelData(0).subarray(Math.round(LEAD_IN * SAMPLE_RATE))
+}
+
+async function analyzeRumble(seconds = 1.5): Promise<RumbleStats> {
+  const data = await renderRumble(seconds, null)
+  const m = measure(data, seconds + RUMBLE_FADE_OUT + 0.02)
+  const total = Math.max(energy(data), Number.MIN_VALUE)
+  const above3k = energy(await renderRumble(seconds, 3000)) / total
+  // The hit lands well after the swell, where the rumble runs at its full level.
+  const hitAt = Math.min(seconds / 2, RUMBLE_FADE_IN + 0.4)
+  const alone = await renderRumbleMaster(0, hitAt)
+  const rumbleOnly = await renderRumbleMaster(seconds, null)
+  const both = await renderRumbleMaster(seconds, hitAt)
+  const hitShare = new Float32Array(both.length)
+  for (let i = 0; i < both.length; i++) hitShare[i] = (both[i] ?? 0) - (rumbleOnly[i] ?? 0)
+  const running = data.subarray(0, Math.round(seconds * SAMPLE_RATE))
+  return {
+    seconds,
+    peak: m.peak,
+    loudness: loudestWindow(data),
+    rms: Math.sqrt(energy(running) / Math.max(1, running.length)),
+    above3k,
+    allFinite: m.allFinite,
+    firstSample: m.firstSample,
+    tailPeak: m.tailPeak,
+    audibleUntil: m.audibleUntil,
+    hitAlone: peakOf(alone, 0, alone.length),
+    hitOverRumble: peakOf(hitShare, 0, hitShare.length),
+  }
+}
+
 declare global {
   interface Window {
     mazebloomAudio?: {
@@ -272,6 +367,8 @@ declare global {
       stepRatio: typeof stepRatio
       /** The smallest gap between two plays of one id in a battle (the event policy's rate limit). */
       rateLimitOf: typeof rateLimitOf
+      /** The charge's rumble, the one looping sound: run for some seconds, then stopped. */
+      analyzeRumble: typeof analyzeRumble
     }
   }
 }
@@ -287,6 +384,7 @@ window.mazebloomAudio = {
   contour,
   stepRatio,
   rateLimitOf,
+  analyzeRumble,
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -374,13 +472,24 @@ function fakeBattle(): [number, SimEvent[]][] {
     t += 0.28
   }
   script.push([t, [{ type: 'bite', insect: 9, kind: 'rove', bites: 1, bitesLeft: 4 }]])
-  script.push([t + 0.5, [{ type: 'bonusUsed', bonus: 'spray', zone: 1, x: 0, y: 0, radius: 2, cells: [] }]])
-  script.push([t + 1.4, [{ type: 'bonusUsed', bonus: 'fire', zone: 2, x: 0, y: 0, radius: 0, cells: [] }]])
+  script.push([t + 0.5, [used('spray', 1, 2)]])
+  script.push([t + 1.4, [used('fire', 2, 0)]])
   for (let i = 0; i < 6; i++) script.push([t + 1.6 + i * 0.22, [died]])
   script.push([t + 3.2, [{ type: 'waveCleared', wave: 0, bonus: 5, jar: 1 }]])
   script.push([t + 4.6, [{ type: 'chargeGained', bonus: 'fire' }]])
   script.push([t + 5.3, [{ type: 'won', bitesLeft: 4 }]])
   return script
+}
+
+/** A bonus dropped at the field's corner, helping and curing no plant unless told. */
+function used(
+  bonus: BonusId,
+  zone: number,
+  radius: number,
+  plants: number[] = [],
+  cured: number[] = [],
+): SimEvent {
+  return { type: 'bonusUsed', bonus, zone, x: 0, y: 0, radius, cells: [], plants, cured }
 }
 
 /** An attack event of a plant at tier 1 that lands at once on `targets`, nothing left in the air. */
@@ -487,6 +596,72 @@ function volley(kind: 'pods' | 'bursts' | 'burrs' | 'stings'): [number, SimEvent
   }
 }
 
+/**
+ * A made-up wave of the four insects and three bonuses of slice 2: a Leafcutter snips two plants, a
+ * Stink Bug dies and lets off its cloud (the plants it wilts are silent: the cloud speaks), the Watering
+ * Can turns a patch to mud, Compost Tea is poured on a wilted plant and it perks up, then on healthy
+ * ones, the Rhinoceros Beetle walks on, charges down a straight and skids to a stop, charges again,
+ * the Bird Whistle calls the blackbird down on it, and it falls mid-charge, which ends the rumble.
+ */
+function fakeInsects(): [number, SimEvent[]][] {
+  const died = (insect: number, kind: InsectId): SimEvent => ({
+    type: 'died',
+    insect,
+    kind,
+    x: 4,
+    y: 2,
+    bounty: 5,
+    source: 'plant',
+  })
+  const wilted = (plant: number, cause: 'snip' | 'stench', insect: number): SimEvent => ({
+    type: 'wilted',
+    plant,
+    cell: plant,
+    ticks: 240,
+    cause,
+    insect,
+  })
+  const dashStarted = (x: number): SimEvent => ({
+    type: 'dashStarted',
+    insect: 7,
+    x,
+    y: 2.5,
+    heading: 1,
+    cells: 6,
+  })
+  return [
+    [0, [{ type: 'waveStarted', wave: 0, rush: false, bonus: 0 }]],
+    [0.8, [wilted(1, 'snip', 3)]],
+    [1.6, [wilted(2, 'snip', 3)]],
+    [2.4, [died(5, 'stink'), { type: 'stench', insect: 5, x: 4, y: 2, radius: 1.5, plants: [4, 5] }]],
+    [2.4, [wilted(4, 'stench', 5), wilted(5, 'stench', 5)]],
+    [3.4, [used('can', 3, 1.5)]],
+    [4.4, [used('tea', -1, 1, [1, 2], [1])]],
+    [5.3, [used('tea', -1, 1, [6, 7])]],
+    [6.2, [{ type: 'spawned', insect: 7, kind: 'rhino', entrance: 0 }]],
+    [7.3, [dashStarted(1.5)]],
+    [9.3, [{ type: 'dashEnded', insect: 7, x: 7.5, y: 2.5 }]],
+    [10.2, [dashStarted(7.5)]],
+    [
+      11.2,
+      [
+        used('whistle', -1, 1.5),
+        { type: 'strike', bonus: 'whistle', insect: 7, kind: 'rhino', x: 9.5, y: 2.5, damage: 250 },
+      ],
+    ],
+    [11.2, [died(7, 'rhino')]],
+    [12.4, [{ type: 'waveCleared', wave: 0, bonus: 5, jar: 1 }]],
+  ]
+}
+
+/** A charge of `seconds` on its own: the kick, the rumble, the skid. */
+function charge(seconds: number): [number, SimEvent[]][] {
+  return [
+    [0, [{ type: 'dashStarted', insect: 1, x: 1.5, y: 2.5, heading: 1, cells: 6 }]],
+    [seconds, [{ type: 'dashEnded', insect: 1, x: 7.5, y: 2.5 }]],
+  ]
+}
+
 /** Plays a script: a made-up battle has no world, so it is heard by the shipping definitions. */
 function playScript(script: [number, SimEvent[]][]): void {
   audio.unlock()
@@ -498,6 +673,19 @@ document.getElementById('shots')?.addEventListener('click', () => playScript(fak
 for (const kind of ['pods', 'bursts', 'burrs', 'stings'] as const) {
   document.getElementById(`volley-${kind}`)?.addEventListener('click', () => playScript(volley(kind)))
 }
+document.getElementById('insects')?.addEventListener('click', () => playScript(fakeInsects()))
+document.getElementById('charge')?.addEventListener('click', () => playScript(charge(2)))
+/** A charge that never ends by itself, as on a level left mid-charge: only Reset (or a pause) stops it. */
+document.getElementById('charge-open')?.addEventListener('click', () => {
+  audio.unlock()
+  audio.onEvents([{ type: 'dashStarted', insect: 1, x: 1.5, y: 2.5, heading: 1, cells: 6 }], DEFS)
+})
+let paused = false
+document.getElementById('pause')?.addEventListener('click', () => {
+  paused = !paused
+  if (paused) audio.suspend()
+  else audio.resume()
+})
 
 /** A hit, then the same hit on a limping bug: the finishing blow a third higher. */
 document.getElementById('limp')?.addEventListener('click', () => {

@@ -872,6 +872,238 @@
   color: var(--ink);
 }
 
+/* ---------- boss bars (bosses.ts) ----------
+   They take no room of their own: a layer on the Call button's grid area, as high as the button in every
+   layout (each height rule of .mb-call names .mb-bosses too), lying over it. While the wave is fought the
+   bars stand in the slab's line of chips (tray.ts measures where it starts: --line-top); while a rush is
+   on offer they are a strip along the button's top edge. One line, a fixed height, whatever the names
+   and the font: a long name ends in an ellipsis and never wraps. */
+.mb-bosses {
+  grid-area: call;
+  position: relative;
+  min-width: 0;
+  height: 78px;
+  pointer-events: none;
+  transition: transform 70ms ease-out;
+}
+
+/* the slab sits pushed into the tray while it is fought (.mb-call:disabled): the bars go with it */
+.mb-bosses[data-place='slab'] {
+  transform: translateY(var(--lift));
+}
+
+.mb-bosses__line {
+  position: absolute;
+  top: var(--line-top, 0px);
+  right: calc(var(--bd) + 6px);
+  left: calc(var(--bd) + 6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 22px;
+}
+
+.mb-boss {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 230px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--cream);
+  pointer-events: auto;
+}
+
+.mb-boss__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--cream);
+}
+
+.mb-boss__icon canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.mb-boss__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mb-boss__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 12px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+.mb-boss__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* on a narrow viewport the bar is its icon, its name and its health: traits and state are on the pause sheet */
+.mb-boss__traits,
+.mb-boss__state {
+  display: none;
+}
+
+/* an ink frame, a dark trough for what is gone, a bright bar for what is left: the field's own health bar */
+.mb-boss__track {
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  background: var(--ink-soft);
+}
+
+.mb-boss__fill {
+  display: block;
+  height: 100%;
+  background: var(--sprout);
+}
+
+/* the bosses beyond the two bars: the dark disc of the slab's chips, reading "+1" */
+.mb-bosses__more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1.5px solid var(--ink);
+  border-radius: 9px;
+  background: var(--burrow);
+  color: var(--cream);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* On a wider viewport a bar with room to spare adds the traits, as glyphs, and the state word: the name
+   comes first, so a bar beside another one (two in the line) keeps its room for the name. */
+.mb-boss {
+  container: boss / inline-size;
+}
+
+@media (min-width: 430px) {
+  @container boss (min-width: 170px) {
+    .mb-boss__traits {
+      display: inline-flex;
+      flex: none;
+      gap: 1px;
+      padding: 0 2px;
+      border-radius: 6px;
+      background: var(--cream);
+    }
+
+    .mb-boss__traits:empty {
+      display: none;
+    }
+
+    .mb-boss__traits canvas {
+      width: 12px;
+      height: 12px;
+    }
+  }
+
+  @container boss (min-width: 210px) {
+    .mb-boss__state {
+      display: block;
+      flex: 0 100 auto;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--gum-light);
+      text-overflow: ellipsis;
+    }
+  }
+}
+
+/* A rush on offer: the bar alone with the icon at its head, on the button's top edge, clear of the cracked
+   star (.mb-call .mb-marks). It takes no pointer events: a press there is a press of the Rush button.
+   tray.ts measures where it lies (format.ts, stripFit: --strip-top), between the tray's row above the
+   button and the button's title. */
+.mb-bosses[data-place='strip'] .mb-bosses__line {
+  top: var(--strip-top, -6px);
+  right: 42px;
+  left: 16px;
+  justify-content: flex-start;
+  height: 14px;
+}
+
+.mb-bosses[data-place='strip'] .mb-boss {
+  max-width: 120px;
+  height: 14px;
+  pointer-events: none;
+}
+
+.mb-bosses[data-place='strip'] .mb-boss__icon {
+  width: 14px;
+  height: 14px;
+  border-width: 1px;
+}
+
+.mb-bosses[data-place='strip'] .mb-boss__head {
+  display: none;
+}
+
+.mb-bosses[data-place='strip'] .mb-boss__track {
+  height: 9px;
+  box-shadow: 0 0 0 1.5px var(--cream);
+}
+
+.mb-bosses[data-place='strip'] .mb-bosses__more {
+  min-width: 18px;
+  height: 14px;
+  padding: 0 3px;
+  font-size: 9.5px;
+}
+
+/* The small strip, where the room is short (stripFit): the short slab of a crowded tray puts its title
+   6 px under its top edge and the bonus row ends 6 px above it; on a phone on its side 360 px high the
+   bonus cards end inside the button's edge, and the strip lies under them, over the title. */
+.mb-bosses[data-place='strip'][data-strip='small'] .mb-bosses__line {
+  height: 10px;
+}
+
+.mb-bosses[data-place='strip'][data-strip='small'] .mb-boss,
+.mb-bosses[data-place='strip'][data-strip='small'] .mb-bosses__more {
+  height: 10px;
+}
+
+.mb-bosses[data-place='strip'][data-strip='small'] .mb-boss__icon {
+  width: 10px;
+  height: 10px;
+}
+
+.mb-bosses[data-place='strip'][data-strip='small'] .mb-boss__track {
+  height: 7px;
+  box-shadow: 0 0 0 1px var(--cream);
+}
+
+.mb-bosses[data-place='strip'][data-strip='small'] .mb-bosses__more {
+  font-size: 8.5px;
+}
+
 /* A crowded tray (tray.ts decides): more than four plants stand in two rows of --plant-cols, and more
    than two bonuses get a row of their own, with the Call button under them. Smaller cards, the same
    44 px minimum. A lifted (armed) card rises less, so it stays clear of the row above. */
@@ -971,6 +1203,10 @@
 /* the Call button runs the width of the tray: what the wave brings stands in a line under the title */
 .mb-tray[data-many-tools] .mb-call {
   gap: 2px;
+  height: 54px;
+}
+
+.mb-tray[data-many-tools] .mb-bosses {
   height: 54px;
 }
 
@@ -1799,11 +2035,40 @@
   min-width: 0;
 }
 
-.mb-strip__title {
+/* the name, and beside it what a bonus must be dropped on: one line that never wraps */
+.mb-strip__head {
+  display: flex;
   flex: none;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  height: 17px;
+}
+
+.mb-strip__title {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   font-weight: 900;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* "Drop it on a plant": a tag, so it is not read as the start of the blurb */
+.mb-strip__aim {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 7px;
+  background: var(--dew-light);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2458,6 +2723,53 @@
   text-align: center;
 }
 
+/* the bosses alive, above the next wave: their health as a number and as the bar of the Call slab */
+.mb-bosslist {
+  margin-bottom: 10px;
+}
+
+.mb-bossrow {
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+}
+
+/* the name on its line, the traits and the state word on the next, from the left */
+.mb-bossrow .mb-waverow__traits {
+  flex: 1 1 100%;
+  justify-content: flex-start;
+  margin-left: 0;
+}
+
+.mb-bossrow__state {
+  padding: 0 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  background: var(--gum-light);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 16px;
+}
+
+.mb-bossrow__health {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  width: 48px;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.mb-bossrow__health .mb-boss__track {
+  width: 100%;
+}
+
+.mb-bossrows__more {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+}
+
 /* ---------- the result sheet's three stars ---------- */
 
 .mb-stars {
@@ -2640,9 +2952,13 @@
   display: none;
 }
 
+/* a boss has four badges: they wrap onto a second line, centred, rather than leave the card */
 .mb-arrival__traits {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 4px;
+  max-width: 100%;
 }
 
 .mb-arrival__traits:empty {
@@ -3287,6 +3603,12 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 1px;
+  margin-left: auto;
+}
+
+/* a boss walks here: the trait's badge, after what the level brings */
+.mb-level__boss {
+  font-size: 11.5px;
 }
 
 .mb-level__next {
@@ -3493,7 +3815,9 @@
 
   /* as high as the column leaves it: by the window, never by what the button says */
   .mb-call,
-  .mb-tray[data-many-tools] .mb-call {
+  .mb-tray[data-many-tools] .mb-call,
+  .mb-bosses,
+  .mb-tray[data-many-tools] .mb-bosses {
     align-self: end;
     height: 100%;
     min-height: 74px;
@@ -3940,6 +4264,10 @@
     height: 96px;
   }
 
+  .mb-bosses {
+    height: 96px;
+  }
+
   .mb-call__title {
     height: 24px;
     font-size: 20px;
@@ -4016,6 +4344,11 @@
   .mb-tray[data-plant-rows='2'] .mb-call,
   .mb-tray[data-many-tools] .mb-call {
     gap: 5px;
+    height: 76px;
+  }
+
+  .mb-tray[data-plant-rows='2'] .mb-bosses,
+  .mb-tray[data-many-tools] .mb-bosses {
     height: 76px;
   }
 

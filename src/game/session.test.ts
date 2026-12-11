@@ -16,7 +16,7 @@ import {
   type Session,
   type SessionDeps,
 } from './session.ts'
-import { BURRS, FIRST, LONE_ANTS, TEST_DEFS, TWIN } from './testkit.ts'
+import { BURRS, DROPS, FIRST, LONE_ANTS, TEST_DEFS, TWIN } from './testkit.ts'
 
 const FRAME = TICK_DT
 
@@ -150,6 +150,72 @@ describe('a session', () => {
     session.frame(FRAME, false)
     expect(session.toast).toMatchObject({ text: 'Save it for the bugs', tone: 'warn' })
     expect(session.toast!.id).not.toBe(first)
+  })
+
+  it('a bonus refused for its target says so in the words of its effect, also in a batch of ticks', () => {
+    const { session } = rig(DROPS)
+    session.command({ type: 'call' })
+    session.advance(1)
+    const world = session.world
+    // a cell with no plant and no bug within the Bird Whistle's reach
+    const far = (): { x: number; y: number } => {
+      for (let y = 0; y < world.rows; y++)
+        for (let x = 0; x < world.cols; x++)
+          if (world.insects.every((i) => (i.x - x - 0.5) ** 2 + (i.y - y - 0.5) ** 2 > 9)) return { x, y }
+      throw new Error('no free cell')
+    }
+    const at = far()
+    session.command({ type: 'bonus', bonus: 'tea', ...at })
+    session.advance(1)
+    expect(session.toast?.text).toBe('Drop it on a plant')
+    // two refusals on one tick, one cell: each answer is matched to its own drop, in order
+    session.command({ type: 'bonus', bonus: 'tea', ...at })
+    session.command({ type: 'bonus', bonus: 'whistle', ...at })
+    session.advance(30)
+    expect(session.toast?.text).toBe('No bug in reach')
+    session.command({ type: 'bonus', bonus: 'whistle', ...at })
+    session.command({ type: 'bonus', bonus: 'tea', ...at })
+    session.frame(FRAME, false)
+    expect(session.toast?.text).toBe('Drop it on a plant')
+    // a drop that lands, then a refusal for another reason: the cooldown the first one started
+    session.command({ type: 'bonus', bonus: 'spray', ...at })
+    session.command({ type: 'bonus', bonus: 'whistle', ...at })
+    session.frame(FRAME, false)
+    expect(session.toast?.text).toBe('Still cooling down')
+  })
+
+  it('Compost Tea refused on a plant it cannot help says there is nothing to speed up, not to drop it on a plant', () => {
+    // Drops with every plant in the tray, so a wall and a slow plant can stand alone in a ring of their own
+    const level: LevelDef = {
+      ...DROPS,
+      startDew: 1000,
+      plants: ['bramblet', 'lancegrass', 'coilvine', 'gumweed'],
+    }
+    const { session } = rig(level)
+    const world = session.world
+    const spots = { bramblet: { x: 3, y: 1 }, gumweed: { x: 7, y: 7 }, lancegrass: { x: 0, y: 7 } } as const
+    for (const plant of ['bramblet', 'gumweed', 'lancegrass'] as const)
+      session.command({ type: 'place', plant, ...spots[plant] })
+    session.frame(FRAME, false)
+    for (const at of Object.values(spots)) expect(plantAtCell(world, at.x, at.y)).not.toBeNull()
+    session.command({ type: 'call' })
+    session.advance(1)
+    const charges = (): number | undefined => world.charges.tea
+    for (const plant of ['bramblet', 'gumweed'] as const) {
+      const before = charges()
+      session.command({ type: 'bonus', bonus: 'tea', ...spots[plant] })
+      session.frame(FRAME, false)
+      expect(charges(), plant).toBe(before)
+      expect(session.toast?.text, plant).toBe('Nothing there to speed up')
+    }
+    // on an empty cell the contract's words still stand, and an attacker takes the tea
+    session.command({ type: 'bonus', bonus: 'tea', x: 5, y: 7 })
+    session.frame(FRAME, false)
+    expect(session.toast?.text).toBe('Drop it on a plant')
+    const before = charges()
+    session.command({ type: 'bonus', bonus: 'tea', ...spots.lancegrass })
+    session.frame(FRAME, false)
+    expect(charges()).toBe(before! - 1)
   })
 
   it('the same refusal twice is two toasts', () => {

@@ -5,9 +5,11 @@
  *   dev/scene.html?scene=battle          calm | maze | battle | crowd | ghost-ok | ghost-bad |
  *                                        ghost-grow | ghost-spray | ghost-fire | ghost-dare | selected |
  *                                        bitten | hints | tiers | paving | shots | band | blinds |
- *                                        burr-aim | burrs
+ *                                        burr-aim | burrs | snips | snips-ghost | snips-walk | rails |
+ *                                        charge | stench |
+ *                                        heal | strike | wilt | ghost-can | ghost-tea | mud
  *                                        and, made to be stepped: pop | thrust | lash | death | bloom |
- *                                        ignite | gaits | upgrade | undo | burst | sting
+ *                                        ignite | gaits | upgrade | undo | burst | sting | tea | swoop
  *   &freeze=1     stop time after the scene is set up, for repeatable screenshots
  *   &advance=N    frozen: then play N more frames of 1/60 s, clock, hit-stop and all, and stop again
  *   &touch=1      aim with a finger: crosshair and bubble
@@ -28,9 +30,12 @@
  *
  * Three things no shipping level has yet are staged the same way: tiers on a copy without the level's
  * tier cap, paving on a copy of Rockery with flagstones laid over some of its soil (paved()), and the
- * four plants of the full game on a copy that offers all eight (armed()).
+ * four plants of the full game on a copy that offers all eight (armed()). The insects and bonuses of
+ * slice 2 are staged on First Furrow's long straight lane (lane()): its waves are the scene's own, and
+ * its tray holds the Watering Can, the Compost Tea and the Bird Whistle beside the MVP two.
  */
 import { LEVELS, wave } from '../data/levels.ts'
+import type { WaveDef } from '../sim/types.ts'
 import { TICK_DT, TICK_RATE } from '../sim/constants.ts'
 import {
   checkBonus,
@@ -52,6 +57,7 @@ import type { BonusId, Command, LevelDef, PlantId, SimEvent, World } from '../si
 import { cellCentreToScreen, fitCamera, gridToScreen } from './camera.ts'
 import type { Camera } from './camera.ts'
 import { POP_SECONDS } from './pose.ts'
+import { dashRails, snipMarks } from './previews.ts'
 import { createRenderer } from './renderer.ts'
 import { plantGhost } from './sceneghost.ts'
 import type { Ghost, ViewState } from './types.ts'
@@ -59,6 +65,8 @@ import type { Ghost, ViewState } from './types.ts'
 interface Scene {
   world: World
   showTrail: boolean
+  /** The insect to ring (ViewState.markedInsect); without it, the one an aimed strike would take. */
+  marked?: (world: World) => number
   /** The aimed item, worked out afresh every frame because the world moves under it. */
   ghost?: (world: World) => Ghost | null
   selectedPlant?: number
@@ -109,6 +117,20 @@ interface SceneHook {
    * wear in cells (-1: it never wears off) and the grid's width. Null when no burr plant is.
    */
   burr(): { routes: (number[] | null)[]; coverage: number[]; cells: number; cols: number } | null
+  /**
+   * What the field marks, as the renderer works it out from the sim (previews.ts): the plants wearing the
+   * scissors (and those struck), the cells of each rail, and the insect ringed; each with its screen point.
+   */
+  marks(): {
+    snips: { id: number; x: number; y: number }[]
+    struck: number[]
+    /** The aimed plant would be cut: the scissors are on the ghost. */
+    ghost: boolean
+    rails: SceneCell[][]
+    marked: { id: number; x: number; y: number } | null
+  }
+  /** Cells of mud on the field, as screen centres. */
+  mud(): SceneCell[]
 }
 
 /** A cell as the hook gives it: the screen centre, and its place on the grid. */
@@ -177,6 +199,51 @@ const ALL_PLANTS: PlantId[] = [
 /** A staged bed that offers all eight plants with no tier cap: no shipping level offers the new four yet. */
 function armed(id: string): LevelDef {
   return { ...uncapped(id), plants: ALL_PLANTS }
+}
+
+/**
+ * First Furrow's bed (one straight trail along the middle row, nine cells, with soil above and below)
+ * with waves of the scene's own and all five bonuses, nine charges each. The ground of slice 2's scenes.
+ */
+function lane(waves: WaveDef[]): LevelDef {
+  return {
+    ...staged('first-furrow'),
+    waves,
+    bonuses: [
+      { id: 'spray', charges: 9 },
+      { id: 'fire', charges: 9 },
+      { id: 'can', charges: 9 },
+      { id: 'tea', charges: 9 },
+      { id: 'whistle', charges: 9 },
+    ],
+  }
+}
+
+/**
+ * A clump of attackers round (2, 3) on the lane, a pair further on, and a sturdy Stink Bug (three times
+ * the hp, so it reaches the clump through it) that the Bird Whistle ends beside the clump: its stench
+ * wilts what stands within its reach. Returns when something has wilted and a bonus may be dropped again.
+ */
+function stenchClump(): World {
+  const world = createWorld(lane([{ ...wave('1K', '6A@1+3'), hpScale: 3 }, wave('1A')]))
+  plant(world, [
+    ['lancegrass', 1, 3],
+    ['gumweed', 2, 3],
+    ['lancegrass', 3, 3],
+    ['lancegrass', 6, 3],
+    ['lancegrass', 7, 3],
+  ])
+  act(world, [{ type: 'call' }])
+  until(world, () => (first(world, 'stink')?.x ?? 0) >= 2.4, 'the Stink Bug never reached the clump')
+  act(world, [{ type: 'bonus', bonus: 'whistle', x: 2, y: 4 }])
+  until(world, () => world.plants.some((p) => p.wilt > 0), 'nothing wilted')
+  until(world, () => world.bonusCooldown === 0, 'the bonus cooldown never ended')
+  return world
+}
+
+/** The first live insect of `kind`, or null. */
+function first(world: World, kind: string): World['insects'][number] | null {
+  return world.insects.find((i) => i.kind === kind && i.hp > 0) ?? null
 }
 
 function must(condition: boolean, what: string): void {
@@ -935,6 +1002,159 @@ const SCENES: Record<string, (bench: boolean) => Scene> = {
     const cols = world.cols
     return { world, showTrail: true, hintCells: [3 * cols + 3, 7 * cols + 7] }
   },
+
+  // --- slice 2: the ground insects and the three new bonuses, on First Furrow's lane ---------------
+
+  snips: () => {
+    // In calm with a Leafcutter due: the scissors stand on the attackers the sim says it will cut (the
+    // first beside its way, then one every few cells on). A wall is never cut.
+    const world = createWorld(lane([wave('1L'), wave('1A')]))
+    plant(world, [
+      ['lancegrass', 1, 3],
+      ['coilvine', 2, 5],
+      ['lancegrass', 6, 3],
+      ['gumweed', 7, 5],
+      ['bramblet', 3, 5],
+    ])
+    return { world, showTrail: true }
+  },
+
+  'snips-ghost': () => {
+    // The same, with a Lancegrass aimed beside the burrow: cut first, it would take the mark from the
+    // plant that wears it, whose scissors are struck through.
+    const scene = SCENES.snips!(false)
+    must(checkPlace(scene.world, 'lancegrass', 0, 3).ok, 'the aimed placement is not legal')
+    return { ...scene, ghost: (w) => plantGhost(w, 'lancegrass', 0, 3) }
+  },
+
+  'snips-walk': () => {
+    // A Leafcutter on its way with the trail hidden, as in a fight: its marks still show. Nothing stands
+    // beside the first cells, so the first attacker it passes is the one it will cut.
+    // Sturdy (three times the hp), so the plants it walks past do not end it before it is under way.
+    const world = createWorld(lane([{ ...wave('1L', '2A@1+2'), hpScale: 3 }, wave('1A')]))
+    plant(world, [
+      ['bramblet', 2, 5],
+      ['lancegrass', 6, 3],
+      ['gumweed', 7, 5],
+    ])
+    act(world, [{ type: 'call' }])
+    return { world, showTrail: false, warmup: 20, ready: (w) => (first(w, 'leafcutter')?.x ?? 0) >= 2.6 }
+  },
+
+  rails: () => {
+    // In calm with the beetle due: rails on the straights it will charge, a plant beside the trail.
+    const world = createWorld(lane([wave('1H'), wave('1A')]))
+    plant(world, [
+      ['lancegrass', 2, 3],
+      ['coilvine', 6, 5],
+    ])
+    return { world, showTrail: true }
+  },
+
+  charge: () => {
+    // The beetle charging down the lane, its bar up from a spray: rumble, dust, the boss's wide bar.
+    const world = createWorld(lane([wave('1H'), wave('1A')]))
+    plant(world, [['lancegrass', 2, 3]])
+    act(world, [{ type: 'call' }])
+    until(world, () => first(world, 'rhino') !== null, 'the beetle never came')
+    act(world, [{ type: 'bonus', bonus: 'spray', x: 1, y: 4 }])
+    return {
+      world,
+      showTrail: false,
+      warmup: 10,
+      ready: (w) => first(w, 'rhino')?.dashing === true,
+    }
+  },
+
+  stench: () => {
+    // A Stink Bug walking among ants with its dotted ring; the cue blows the whistle on it beside a
+    // clump of attackers: its stench wilts them.
+    // Sturdy enough (three times the hp) to reach the clump through it; the whistle then ends it.
+    const world = createWorld(lane([{ ...wave('1K', '4A@1+3'), hpScale: 3 }, wave('1A')]))
+    plant(world, [
+      ['lancegrass', 3, 3],
+      ['lancegrass', 3, 5],
+      ['coilvine', 2, 5],
+      ['lancegrass', 7, 3],
+    ])
+    act(world, [{ type: 'call' }])
+    until(world, () => (first(world, 'stink')?.x ?? 0) >= 3.2, 'the Stink Bug never reached the clump')
+    return { world, showTrail: false, warmup: 2, cue: [{ type: 'bonus', bonus: 'whistle', x: 3, y: 4 }] }
+  },
+
+  heal: () => {
+    // A Nurse in a pack of hurt ants: her soft ring and a thread to each ant she is mending.
+    const world = createWorld(lane([{ ...wave('6A@0.4', '1N+1'), hpScale: 4 }, wave('1A')]))
+    act(world, [{ type: 'call' }])
+    until(world, () => (first(world, 'nurse')?.x ?? 0) >= 1.6, 'the Nurse never came out')
+    act(world, [{ type: 'bonus', bonus: 'spray', x: 2, y: 4 }])
+    return { world, showTrail: false, warmup: 40, ready: (w) => w.insects.some((i) => i.healedBy >= 0) }
+  },
+
+  strike: () => {
+    // The Bird Whistle aimed over the pack: its reach round the drop cell, the insect it would take ringed.
+    const world = createWorld(lane([wave('1K', '3A@0.6+0.5', '1L+2'), wave('1A')]))
+    act(world, [{ type: 'call' }])
+    until(world, () => world.insects.length >= 4 && (first(world, 'stink')?.x ?? 0) >= 2.8, 'no pack came')
+    until(world, () => world.bonusCooldown === 0, 'the bonus cooldown never ended')
+    must(checkBonus(world, 'whistle', 3, 4).ok, 'the whistle cannot be blown')
+    return { world, showTrail: false, ghost: (w) => bonusGhost(w, 'whistle', 3, 4) }
+  },
+
+  swoop: () => {
+    // Made to be stepped: the bird swoops through the bug on the first stepped frame.
+    const world = createWorld(lane([wave('1K', '2A@0.6+0.5'), wave('1A')]))
+    act(world, [{ type: 'call' }])
+    until(world, () => (first(world, 'stink')?.x ?? 0) >= 2.5, 'the Stink Bug never came')
+    return { world, showTrail: false, cue: [{ type: 'bonus', bonus: 'whistle', x: 2, y: 4 }] }
+  },
+
+  wilt: () => {
+    // Wilted, hasted and plain side by side: the stench wilted the clump, the tea hastes the far pair.
+    // The wilted Lancegrass is selected: its coverage is drawn dashed, for it strikes none of it now.
+    const world = stenchClump()
+    act(world, [{ type: 'bonus', bonus: 'tea', x: 7, y: 3 }])
+    const wilted = world.plants.find((p) => p.kind === 'lancegrass' && p.wilt > 0)
+    must(wilted !== undefined, 'no Lancegrass wilted')
+    return { world, showTrail: false, warmup: 20, selectedPlant: wilted!.id }
+  },
+
+  'ghost-can': () => {
+    const world = createWorld(lane([wave('4A@0.8'), wave('1A')]))
+    act(world, [{ type: 'call' }])
+    until(world, () => world.insects.length >= 2, 'no insects came')
+    must(checkBonus(world, 'can', 2, 4).ok, 'the can cannot be poured')
+    return { world, showTrail: false, ghost: (w) => bonusGhost(w, 'can', 2, 4) }
+  },
+
+  'ghost-tea': () => {
+    // Tea aimed on the wilted clump: droplets on what it would haste, the up-tick on what it would cure,
+    // and the wilted Gumweed (a slow aura) cured only: an up-tick and no droplets.
+    const world = stenchClump()
+    const check = checkBonus(world, 'tea', 2, 3)
+    must(check.ok, 'the tea cannot be poured')
+    must(check.plants.length >= 3, 'the tea would help fewer than three plants')
+    const gum = plantAtCell(world, 2, 3)
+    must(gum !== null && check.cured.includes(gum.id), 'the wilted Gumweed would not be cured')
+    return { world, showTrail: false, ghost: (w) => bonusGhost(w, 'tea', 2, 3) }
+  },
+
+  tea: () => {
+    // Made to be stepped: the pour over the wilted clump; the cured plants spring upright and drop their
+    // dry leaves, the hasted ones show their droplets.
+    const world = stenchClump()
+    must(checkBonus(world, 'tea', 2, 3).cured.length > 0, 'the tea would cure nothing')
+    return { world, showTrail: false, cue: [{ type: 'bonus', bonus: 'tea', x: 2, y: 3 }] }
+  },
+
+  mud: () => {
+    // Made to be stepped: the can's splash over nine cells; advanced a second, the mud and the ants
+    // wading through it.
+    const world = createWorld(lane([wave('6A@0.7'), wave('1A')]))
+    act(world, [{ type: 'call' }])
+    until(world, () => world.insects.length >= 2, 'no insects came')
+    return { world, showTrail: false, cue: [{ type: 'bonus', bonus: 'can', x: 2, y: 4 }] }
+  },
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -958,6 +1178,13 @@ const SCENES_THAT_FIGHT = new Set([
   'bitten',
   'shots',
   'burrs',
+  'snips-walk',
+  'charge',
+  'stench',
+  'heal',
+  'strike',
+  'ghost-can',
+  'ghost-tea',
 ])
 
 function fit(world: World): Camera {
@@ -1010,6 +1237,11 @@ function start(): void {
       pointer: target ? { x: target.x + 4, y: target.y + 6 } : null,
       selectedPlant: scene.selectedPlant ?? -1,
       upgradePreview: scene.upgradePreview ? scene.upgradePreview(scene.world) : null,
+      markedInsect: scene.marked
+        ? scene.marked(scene.world)
+        : ghost && ghost.kind === 'bonus'
+          ? ghost.check.insect
+          : -1,
       hintCells: scene.hintCells ?? [],
       showTrail: scene.showTrail,
       dewAnchor: { x: 28, y: 20 },
@@ -1191,6 +1423,33 @@ function start(): void {
         return centres(camera, world, cells)
       },
       burr: () => burrOf(scene),
+      marks: () => {
+        const world = scene.world
+        const ghost = scene.ghost ? scene.ghost(world) : null
+        const snips = snipMarks(world, ghost)
+        const at = (id: number) => {
+          const p = world.plants.find((q) => q.id === id)!
+          return { id, ...gridToScreen(camera, p.x + 0.5, p.y + 0.5) }
+        }
+        const v = view()
+        const marked = v.markedInsect >= 0 ? world.insects.find((i) => i.id === v.markedInsect) : undefined
+        return {
+          snips: snips.plants.map(at),
+          struck: snips.struck,
+          ghost: snips.ghost,
+          rails: dashRails(world, ghost).map((rail) => centres(camera, world, rail)),
+          marked: marked ? { id: marked.id, ...gridToScreen(camera, marked.x, marked.y) } : null,
+        }
+      },
+      mud: () => {
+        const world = scene.world
+        const cells = world.zones.filter((z) => world.defs.bonuses[z.bonus].effect.kind === 'mud')
+        return centres(
+          camera,
+          world,
+          cells.flatMap((z) => z.cells),
+        )
+      },
     }
     ;(window as unknown as { __scene: SceneHook }).__scene = hook
     advance(Math.max(0, Math.floor(Number(params.get('advance') ?? 0)) || 0))

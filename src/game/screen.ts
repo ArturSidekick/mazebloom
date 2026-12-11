@@ -8,7 +8,7 @@
  * test fixture, a practice level) shows its own. What the shell needs of the campaign (its levels, its
  * areas, the definitions the level select is worded from) is handed in by app.ts.
  */
-import type { Armed } from '../render/types.ts'
+import type { Armed, Ghost } from '../render/types.ts'
 import { secondsToTicks, TICK_DT } from '../sim/constants.ts'
 import {
   arrivalKey,
@@ -29,10 +29,12 @@ import {
 import type {
   AreaDef,
   Arrival,
+  BonusId,
   Dare,
   DareStatus,
   FeatureId,
   GameDefs,
+  InsectAbility,
   InsectId,
   LevelDef,
   Plant,
@@ -43,6 +45,7 @@ import { crispGoalText, plural, WIN_TEXT } from '../ui/format.ts'
 import type {
   AreaCard,
   ArrivalCard,
+  BossBar,
   Goals,
   GuideEntry,
   GuideView,
@@ -50,6 +53,7 @@ import type {
   InsectTrait,
   LevelCard,
   MenuView,
+  PlantStatus,
   PlayingHud,
   ResultInfo,
   Screen,
@@ -120,7 +124,12 @@ export interface ResultMeta {
 
 /** One digit per tray slot: a tray holds up to eight plants. */
 export const PLANT_HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8'] as const
-export const BONUS_HOTKEYS = ['Q', 'W'] as const
+/** One letter per bonus slot, along the keyboard's top row: a tray holds up to five bonuses. */
+export const BONUS_HOTKEYS = ['Q', 'W', 'E', 'R', 'T'] as const
+/** Boss bars the Call slab holds; the bosses alive beyond them are counted (PlayingHud.bossesMore). */
+export const BOSS_BARS = 2
+/** The state word of a boss bar while its boss is charging (Insect.dashing). */
+export const CHARGING = 'Charging'
 
 export const NO_STARS: StarSet = { win: false, crisp: false, dare: false }
 
@@ -185,9 +194,45 @@ export function dareDetail(dare: Dare, status: DareStatus): string {
   }
 }
 
-/** The badges an insect wears on wave chips and its card: armour > 0 gives 'armoured'. */
+/** The badge of each ability kind. */
+const ABILITY_TRAITS: Record<InsectAbility['kind'], InsectTrait> = {
+  unslowable: 'unslowable',
+  snip: 'snips',
+  stench: 'stench',
+  heal: 'heals',
+  dash: 'dashes',
+}
+
+/**
+ * The badges an insect wears on wave chips, boss bars and its card, in the order the HUD draws them (a
+ * chip draws its first as the glyph): 'boss', then one per ability in the order of InsectDef.abilities,
+ * then 'armoured' for armour > 0.
+ */
 export function traitsOf(defs: GameDefs, insect: InsectId): InsectTrait[] {
-  return defs.insects[insect].armour > 0 ? ['armoured'] : []
+  const def = defs.insects[insect]
+  const traits: InsectTrait[] = def.boss ? ['boss'] : []
+  for (const ability of def.abilities) {
+    const trait = ABILITY_TRAITS[ability.kind]
+    if (!traits.includes(trait)) traits.push(trait)
+  }
+  if (def.armour > 0) traits.push('armoured')
+  return traits
+}
+
+/**
+ * What a bonus must be dropped on (TrayBonus.aim), from what it does: a haste works on a plant, a strike
+ * takes the bug nearest the spot, everything else lands anywhere on the field.
+ */
+export function aimOf(defs: GameDefs, bonus: BonusId): TrayBonus['aim'] {
+  const kind = defs.bonuses[bonus].effect.kind
+  return kind === 'haste' ? 'plant' : kind === 'strike' ? 'insect' : 'field'
+}
+
+/** Where a bonus card says to drag it, by its aim. */
+const DRAG_WORDS: Record<TrayBonus['aim'], string> = {
+  field: 'Drag it onto the field during a wave.',
+  plant: 'Drag it onto a plant during a wave.',
+  insect: 'Drag it near a bug during a wave.',
 }
 
 export function iconOf(arrival: Arrival): IconRef {
@@ -269,11 +314,10 @@ function titleAndTag(arrival: Arrival, defs: GameDefs): { title: string; tag: st
   switch (arrival.kind) {
     case 'plant':
       return { title: defs.plants[arrival.id].name, tag: defs.plants[arrival.id].role }
-    case 'insect':
-      return {
-        title: defs.insects[arrival.id].name,
-        tag: defs.insects[arrival.id].armour > 0 ? 'Armoured' : 'Bug',
-      }
+    case 'insect': {
+      const def = defs.insects[arrival.id]
+      return { title: def.name, tag: def.boss ? 'Boss' : def.armour > 0 ? 'Armoured' : 'Bug' }
+    }
     case 'bonus':
       return { title: defs.bonuses[arrival.id].name, tag: 'Bonus' }
     case 'feature':
@@ -305,14 +349,13 @@ function linesOf(arrival: Arrival, defs: GameDefs): string[] {
     case 'insect': {
       const def = defs.insects[arrival.id]
       if (def.armour <= 0) return [def.blurb]
-      return [
-        def.blurb,
-        `Armoured: every hit of a plant loses ${def.armour}.`,
-        'Marked with a shield wherever a wave lists it.',
-      ]
+      const armour = `Armoured: every hit of a plant loses ${def.armour}.`
+      // a wave chip draws the first badge as its glyph: a boss or a bug with an ability wears another
+      if (traitsOf(defs, arrival.id)[0] !== 'armoured') return [def.blurb, armour]
+      return [def.blurb, armour, 'Marked with a shield wherever a wave lists it.']
     }
     case 'bonus':
-      return [defs.bonuses[arrival.id].blurb, 'Drag it onto the field during a wave.']
+      return [defs.bonuses[arrival.id].blurb, DRAG_WORDS[aimOf(defs, arrival.id)]]
     case 'feature':
       return featureWords(arrival.id, defs).lines
   }
@@ -461,6 +504,7 @@ function trayBonuses(world: World, ui: UiState, dare: boolean): TrayBonus[] {
       usable: world.phase === 'wave' && charges > 0 && world.bonusCooldown <= 0,
       hotkey: BONUS_HOTKEYS[i] ?? '',
       fresh: ui.fresh.includes(arrivalKey({ kind: 'bonus', id: offered.id })),
+      aim: aimOf(world.defs, offered.id),
       breaksDare: dare && wouldBreakDare(world, { type: 'bonus', bonus: offered.id, x: -1, y: -1 }),
     }
   })
@@ -481,6 +525,27 @@ function waveChips(world: World, ui: UiState): WaveChip[] | null {
       fresh: ui.fresh.includes(arrivalKey({ kind: 'insect', id: group.insect })),
     }
   })
+}
+
+/**
+ * The bosses alive while a wave is fought, oldest (lowest id) first: the first BOSS_BARS as bars, and how
+ * many more there are. None outside a wave: no boss lives in calm, and once the level is over its bars
+ * have nothing left to say (a lost world may still list insects, dead ones too).
+ */
+export function bossBars(world: World): { bosses: BossBar[]; more: number } {
+  if (world.phase !== 'wave') return { bosses: [], more: 0 }
+  const alive = world.insects
+    .filter((insect) => insect.hp > 0 && world.defs.insects[insect.kind].boss)
+    .sort((a, b) => a.id - b.id)
+  const bosses = alive.slice(0, BOSS_BARS).map((insect): BossBar => ({
+    insectId: insect.id,
+    kind: insect.kind,
+    name: world.defs.insects[insect.kind].name,
+    hp: insect.maxHp > 0 ? Math.max(0, Math.min(1, insect.hp / insect.maxHp)) : 0,
+    traits: traitsOf(world.defs, insect.kind),
+    state: insect.dashing ? CHARGING : '',
+  }))
+  return { bosses, more: alive.length - bosses.length }
 }
 
 function callButton(world: World, dare: boolean): PlayingHud['call'] {
@@ -691,6 +756,24 @@ function growOptions(world: World, plant: Plant, dare: boolean): SelectionInfo['
     })
 }
 
+/** Seconds left of a timer in ticks, rounded up to a tenth: a status never reads 0 while it runs. */
+function secondsLeft(ticks: number): number {
+  return Math.ceil(ticks * TICK_DT * 10) / 10
+}
+
+/**
+ * What holds the plant back or pushes it on: rooting and wilt (it blocks and does not fight), then haste
+ * (its cooldown runs faster). A hasted plant can be wilted again, so all three may show at once.
+ */
+export function statusOf(plant: Plant): PlantStatus[] {
+  const status: PlantStatus[] = []
+  if (plant.rooting > 0)
+    status.push({ kind: 'rooting', label: 'Rooting', seconds: secondsLeft(plant.rooting) })
+  if (plant.wilt > 0) status.push({ kind: 'wilted', label: 'Wilted', seconds: secondsLeft(plant.wilt) })
+  if (plant.haste > 0) status.push({ kind: 'hasted', label: 'Hasted', seconds: secondsLeft(plant.haste) })
+  return status
+}
+
 /**
  * Everything the panel says about `plant`, placed at `anchor`. Exported for the shell, which reads a
  * control's state when the docked sheet reports a press of a switched-off one.
@@ -719,10 +802,7 @@ export function selectionOf(
     tiers: def.tiers.length,
     tierCap: topTier(world, plant.kind),
     stats: now ? statLines(now, next) : [],
-    status:
-      plant.rooting > 0
-        ? [{ kind: 'rooting', label: 'Rooting', seconds: Math.ceil(plant.rooting * TICK_DT * 10) / 10 }]
-        : [],
+    status: statusOf(plant),
     upgrade,
     sell: sellInfo(world, plant, dare),
     grow,
@@ -778,7 +858,10 @@ export function goalsOf(world: World, ui: Pick<UiState, 'seen' | 'tutorial' | 'h
   }
 }
 
-/** The description strip: the item in hand while its ghost is not on the field. */
+/**
+ * The description strip: the item in hand while its ghost is not on the field. A bonus's text is its
+ * blurb alone: the HUD says what it must be dropped on in its own pill, from TrayBonus.aim.
+ */
 function hintOf(world: World, ui: UiState): PlayingHud['hint'] {
   const item = ui.armed
   if (!item || ui.ghostOnField) return null
@@ -788,6 +871,23 @@ function hintOf(world: World, ui: UiState): PlayingHud['hint'] {
   }
   const def = world.defs.bonuses[item.bonus]
   return { title: def.name, text: def.blurb }
+}
+
+/** True while the insect with this id is on the field and alive (a lost world may list dead ones). */
+export function insectAlive(world: World, id: number): boolean {
+  return id >= 0 && world.insects.some((insect) => insect.id === id && insect.hp > 0)
+}
+
+/**
+ * ViewState.markedInsect: while a strike bonus is aimed on the field, the insect it would take right now
+ * (its ghost's check.insect, -1 when nobody is in reach: the ring is how the player aims, so no other
+ * ring may stand in for it); otherwise `boss`, the insect the HUD named through markBoss, while it lives.
+ */
+export function markedInsect(world: World, ghost: Ghost | null, boss: number): number {
+  if (ghost?.kind === 'bonus' && Object.hasOwn(world.defs.bonuses, ghost.bonus)) {
+    if (world.defs.bonuses[ghost.bonus].effect.kind === 'strike') return ghost.check.insect
+  }
+  return insectAlive(world, boss) ? boss : -1
 }
 
 /** The 1-based wave to show: the one being fought or about to be called, the last one once won. */
@@ -806,6 +906,7 @@ export function playingHud(world: World, ui: UiState): PlayingHud {
   const level = world.level
   const goals = goalsOf(world, ui)
   const dare = goals !== null
+  const bosses = bossBars(world)
   return {
     levelName: level.name,
     levelLabel: ui.label,
@@ -824,6 +925,8 @@ export function playingHud(world: World, ui: UiState): PlayingHud {
     nextWave: waveChips(world, ui),
     selection: selectionInfo(world, ui),
     hint: hintOf(world, ui),
+    bosses: bosses.bosses,
+    bossesMore: bosses.more,
     goals,
     speed: ui.speed,
     paused: ui.paused,
@@ -947,6 +1050,13 @@ function starCount(stars: StarSet): number {
   return (stars.win ? 1 : 0) + (stars.crisp ? 1 : 0) + (stars.dare ? 1 : 0)
 }
 
+/** True when a boss walks on the level: some wave sends a kind the definitions call a boss. */
+export function hasBoss(level: LevelDef, defs: GameDefs): boolean {
+  return level.waves.some((wave) =>
+    wave.groups.some((group) => Object.hasOwn(defs.insects, group.insect) && defs.insects[group.insect].boss),
+  )
+}
+
 /** The level cards of the campaign, in campaign order. */
 export function levelCards(
   levels: readonly LevelDef[],
@@ -972,6 +1082,7 @@ export function levelCards(
       bestBites: record?.bestBites ?? null,
       maxBites: level.appleBites,
       arrivals: (level.arrivals ?? []).filter((arrival) => knows(defs, arrival)).map(iconOf),
+      boss: hasBoss(level, defs),
     }
   })
 }

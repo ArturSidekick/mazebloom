@@ -29,28 +29,34 @@
  * from src/data: this file imports none of it.
  */
 import {
+  abilityOf,
   checkBonus,
   checkCall,
   checkGrow,
   checkPlace,
   checkSell,
   checkUpgrade,
+  coverageOf,
   createWorld,
   dareStatus,
   evaluateStars,
   hashWorld,
   plantAtCell,
+  plantById,
   step,
 } from '../sim/index.ts'
 import type {
+  BonusEffect,
   BonusId,
   Command,
   DareStatus,
   GameDefs,
   GrowReason,
+  Insect,
   LevelDef,
   PlaceCheck,
   PlaceReason,
+  PlantAttack,
   PlantId,
   SellReason,
   SimEvent,
@@ -213,7 +219,8 @@ export interface Outcome {
  * insect counted up to what the bonus can take off it) times the bites that insect would take. Without
  * a floor the bot would spend every charge on the first ant of wave 1 and the bonus gates would measure
  * nothing; weighing by bites keeps the charges for what hurts most, as a player would. A lone Shield
- * Bug is worth 3 x 90 = 270 to a spray, seven ants in one cloud 189, six ants 162.
+ * Bug is worth 3 x 90 = 270 to a spray, seven ants in one cloud 189, six ants 162. It is one floor for
+ * every kind: a mud, a haste and a strike are valued in the same unit (mudValue, hasteValue, strikeValue).
  */
 export const GREEDY_MIN_THREAT = 180
 
@@ -306,17 +313,127 @@ function allowance(max: PlayOptions['maxDrops'], made: readonly Drop[]): DropAll
   }
 }
 
+// --- the greedy policy's values of the drops of slice 2 (threat units: hit points times bites) ----------
+
+/** What a value counts of one insect. */
+export interface Threat {
+  hp: number
+  bites: number
+  /** Insect.slow: 1 = not slowed. */
+  slow: number
+  /** False for a flyer and for an unslowable insect. */
+  slowable: boolean
+}
+
+type Mud = Extract<BonusEffect, { kind: 'mud' }>
+type Haste = Extract<BonusEffect, { kind: 'haste' }>
+type Strike = Extract<BonusEffect, { kind: 'strike' }>
+
+/**
+ * Mud over `inSquare`, the live insects standing in one of the drop's cells. No cap on hp: mud takes
+ * none, what it buys is time under the plants, and that grows with the hp still to be taken. An insect
+ * already slowed as hard gains nothing (the strongest slow applies, they never stack).
+ */
+export function mudValue(effect: Mud, inSquare: readonly Threat[]): number {
+  let value = 0
+  for (const bug of inSquare) {
+    if (bug.slowable && effect.factor < bug.slow) value += bug.bites * bug.hp * (1 - effect.factor / bug.slow)
+  }
+  return value
+}
+
+/** What one attack of a plant can take off one insect, and how many insects it can reach at once. */
+export function hitAndCap(
+  attack: PlantAttack,
+  inCoverage: number,
+): { hit: number; cap: number; interval: number } {
+  switch (attack.kind) {
+    case 'line':
+      return { hit: attack.damage, cap: attack.maxTargets, interval: attack.interval }
+    case 'ring':
+      return { hit: attack.damage, cap: attack.targets, interval: attack.interval }
+    case 'shot':
+      return {
+        hit: attack.damage,
+        cap: (attack.splash ?? 0) > 0 ? (attack.maxTargets ?? inCoverage) : 1,
+        interval: attack.interval,
+      }
+    case 'burr':
+      return { hit: attack.perCell * (attack.cells ?? 30), cap: attack.targets, interval: attack.interval }
+    case 'slow':
+    case 'none':
+      return { hit: 0, cap: 0, interval: 0 }
+  }
+}
+
+/** A plant a haste would help, as hasteValue weighs it. */
+export interface Helped {
+  attack: PlantAttack
+  /** Plant.haste > 0 right now. */
+  hasted: boolean
+  /** In BonusCheck.cured. */
+  cured: boolean
+  /** The live insects whose cell is in its coverage. */
+  inCoverage: readonly Threat[]
+}
+
+/**
+ * Haste over `plants`, the plants of BonusCheck.plants: the attacks it adds while it lasts (none for a
+ * plant already hasted: two hastes do not stack), and one more for a plant it cures. A plant with nobody
+ * in reach adds nothing, and neither does a slow plant (it has no hit), cured or not. Armour is not
+ * taken off, as cloud and burn do not know it either.
+ */
+export function hasteValue(effect: Haste, plants: readonly Helped[]): number {
+  let value = 0
+  for (const plant of plants) {
+    const n = plant.inCoverage.length
+    if (n === 0) continue
+    const { hit, cap, interval } = hitAndCap(plant.attack, n)
+    if (interval === 0) continue
+    let bites = 0
+    for (const bug of plant.inCoverage) bites = Math.max(bites, bug.bites)
+    const once = hit * Math.min(n, cap) * bites
+    if (!plant.hasted) value += (((effect.rate - 1) * effect.duration) / interval) * once
+    if (plant.cured) value += once
+  }
+  return value
+}
+
+/** A strike on `taken`, the insect checkBonus names. A boss is worth most by its bites, not by a rule. */
+export function strikeValue(effect: Strike, taken: Threat): number {
+  return taken.bites * Math.min(effect.damage, taken.hp)
+}
+
 // --- greedy bonuses ------------------------------------------------------------------------------------
 
 let burnMark = new Uint8Array(0)
 let threat = new Float64Array(64)
 
+/** The best drop found so far in one look of the greedy policy. */
+interface Pick {
+  command: Command | null
+  value: number
+}
+
+/** A later candidate wins only with a strictly higher value, so a tie goes to the one tried first. */
+function consider(best: Pick, value: number, bonus: BonusId, x: number, y: number): void {
+  if (value > best.value) {
+    best.value = value
+    best.command = { type: 'bonus', bonus, x, y }
+  }
+}
+
 /**
- * The best drop available right now, or null when no charge is ready or nothing is worth one.
- * Spray goes on the cell whose cloud holds the most insect hit points; fire on the trail cell whose
- * flames catch the most (insects standing in the cells that would burn or stepping into them). Each
- * hit point is weighed by the bites its insect would take, see GREEDY_MIN_THREAT. Insects already in a
- * cloud or a fire are not counted twice. A kind `may` refuses is not tried (PlayOptions.maxDrops).
+ * The best drop available right now, or null when no charge is ready or nothing is worth one. Every
+ * kind on offer is valued in one unit, hit points weighed by the bites their insect would take (see
+ * GREEDY_MIN_THREAT), and the single best drop among all of them is made (all bonuses share one cooldown):
+ *  - spray on the cell whose cloud holds the most insect hit points;
+ *  - fire on the trail cell whose flames catch the most (insects standing in the cells that would burn
+ *    or stepping into them); insects already in a cloud or a fire count nothing for either;
+ *  - a Watering Can, a Compost Tea and a Bird Whistle by mudValue, hasteValue and strikeValue.
+ * Candidates are tried in one order (the kinds in the order of the level's bonuses; a cloud's cells, and
+ * those of the kinds of slice 2, in cell-index order; a burn's in the order of world.routes). A kind
+ * `may` refuses is not tried (PlayOptions.maxDrops).
  *
  * The policy is deliberately simple: it drops as soon as a charge, the cooldown and the floor allow,
  * wherever the threat is densest, also on bugs the plants were about to kill. A player who keeps the
@@ -324,68 +441,187 @@ let threat = new Float64Array(64)
  */
 export function greedyBonus(world: World, may: DropAllowance = ANY_DROP): Command | null {
   if (world.phase !== 'wave' || world.bonusCooldown > 0 || world.insects.length === 0) return null
-  const { cols, rows, insects, defs } = world
+  const { insects, defs } = world
   if (threat.length < insects.length) threat = new Float64Array(insects.length * 2)
+  // Whether a cloud or a fire has anything to count: an insect not already in one of them.
   let any = false
   for (let i = 0; i < insects.length; i++) {
     const insect = insects[i]!
     threat[i] = insect.inSpray || insect.inFire ? 0 : defs.insects[insect.kind].bites
     if (threat[i]! > 0) any = true
   }
-  if (!any) return null
 
-  let best: Command | null = null
   // Strictly more than this wins, so the first drop has to reach the floor itself.
-  let bestValue = GREEDY_MIN_THREAT - 1
+  const best: Pick = { command: null, value: GREEDY_MIN_THREAT - 1 }
+  let threats: ThreatMap | null = null
   for (const offered of world.level.bonuses) {
     if ((world.charges[offered.id] ?? 0) <= 0 || !may(offered.id)) continue
     const effect = defs.bonuses[offered.id].effect
-    if (effect.kind === 'cloud') {
-      const cap = effect.dps * effect.duration
-      const r2 = effect.radius * effect.radius
-      for (let y = 0; y < rows; y++) {
-        for (let x = 0; x < cols; x++) {
-          let value = 0
-          for (let i = 0; i < insects.length; i++) {
-            if (threat[i] === 0) continue
-            const dx = insects[i]!.x - (x + 0.5)
-            const dy = insects[i]!.y - (y + 0.5)
-            if (dx * dx + dy * dy <= r2) value += threat[i]! * Math.min(insects[i]!.hp, cap)
-          }
-          if (value > bestValue) {
-            bestValue = value
-            best = { type: 'bonus', bonus: offered.id, x, y }
-          }
-        }
-      }
-    } else {
-      const cap = effect.dps * effect.duration + effect.ablazeDps * effect.ablazeDuration
-      if (burnMark.length < cols * rows) burnMark = new Uint8Array(cols * rows)
-      const tried = new Set<number>()
-      for (const route of world.routes) {
-        for (const cell of route) {
-          if (tried.has(cell)) continue
-          tried.add(cell)
-          const x = cell % cols
-          const y = (cell - x) / cols
-          const burning = checkBonus(world, offered.id, x, y).cells
-          for (const c of burning) burnMark[c] = 1
-          let value = 0
-          for (let i = 0; i < insects.length; i++) {
-            if (threat[i] === 0) continue
-            const insect = insects[i]!
-            if (burnMark[insect.cell] || burnMark[insect.to]) value += threat[i]! * Math.min(insect.hp, cap)
-          }
-          for (const c of burning) burnMark[c] = 0
-          if (value > bestValue) {
-            bestValue = value
-            best = { type: 'bonus', bonus: offered.id, x, y }
-          }
-        }
-      }
+    switch (effect.kind) {
+      case 'cloud':
+        if (any) cloudDrops(world, offered.id, effect, best)
+        break
+      case 'burn':
+        if (any) burnDrops(world, offered.id, effect, best)
+        break
+      case 'mud':
+        mudDrops(world, offered.id, effect, (threats ??= threatMap(world)), best)
+        break
+      case 'haste':
+        hasteDrops(world, offered.id, effect, (threats ??= threatMap(world)), best)
+        break
+      case 'strike':
+        strikeDrops(world, offered.id, effect, (threats ??= threatMap(world)), best)
+        break
     }
   }
-  return best
+  return best.command
+}
+
+function cloudDrops(
+  world: World,
+  bonus: BonusId,
+  effect: Extract<BonusEffect, { kind: 'cloud' }>,
+  best: Pick,
+): void {
+  const { cols, rows, insects } = world
+  const cap = effect.dps * effect.duration
+  const r2 = effect.radius * effect.radius
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      let value = 0
+      for (let i = 0; i < insects.length; i++) {
+        if (threat[i] === 0) continue
+        const dx = insects[i]!.x - (x + 0.5)
+        const dy = insects[i]!.y - (y + 0.5)
+        if (dx * dx + dy * dy <= r2) value += threat[i]! * Math.min(insects[i]!.hp, cap)
+      }
+      consider(best, value, bonus, x, y)
+    }
+  }
+}
+
+function burnDrops(
+  world: World,
+  bonus: BonusId,
+  effect: Extract<BonusEffect, { kind: 'burn' }>,
+  best: Pick,
+): void {
+  const { cols, rows, insects } = world
+  const cap = effect.dps * effect.duration + effect.ablazeDps * effect.ablazeDuration
+  if (burnMark.length < cols * rows) burnMark = new Uint8Array(cols * rows)
+  const tried = new Set<number>()
+  for (const route of world.routes) {
+    for (const cell of route) {
+      if (tried.has(cell)) continue
+      tried.add(cell)
+      const x = cell % cols
+      const y = (cell - x) / cols
+      const burning = checkBonus(world, bonus, x, y).cells
+      for (const c of burning) burnMark[c] = 1
+      let value = 0
+      for (let i = 0; i < insects.length; i++) {
+        if (threat[i] === 0) continue
+        const insect = insects[i]!
+        if (burnMark[insect.cell] || burnMark[insect.to]) value += threat[i]! * Math.min(insect.hp, cap)
+      }
+      for (const c of burning) burnMark[c] = 0
+      consider(best, value, bonus, x, y)
+    }
+  }
+}
+
+/** The live insects by the cell holding their centre, each as the values count it, and by id. */
+interface ThreatMap {
+  inCell: Threat[][]
+  byId: Map<number, Threat>
+}
+
+/** What the values of slice 2 count of an insect. A flyer is not slowable either (slice 5). */
+export function threatOf(world: World, insect: Insect): Threat {
+  const def = world.defs.insects[insect.kind]
+  return {
+    hp: insect.hp,
+    bites: def.bites,
+    slow: insect.slow,
+    slowable: abilityOf(def, 'unslowable') === null,
+  }
+}
+
+function threatMap(world: World): ThreatMap {
+  const inCell: Threat[][] = Array.from({ length: world.cols * world.rows }, () => [])
+  const byId = new Map<number, Threat>()
+  for (const insect of world.insects) {
+    if (insect.hp <= 0) continue
+    const counted = threatOf(world, insect)
+    inCell[insect.cell]!.push(counted)
+    byId.set(insect.id, counted)
+  }
+  return { inCell, byId }
+}
+
+/** Every cell where the sim takes the drop, in cell-index order. */
+function mudDrops(world: World, bonus: BonusId, effect: Mud, threats: ThreatMap, best: Pick): void {
+  const { cols, rows } = world
+  for (let cell = 0; cell < cols * rows; cell++) {
+    const x = cell % cols
+    const y = (cell - x) / cols
+    const check = checkBonus(world, bonus, x, y)
+    if (!check.ok) continue
+    const inSquare: Threat[] = []
+    for (const c of check.cells) inSquare.push(...threats.inCell[c]!)
+    consider(best, mudValue(effect, inSquare), bonus, x, y)
+  }
+}
+
+/** The cell of every plant where the sim takes the drop, in cell-index order. */
+function hasteDrops(world: World, bonus: BonusId, effect: Haste, threats: ThreatMap, best: Pick): void {
+  const { cols, rows, plantAt, defs } = world
+  // A plant's coverage is asked for once a look, however many drops would help it.
+  const reach = new Map<number, Threat[]>()
+  const inCoverage = (id: number, cells: () => number[]): Threat[] => {
+    let found = reach.get(id)
+    if (!found) {
+      found = []
+      for (const c of cells()) found.push(...threats.inCell[c]!)
+      reach.set(id, found)
+    }
+    return found
+  }
+  for (let cell = 0; cell < cols * rows; cell++) {
+    if (plantAt[cell]! < 0) continue
+    const x = cell % cols
+    const y = (cell - x) / cols
+    const check = checkBonus(world, bonus, x, y)
+    // A refused tea still lists the plants it would help (the full shape): only a drop made is valued.
+    if (!check.ok) continue
+    const helped: Helped[] = []
+    for (const id of check.plants) {
+      const plant = plantById(world, id)!
+      helped.push({
+        attack: defs.plants[plant.kind].tiers[plant.tier - 1]!.attack,
+        hasted: plant.haste > 0,
+        cured: check.cured.includes(id),
+        inCoverage: inCoverage(id, () => coverageOf(world, plant)),
+      })
+    }
+    consider(best, hasteValue(effect, helped), bonus, x, y)
+  }
+}
+
+/** The cell of every live insect where the sim takes the drop, in cell-index order. */
+function strikeDrops(world: World, bonus: BonusId, effect: Strike, threats: ThreatMap, best: Pick): void {
+  const { inCell, byId } = threats
+  const cols = world.cols
+  for (let cell = 0; cell < inCell.length; cell++) {
+    if (inCell[cell]!.length === 0) continue
+    const x = cell % cols
+    const y = (cell - x) / cols
+    const check = checkBonus(world, bonus, x, y)
+    if (!check.ok) continue
+    const taken = byId.get(check.insect)
+    if (taken) consider(best, strikeValue(effect, taken), bonus, x, y)
+  }
 }
 
 // --- the game ------------------------------------------------------------------------------------------

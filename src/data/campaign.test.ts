@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { arrivalKey, arrivalStops, levelContents, validateDefs, validateLevel } from '../sim/index.ts'
-import type { AreaDef, Arrival, CampaignRules, Dare, GameDefs, LevelDef } from '../sim/types.ts'
+import type { AreaDef, Arrival, BonusDef, CampaignRules, Dare, GameDefs, LevelDef } from '../sim/types.ts'
 import { validateCampaign, validateRelease } from './campaign.ts'
 import { DEFS } from './defs.ts'
 import { AREAS, LEVELS, TAUGHT } from './levels.ts'
@@ -598,6 +598,81 @@ describe('validateCampaign refuses, one rule at a time', () => {
   it('two levels with one id', () => {
     const levels = [...LEVELS, { ...LAST, arrivals: [] }]
     expect(check(levels)).toEqual([`level ${LAST.id}: two levels have this id`])
+  })
+})
+
+describe('validateCampaign: mud slows harder than every sap (the mud rule)', () => {
+  /** Every tier of every slow plant of DEFS, with its factor. */
+  const SAPS = Object.values(DEFS.plants).flatMap((plant) =>
+    plant.tiers.flatMap((tier, t) =>
+      tier.attack.kind === 'slow' ? [{ plant: plant.id, tier: t + 1, factor: tier.attack.factor }] : [],
+    ),
+  )
+  const MUD = (() => {
+    const bonus = Object.values(DEFS.bonuses).find((b) => b.effect.kind === 'mud')
+    if (!bonus || bonus.effect.kind !== 'mud') throw new Error('the shipping bonuses have no mud')
+    return { bonus, effect: bonus.effect }
+  })()
+  const stickiest = Math.min(...SAPS.map((sap) => sap.factor))
+  const loosest = Math.max(...SAPS.map((sap) => sap.factor))
+
+  /** DEFS with the mud bonus's factor set to `factor`. */
+  function withMud(factor: number): GameDefs {
+    const bonus = { ...MUD.bonus, effect: { ...MUD.effect, factor } }
+    return { ...DEFS, bonuses: { ...DEFS.bonuses, [bonus.id]: bonus } }
+  }
+
+  const refusal = (bonus: string, sap: { plant: string; tier: number }): string =>
+    `bonus ${bonus}: its mud is no slower than the sap of ${sap.plant} tier ${sap.tier}`
+
+  it('the shipping data has a mud bonus and a slow plant, and the mud is below every sap', () => {
+    expect(SAPS.length, 'a slow plant').toBeGreaterThan(0)
+    expect(MUD.effect.factor).toBeLessThan(stickiest)
+  })
+
+  it('a mud as slow as the stickiest sap is refused, once per tier it does not beat', () => {
+    const expected = SAPS.filter((sap) => sap.factor <= stickiest).map((sap) => refusal(MUD.bonus.id, sap))
+    expect(expected.length).toBeGreaterThan(0)
+    expect(check(LEVELS, AREAS, withMud(stickiest))).toEqual(expected)
+  })
+
+  it('a mud as slow as the loosest sap is refused for every slow tier', () => {
+    expect(check(LEVELS, AREAS, withMud(loosest))).toEqual(SAPS.map((sap) => refusal(MUD.bonus.id, sap)))
+  })
+
+  it('a mud a little slower than the stickiest sap passes', () => {
+    expect(check(LEVELS, AREAS, withMud(stickiest * 0.99))).toEqual([])
+  })
+
+  it('a sap tier made as slow as the mud is refused, named by its plant and tier', () => {
+    const first = SAPS[0]
+    if (!first) throw new Error('no slow plant')
+    const plant = DEFS.plants[first.plant]
+    const tiers = plant.tiers.map((tier, t) =>
+      t + 1 === first.tier && tier.attack.kind === 'slow'
+        ? { ...tier, attack: { ...tier.attack, factor: MUD.effect.factor } }
+        : tier,
+    )
+    const defs: GameDefs = { ...DEFS, plants: { ...DEFS.plants, [plant.id]: { ...plant, tiers } } }
+    expect(check(LEVELS, AREAS, defs)).toEqual([refusal(MUD.bonus.id, first)])
+  })
+
+  it('every mud bonus is judged, not only the first or the last', () => {
+    // Found in review: with the one loose mud placed before the sound one, a rule that stopped after
+    // the first mud bonus passed. So the order is set here, not taken from DEFS: a loose mud first,
+    // the sound shipping mud in the middle, a loose mud last.
+    const others = Object.values(DEFS.bonuses).filter((b) => b.id !== MUD.bonus.id)
+    const first = others[0]
+    const last = others[others.length - 1]
+    if (!first || !last || first === last) throw new Error('the shipping data has fewer than three bonuses')
+    const loose = (bonus: BonusDef): BonusDef => ({ ...bonus, effect: { ...MUD.effect, factor: loosest } })
+    const order = [loose(first), MUD.bonus, ...others.slice(1, -1), loose(last)]
+    const bonuses = Object.fromEntries(order.map((bonus) => [bonus.id, bonus])) as GameDefs['bonuses']
+    expect(Object.keys(bonuses)).toEqual(order.map((bonus) => bonus.id))
+    expect(check(LEVELS, AREAS, { ...DEFS, bonuses })).toEqual([
+      ...SAPS.map((sap) => refusal(first.id, sap)),
+      ...SAPS.map((sap) => refusal(last.id, sap)),
+    ])
   })
 })
 

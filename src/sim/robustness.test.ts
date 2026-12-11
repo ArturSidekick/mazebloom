@@ -382,11 +382,11 @@ function audit(world: World): string | null {
   }
   if (world.jar === TEST_RULES.jarFull && room && world.phase !== 'lost') return 'a full jar was not poured'
   // Every counter is a whole number; the damage totals and the hp that leaked are sums of real hp.
-  const { bonusUses, damageBySource, damageByPlant, hpLeaked, ...counters } = world.stats
+  const { bonusUses, damageBySource, damageByPlant, hpLeaked, healed, ...counters } = world.stats
   for (const value of [...Object.values(counters), ...bonusUses]) {
     if (!whole(value) || value < 0) return 'stats'
   }
-  for (const value of [...Object.values(damageBySource), ...damageByPlant, hpLeaked]) {
+  for (const value of [...Object.values(damageBySource), ...damageByPlant, hpLeaked, healed]) {
     if (!(value >= 0)) return 'stats'
   }
   if (bonusUses.length !== level.bonuses.length || damageByPlant.length !== level.plants.length)
@@ -528,6 +528,8 @@ function audit(world: World): string | null {
     const offered = Object.hasOwn(world.charges, zone.bonus)
     if (!offered) return `a zone of "${zone.bonus}"`
     const effect = world.defs.bonuses[zone.bonus].effect
+    // A haste and a strike leave no zone.
+    if (effect.kind === 'haste' || effect.kind === 'strike') return `a zone of ${effect.kind}`
     if (!whole(zone.id) || zone.id < 0 || zone.id >= world.stats.bonusesUsed) return `zone id ${zone.id}`
     if (i > 0 && zone.id <= world.zones[i - 1]!.id) return 'zones out of id order'
     if (zone.duration !== secondsToTicks(effect.duration)) return `zone duration ${zone.duration}`
@@ -628,7 +630,7 @@ function auditCounters(world: World): string | null {
   }
   // Every key of DamageSource, always, and no other.
   const sources = Object.keys(stats.damageBySource).sort().join()
-  if (sources !== 'burr,fire,plant,spray') return `damageBySource has the sources ${sources}`
+  if (sources !== 'burr,fire,plant,spray,strike') return `damageBySource has the sources ${sources}`
 
   // Waves.
   if (stats.wavesCleared > world.wave || stats.wavesCleared > level.waves.length) return 'wavesCleared'
@@ -727,7 +729,7 @@ function wentDown(now: World['stats'], then: World['stats']): string | null {
   for (let i = 0; i < bonusUses.length; i++) if (bonusUses[i]! < then.bonusUses[i]!) return `bonusUses[${i}]`
   for (let i = 0; i < damageByPlant.length; i++)
     if (damageByPlant[i]! < then.damageByPlant[i]!) return `damageByPlant[${i}]`
-  for (const source of ['plant', 'spray', 'fire'] as const)
+  for (const source of ['plant', 'spray', 'fire', 'strike'] as const)
     if (damageBySource[source] < then.damageBySource[source]) return `damageBySource.${source}`
   return null
 }
@@ -824,9 +826,10 @@ function book(ledger: Ledger, world: World, events: readonly SimEvent[]): string
   let walking = 0
   // A lost world may list the dead (a burr kill before the losing bite): they hold no hp any more.
   for (const insect of world.insects) walking += Math.max(0, insect.hp)
-  const { plant, spray, fire, burr } = stats.damageBySource
-  const dealt = plant + spray + fire + burr
-  const out = hpSpawned(world, ledger.started)
+  const { plant, spray, fire, burr, strike } = stats.damageBySource
+  const dealt = plant + spray + fire + burr + strike
+  // Hp a healer restored came out of no burrow, and can be taken again (row 122).
+  const out = hpSpawned(world, ledger.started) + stats.healed
   if (!about(out, dealt + stats.hpLeaked + walking))
     return `hp: ${out} came out, ${dealt} was dealt, ${stats.hpLeaked} leaked, ${walking} walks`
   // No counter is ever lowered (a sale, an undo and a refusal leave them be), and a broken Dare stays broken.
@@ -1455,6 +1458,8 @@ describe('determinism', () => {
       ['stats.damageBySource.spray by a hair', (w) => (w.stats.damageBySource.spray += 1e-9)],
       ['stats.damageBySource.fire by a hair', (w) => (w.stats.damageBySource.fire += 1e-9)],
       ['stats.damageBySource.burr by a hair', (w) => (w.stats.damageBySource.burr += 1e-9)],
+      ['stats.damageBySource.strike by a hair', (w) => (w.stats.damageBySource.strike += 1e-9)],
+      ['stats.healed by a hair', (w) => (w.stats.healed += 1e-9)],
       ['stats.damageByPlant of the first plant', (w) => (w.stats.damageByPlant[0]! += 1e-9)],
       ['stats.damageByPlant of the last', (w) => (w.stats.damageByPlant[3]! += 1e-9)],
       ['stats.damageByPlant moved between plants', (w) => w.stats.damageByPlant.reverse()],
@@ -1475,6 +1480,10 @@ describe('determinism', () => {
       ['plant.tierBefore', (w) => (w.plants[1]!.tierBefore += 1)],
       ['plant.cell', (w) => (w.plants[1]!.cell += 1)],
       ['plant.cooldown', (w) => (w.plants[1]!.cooldown += 1)],
+      ['plant.cooldown by half a tick', (w) => (w.plants[1]!.cooldown += 0.5)],
+      ['plant.wilt', (w) => (w.plants[1]!.wilt += 1)],
+      ['plant.haste', (w) => (w.plants[1]!.haste += 1)],
+      ['plant.hasteRate', (w) => (w.plants[1]!.hasteRate += 0.5)],
       ['plant.rooting', (w) => (w.plants[1]!.rooting += 1)],
       ['plant.rootingTotal', (w) => (w.plants[1]!.rootingTotal += 1)],
       ['plant.spentNow', (w) => (w.plants[1]!.spentNow += 1)],
@@ -1505,6 +1514,8 @@ describe('determinism', () => {
       ['insect.burrHops', (w) => (w.insects[2]!.burrHops += 1)],
       ['insect.burrLeft', (w) => (w.insects[2]!.burrLeft -= 1)],
       ['insect.burrKind', (w) => (w.insects[2]!.burrKind = 'hitchburr')],
+      ['insect.dashing', (w) => (w.insects[2]!.dashing = !w.insects[2]!.dashing)],
+      ['insect.snipWait', (w) => (w.insects[2]!.snipWait += 1)],
       [
         'a shot in the air',
         (w) =>
@@ -1557,6 +1568,9 @@ describe('determinism', () => {
         ['insect.inFire', (w) => (w.insects[2]!.inFire = !w.insects[2]!.inFire)],
         ['insect.deathBy', (w) => (w.insects[2]!.deathBy = 'spray')],
         ['insect.burrTotal', (w) => (w.insects[2]!.burrTotal += 16)],
+        ['plant.wiltTotal', (w) => (w.plants[1]!.wiltTotal += 60)],
+        ['plant.hasteTotal', (w) => (w.plants[1]!.hasteTotal += 60)],
+        ['insect.healedBy', (w) => (w.insects[2]!.healedBy = w.insects[1]!.id)],
       ]
       const seen = left.filter(([, edit]) => {
         const copy = cloneWorld(base)

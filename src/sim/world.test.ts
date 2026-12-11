@@ -209,8 +209,9 @@ describe('createWorld', () => {
       dewCommitted: 0,
       // One entry per offered bonus (First Furrow offers one) and per offered plant (two).
       bonusUses: [0],
-      damageBySource: { plant: 0, spray: 0, fire: 0, burr: 0 },
+      damageBySource: { plant: 0, spray: 0, fire: 0, burr: 0, strike: 0 },
       damageByPlant: [0, 0],
+      healed: 0,
       hpLeaked: 0,
       shotsWasted: 0,
       peakInsects: 0,
@@ -450,9 +451,11 @@ describe('cloneWorld and hashWorld', () => {
       ['damageBySource.plant', (w) => (w.stats.damageBySource.plant += 1e-9)],
       ['damageBySource.spray', (w) => (w.stats.damageBySource.spray += 1e-9)],
       ['damageBySource.fire', (w) => (w.stats.damageBySource.fire += 1e-9)],
+      ['damageBySource.strike', (w) => (w.stats.damageBySource.strike += 1e-9)],
       ['damageByPlant of the first plant', (w) => (w.stats.damageByPlant[0]! += 1e-9)],
       ['damageByPlant of the last', (w) => (w.stats.damageByPlant[2]! += 1e-9)],
       ['hpLeaked', (w) => (w.stats.hpLeaked += 1e-9)],
+      ['healed', (w) => (w.stats.healed += 1e-9)],
       ['peakInsects', (w) => (w.stats.peakInsects += 1)],
     ]
     for (const [name, change] of changes) {
@@ -469,12 +472,12 @@ describe('cloneWorld and hashWorld', () => {
   it('reads the damage of each source by its name: the order of the keys is no part of the hash', () => {
     const world = busy()
     const copy = cloneWorld(world)
-    const { plant, spray, fire, burr } = copy.stats.damageBySource
-    copy.stats.damageBySource = { burr, fire, spray, plant }
+    const { plant, spray, fire, burr, strike } = copy.stats.damageBySource
+    copy.stats.damageBySource = { strike, burr, fire, spray, plant }
     expect(Object.keys(copy.stats.damageBySource)).not.toEqual(Object.keys(world.stats.damageBySource))
     expect(hashWorld(copy)).toBe(hashWorld(world))
     // Two sources with their totals swapped are another world.
-    copy.stats.damageBySource = { plant: fire, spray, fire: plant, burr }
+    copy.stats.damageBySource = { plant: fire, spray, fire: plant, burr, strike }
     expect(hashWorld(copy)).not.toBe(hashWorld(world))
   })
 
@@ -579,7 +582,7 @@ describe('cloneWorld and hashWorld', () => {
 
     expect(JSON.stringify(world.stats)).toBe(stats)
     expect(world.stats.bonusUses).toEqual([0, 0])
-    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 0, burr: 0 })
+    expect(world.stats.damageBySource).toEqual({ plant: 0, spray: 0, fire: 0, burr: 0, strike: 0 })
     expect(world.stats.damageByPlant).toEqual([0, 0, 0, 0])
     expect(dareStatus(world)).toEqual({ state: 'open', value: 0, limit: 0 })
     expect(hashWorld(world)).toBe(hash)
@@ -594,10 +597,34 @@ describe('cloneWorld and hashWorld', () => {
     const copy = cloneWorld(world)
     const lists = (w: World) =>
       w.events.flatMap((event) =>
-        event.type === 'attack' ? [event.targets] : event.type === 'bonusUsed' ? [event.cells] : [],
+        event.type === 'attack'
+          ? [event.targets]
+          : event.type === 'bonusUsed'
+            ? [event.cells, event.plants, event.cured]
+            : [],
       )
     expect(lists(copy)).toEqual(lists(world))
     expect(lists(world).length).toBeGreaterThan(1)
     lists(copy).forEach((list, i) => expect(list).not.toBe(lists(world)[i]))
+  })
+
+  it("a clone copies a stench's list of plants", () => {
+    // A Stink Bug struck dead at the burrow, beside a Lancegrass it wilts.
+    const world = createWorld(
+      drawLevel(['E.......A', '.........'], {
+        waves: [wave('1K')],
+        bonuses: [{ id: 'whistle', charges: 1 }],
+      }),
+    )
+    step(world, [{ type: 'place', plant: 'lancegrass', x: 1, y: 1 }, { type: 'call' }])
+    step(world, [{ type: 'bonus', bonus: 'whistle', x: 0, y: 0 }])
+    const stench = (w: World) => w.events.find((event) => event.type === 'stench')
+    expect(stench(world)).toMatchObject({ plants: [0] })
+    const copy = cloneWorld(world)
+    const theirs = stench(copy)
+    if (theirs?.type !== 'stench') throw new Error('the clone lost the stench')
+    expect(theirs).toEqual(stench(world))
+    theirs.plants.push(99)
+    expect(stench(world)).toMatchObject({ plants: [0] })
   })
 })

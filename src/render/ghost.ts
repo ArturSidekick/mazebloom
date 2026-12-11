@@ -15,8 +15,17 @@
  * sim.sightLost) are crossed out and those plants ringed, before the tap.
  */
 import { plantBand, plantById } from '../sim/index.ts'
+import { secondsToTicks } from '../sim/constants.ts'
 import type { PlantId, World } from '../sim/types.ts'
-import { MARK_FLOOR_PX, drawBonusIcon, drawPlant, drawStar } from './art/index.ts'
+import {
+  MARK_FLOOR_PX,
+  drawBonusIcon,
+  drawCureTick,
+  drawHasteDrops,
+  drawPlant,
+  drawSnipMark,
+  drawStar,
+} from './art/index.ts'
 import type { PlantPose } from './art/index.ts'
 import type { Camera } from './camera.ts'
 import { cellCentreToScreen, fieldSize, gridToScreen } from './camera.ts'
@@ -24,6 +33,7 @@ import {
   TAU,
   cellPath,
   clampInto,
+  enterCell,
   crossPath,
   inkWidth,
   setFont,
@@ -94,15 +104,19 @@ export function drawCoverage(
   world: World,
   cells: readonly number[],
   faint = false,
+  dashed = false,
 ): void {
   if (cells.length === 0) return
   ctx.save()
   tintCells(ctx, cam, world, cells, false, PALETTE.teal, faint ? 0.07 : 0.13)
-  if (tintCells(ctx, cam, world, cells, true, PALETTE.tealLight, faint ? 0.16 : 0.42)) {
+  if (tintCells(ctx, cam, world, cells, true, PALETTE.tealLight, faint || dashed ? 0.16 : 0.42)) {
     ctx.globalAlpha = faint ? 0.35 : 0.9
     ctx.strokeStyle = PALETTE.teal
     ctx.lineWidth = Math.max(1.5, cam.cell * 0.04)
+    // A wilted plant's coverage: the same cells, edged in dashes, for it strikes none of them now.
+    if (dashed) ctx.setLineDash([cam.cell * 0.12, cam.cell * 0.1])
     ctx.stroke()
+    ctx.setLineDash([])
   }
   ctx.restore()
 }
@@ -455,8 +469,19 @@ export interface GhostLayer {
     selectedCoverage: readonly number[],
     selectedBlocked?: readonly number[],
   ): void
-  /** Over everything: the ghost itself, bonus previews, the selection ring, the bubble, hints. */
-  drawOver(ctx: Ctx, world: World, view: ViewState, width: number, height: number, dpr: number): void
+  /**
+   * Over everything: the ghost itself, bonus previews, the selection ring, the bubble, hints. With
+   * `snipGhost` the plant ghost wears the scissors: a snipper would cut it, taking the mark from another.
+   */
+  drawOver(
+    ctx: Ctx,
+    world: World,
+    view: ViewState,
+    width: number,
+    height: number,
+    dpr: number,
+    snipGhost?: boolean,
+  ): void
 }
 
 /** The ghost plant is drawn into a square this many cells wide before it is laid over the field. */
@@ -644,6 +669,123 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     }
   }
 
+  /** Mud: the cells that would turn to mud, in its colour, with the verdict on the drop cell. */
+  function ghostMud(
+    ctx: Ctx,
+    cam: Camera,
+    ghost: Extract<Ghost, { kind: 'bonus' }>,
+    width: number,
+    height: number,
+  ): void {
+    const check = ghost.check
+    const ok = check.ok
+    ctx.beginPath()
+    for (let i = 0; i < check.cells.length; i++) cellPath(ctx, cam, check.cells[i]!, 0.06, 0.18)
+    ctx.globalAlpha = ok ? 0.55 : 0.2
+    ctx.fillStyle = ok ? PALETTE.mud : PALETTE.danger
+    ctx.fill()
+    ctx.globalAlpha = 1
+    ctx.setLineDash([cam.cell * 0.16, cam.cell * 0.1])
+    ctx.strokeStyle = PALETTE.ink
+    ctx.lineWidth = Math.max(1.2, inkWidth(cam) * 0.6)
+    ctx.stroke()
+    ctx.setLineDash([])
+    dropVerdict(ctx, cam, ghost, width, height)
+  }
+
+  /**
+   * Compost Tea: droplets on every plant it would haste and an up-tick on every wilted one it would
+   * cure. A plant that does not strike on an interval (a slow aura) is cured only: up-tick, no droplets.
+   */
+  function ghostTea(
+    ctx: Ctx,
+    world: World,
+    cam: Camera,
+    ghost: Extract<Ghost, { kind: 'bonus' }>,
+    time: number,
+    still: boolean,
+    width: number,
+    height: number,
+  ): void {
+    const check = ghost.check
+    const px = 1 / cam.cell
+    ctx.beginPath()
+    for (let i = 0; i < check.cells.length; i++) cellPath(ctx, cam, check.cells[i]!, 0.06, 0.18)
+    ctx.globalAlpha = 0.9
+    ctx.strokeStyle = PALETTE.tealLight
+    ctx.lineWidth = Math.max(1.5, cam.cell * 0.045)
+    ctx.stroke()
+    ctx.globalAlpha = 1
+    // A refused drop promises nothing: tea on an empty cell is refused ('target') while check.plants
+    // still lists the ring's gainers (the sim gives the full shape), and it must not show them gaining.
+    const gains = check.reason === null ? check.plants.length : 0
+    for (let i = 0; i < gains; i++) {
+      const plant = plantById(world, check.plants[i]!)
+      if (!plant) continue
+      enterCell(ctx, cam, plant.x + 0.5, plant.y + 0.5)
+      const tier = world.defs.plants[plant.kind]?.tiers[plant.tier - 1]
+      if (tier && 'interval' in tier.attack && secondsToTicks(tier.attack.interval) > 0) {
+        drawHasteDrops(ctx, px, 1, time, still)
+      }
+      if (check.cured.includes(plant.id)) drawCureTick(ctx, px)
+      ctx.restore()
+    }
+    dropVerdict(ctx, cam, ghost, width, height)
+  }
+
+  /** The Bird Whistle: its reach round the drop cell. The insect it would take is ringed (markedInsect). */
+  function ghostStrike(
+    ctx: Ctx,
+    cam: Camera,
+    ghost: Extract<Ghost, { kind: 'bonus' }>,
+    time: number,
+    still: boolean,
+  ): void {
+    const check = ghost.check
+    const ok = check.ok
+    const c = gridToScreen(cam, check.x, check.y)
+    const r = check.radius * cam.cell
+    ctx.beginPath()
+    ctx.arc(c.x, c.y, r, 0, TAU)
+    ctx.globalAlpha = 0.12
+    ctx.fillStyle = ok ? PALETTE.cream : PALETTE.danger
+    ctx.fill()
+    ctx.globalAlpha = 1
+    ctx.setLineDash([cam.cell * 0.08, cam.cell * 0.12])
+    ctx.lineDashOffset = still ? 0 : -time * cam.cell * 0.3
+    ctx.lineCap = 'round'
+    ctx.strokeStyle = PALETTE.ink
+    ctx.lineWidth = Math.max(3, cam.cell * 0.08)
+    ctx.stroke()
+    ctx.strokeStyle = ok ? PALETTE.tealLight : PALETTE.danger
+    ctx.lineWidth = Math.max(1.6, cam.cell * 0.04)
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.lineCap = 'butt'
+    const b = Math.max(8, 0.19 * cam.cell)
+    verdictBadge(ctx, c.x, c.y, b, ok)
+    if (breaksDare(ghost)) dareBadge(ctx, c.x - 2.3 * b, c.y, Math.max(9, 0.21 * cam.cell))
+  }
+
+  /** Brackets on the drop cell, the verdict on its corner and the cracked star if the drop breaks the Dare. */
+  function dropVerdict(
+    ctx: Ctx,
+    cam: Camera,
+    ghost: Extract<Ghost, { kind: 'bonus' }>,
+    width: number,
+    height: number,
+  ): void {
+    const ok = ghost.check.ok
+    const drop = gridToScreen(cam, ghost.check.x, ghost.check.y)
+    const r = Math.max(8, 0.19 * cam.cell)
+    brackets(ctx, cam, ghost.check.x - 0.5, ghost.check.y - 0.5, ok ? PALETTE.teal : PALETTE.danger)
+    verdictBadge(ctx, drop.x + 0.36 * cam.cell, drop.y - 0.36 * cam.cell, r, ok)
+    if (breaksDare(ghost)) {
+      const star = dareSpot(spot, drop.x - 0.5 * cam.cell, drop.y - 0.5 * cam.cell, cam.cell, width, height)
+      dareBadge(ctx, star.x, star.y, star.r)
+    }
+  }
+
   function bubble(ctx: Ctx, view: ViewState, ghost: Ghost, width: number, height: number): void {
     const cam = view.camera
     const ok = ghostOk(ghost)
@@ -697,7 +839,8 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
     drawUnder(ctx, world, view, selectedCoverage, selectedBlocked = []) {
       const cam = view.camera
       const ghost = view.ghost
-      drawCoverage(ctx, cam, world, selectedCoverage)
+      const selected = view.selectedPlant >= 0 ? plantById(world, view.selectedPlant) : null
+      drawCoverage(ctx, cam, world, selectedCoverage, false, selected !== null && selected.wilt > 0)
       drawBlockedBand(ctx, cam, world, selectedBlocked)
       if (view.upgradePreview) {
         drawUpgradePreview(ctx, cam, world, addedCells(added, selectedCoverage, view.upgradePreview))
@@ -716,7 +859,7 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
       }
     },
 
-    drawOver(ctx, world, view, width, height, dpr) {
+    drawOver(ctx, world, view, width, height, dpr, snipGhost = false) {
       const cam = view.camera
       const still = view.reducedMotion
       ctx.save()
@@ -748,9 +891,22 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
       // What this placement would cost the sighted plants, crossed out before the tap.
       if (ghost && ghost.kind === 'plant') drawBlinds(ctx, cam, world, ghost.blinds)
       if (ghost) {
-        if (ghost.kind === 'plant') ghostPlant(ctx, cam, ghost, view.time, dpr, width, height)
-        else if (ghost.check.radius > 0) ghostSpray(ctx, cam, ghost, view.time, still)
-        else ghostFire(ctx, cam, ghost, width, height)
+        if (ghost.kind === 'plant') {
+          ghostPlant(ctx, cam, ghost, view.time, dpr, width, height)
+          if (snipGhost) {
+            enterCell(ctx, cam, ghost.x + 0.5, ghost.y + 0.5)
+            drawSnipMark(ctx, 1 / cam.cell, false)
+            ctx.restore()
+          }
+        } else {
+          // Drawn by the effect its world defines for the bonus, never by the bonus's name.
+          const kind = world.defs.bonuses[ghost.bonus].effect.kind
+          if (kind === 'cloud') ghostSpray(ctx, cam, ghost, view.time, still)
+          else if (kind === 'burn') ghostFire(ctx, cam, ghost, width, height)
+          else if (kind === 'mud') ghostMud(ctx, cam, ghost, width, height)
+          else if (kind === 'haste') ghostTea(ctx, world, cam, ghost, view.time, still, width, height)
+          else ghostStrike(ctx, cam, ghost, view.time, still)
+        }
         if (view.touch) bubble(ctx, view, ghost, width, height)
       }
 
@@ -788,4 +944,37 @@ export function createGhostLayer(makeCanvas: () => HTMLCanvasElement | null): Gh
       ctx.restore()
     },
   }
+}
+
+/**
+ * The ring round the insect a strike would take, or the boss the HUD names (ViewState.markedInsect):
+ * screen point (x, y), the insect's drawn half-span `r` in pixels. Four ink-edged arcs with gaps, turning
+ * slowly, so it is told from the solid selection ring and from a health bar without colour.
+ */
+export function drawMarkRing(
+  ctx: Ctx,
+  cam: Camera,
+  x: number,
+  y: number,
+  r: number,
+  time: number,
+  still: boolean,
+): void {
+  const radius = Math.max(r + 0.12 * cam.cell, 0.36 * cam.cell)
+  const turn = still ? 0 : time * 1.2
+  ctx.save()
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  for (let i = 0; i < 4; i++) {
+    const a = turn + (i * TAU) / 4
+    ctx.moveTo(x + Math.cos(a) * radius, y + Math.sin(a) * radius)
+    ctx.arc(x, y, radius, a, a + TAU / 4 - 0.5)
+  }
+  ctx.strokeStyle = PALETTE.ink
+  ctx.lineWidth = Math.max(4.5, cam.cell * 0.12)
+  ctx.stroke()
+  ctx.strokeStyle = PALETTE.cream
+  ctx.lineWidth = Math.max(2.5, cam.cell * 0.065)
+  ctx.stroke()
+  ctx.restore()
 }

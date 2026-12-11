@@ -7,7 +7,7 @@
  * shipping number; when one fails, the fix is the text in src/data (or a new claim), never a number here.
  */
 import { describe, expect, it } from 'vitest'
-import type { InsectDef, PlantAttack, RulesDef } from '../sim/types.ts'
+import type { BonusEffect, InsectAbility, InsectDef, PlantAttack, RulesDef } from '../sim/types.ts'
 import { BONUSES } from './bonuses.ts'
 import { INSECTS } from './insects.ts'
 import { PLANTS } from './plants.ts'
@@ -106,8 +106,44 @@ const PLANT_CLAIMS: Claim<PlantAttack>[] = [
   },
 ]
 
+/** The insect's ability of one kind, if it has one. */
+const abilityOf = <K extends InsectAbility['kind']>(
+  insect: InsectDef,
+  kind: K,
+): Extract<InsectAbility, { kind: K }> | undefined =>
+  insect.abilities.find((a): a is Extract<InsectAbility, { kind: K }> => a.kind === kind)
+
 const INSECT_CLAIMS: Claim<InsectDef>[] = [
   { phrase: said('shrugs ', ' off'), says: 'the armour', value: (insect) => insect.armour },
+  {
+    phrase: said('the ', ' most hurt'),
+    says: 'the bugs one healer mends at once',
+    value: (insect) => abilityOf(insect, 'heal')?.maxTargets,
+  },
+  {
+    phrase: said('straight of ', ' cells'),
+    says: 'the shortest straight a dash takes',
+    value: (insect) => abilityOf(insect, 'dash')?.minCells,
+  },
+]
+
+/** The side of a mud square: "three-by-three" is two numbers, each read by its own claim. */
+const mudSide = (e: BonusEffect): number | undefined => (e.kind === 'mud' ? e.size : undefined)
+
+const BONUS_CLAIMS: Claim<BonusEffect>[] = [
+  { phrase: said('', '-by-'), says: 'the side of the mud square', value: mudSide },
+  { phrase: said('-by-', ''), says: 'the side of the mud square', value: mudSide },
+  {
+    phrase: said('at ', '% of their speed'),
+    says: 'the mud factor in percent',
+    // to a tenth of a percent, so that 0.3 reads 30 and not 30.000000000000004
+    value: (e) => (e.kind === 'mud' ? Math.round(e.factor * 1000) / 10 : undefined),
+  },
+  {
+    phrase: said('', ' as fast'),
+    says: 'the haste rate',
+    value: (e) => (e.kind === 'haste' ? e.rate : undefined),
+  },
 ]
 
 /** A number word that states no number of the data, each with its reason. */
@@ -178,9 +214,10 @@ describe('the text says what the data does', () => {
     },
   )
 
-  it.each(Object.values(BONUSES))('$id blurb: names no number that no claim reads', (bonus) => {
+  it.each(Object.values(BONUSES))('$id blurb: every number it names is the number the bonus has', (bonus) => {
     const entry = { where: `${bonus.id} blurb`, text: bonus.blurb }
-    expect(unclaimed(entry, [])).toEqual([])
+    const { covered } = readClaims(entry, BONUS_CLAIMS, bonus.effect)
+    expect(unclaimed(entry, covered)).toEqual([])
   })
 })
 
@@ -223,6 +260,51 @@ describe('the claims themselves', () => {
     expect(heads(dart)).toBe(1)
     expect(heads({ ...dart, target: 'fullest', splash: 1, maxTargets: 5 })).toBe(5)
     expect(reach(dart)).toBe(3)
+  })
+
+  it("an insect's ability is read for its number: the healer's head count, the dash's straight", () => {
+    const bug: InsectDef = {
+      id: 'ant',
+      name: 'Made-up Bug',
+      blurb: '',
+      hp: 10,
+      speed: 1,
+      bounty: 1,
+      bites: 1,
+      armour: 0,
+      size: 0.5,
+      abilities: [
+        { kind: 'heal', radius: 1, perSecond: 2, maxTargets: 2 },
+        { kind: 'dash', minCells: 5, speed: 2 },
+      ],
+      boss: false,
+    }
+    const entry = {
+      where: 'made-up blurb',
+      text: 'Mends the two most hurt bugs. Charges any straight of 5 cells.',
+    }
+    expect(readClaims(entry, INSECT_CLAIMS, bug).stated).toHaveLength(2)
+    const three = { ...entry, text: 'Mends the three most hurt bugs.' }
+    expect(() => readClaims(three, INSECT_CLAIMS, bug)).toThrow(
+      /"the three most hurt" states the bugs one healer/,
+    )
+    const plain = { ...bug, abilities: [] }
+    expect(() => readClaims(entry, INSECT_CLAIMS, plain)).toThrow(/states the bugs one healer mends/)
+  })
+
+  it("a bonus's effect is read for its number: both sides of a square, a percent, a rate", () => {
+    const mud: BonusEffect = { kind: 'mud', size: 5, duration: 1, factor: 0.25 }
+    const square = { where: 'made-up blurb', text: 'A five-by-five patch. Bugs wade at 25% of their speed.' }
+    const { stated, covered } = readClaims(square, BONUS_CLAIMS, mud)
+    expect(stated).toHaveLength(3)
+    expect(unclaimed(square, covered)).toEqual([])
+    const lopsided = { ...square, text: 'A five-by-three patch.' }
+    expect(() => readClaims(lopsided, BONUS_CLAIMS, mud)).toThrow(/"-by-three" states the side of the mud/)
+    const third = { ...square, text: 'Bugs wade at 33% of their speed.' }
+    expect(() => readClaims(third, BONUS_CLAIMS, mud)).toThrow(/states the mud factor in percent/)
+    const haste: BonusEffect = { kind: 'haste', duration: 1, rate: 1.5 }
+    const twice = { ...square, text: 'Attacks twice as fast.' }
+    expect(() => readClaims(twice, BONUS_CLAIMS, haste)).toThrow(/"twice as fast" states the haste rate/)
   })
 
   it('a number with a decimal part is read by its claim, so a note set right after a retune passes', () => {

@@ -35,6 +35,20 @@ export interface PlantPose {
    * their rhythm is read before the blow: the Arrowleaf's leaves cock back as its next dart comes due.
    */
   ready: number
+  /**
+   * 0 = healthy; otherwise the share of its wilt still to run, 1 -> 0 (Plant.wilt / wiltTotal). The plant
+   * droops, flattens and loses its highlight, a curled dry leaf sits above it, and, unless it is rooting
+   * (one timer ring per plant: rooting first), its ring runs down with the wilt.
+   */
+  wilt: number
+  /**
+   * 0 = none; otherwise the share of its haste still to run, 1 -> 0 (Plant.haste / hasteTotal). The idle
+   * sway doubles and droplets rise from the base; with the clock stopped (reduced motion, a pause) the
+   * droplets stand at rest beside the base, three, two, then one as it runs down: a count, never a tint.
+   * Never a ring. drawPlant leaves the droplets to drawHasteDrops, which the caller draws outside the
+   * plant's pop, as it does the tier pips.
+   */
+  haste: number
 }
 
 export interface InsectPose {
@@ -55,6 +69,15 @@ export interface InsectPose {
    * off). Drawn as a burr on its back that loses hooks one by one: a count, not a tint.
    */
   burr: number
+  /** Mended this tick (Insect.healedBy >= 0): small plus marks rise beside it, never over the body. */
+  healed: boolean
+  /** Charging (Insect.dashing): head down, the body stretched, dust puffs kicked up behind. */
+  dashing: boolean
+  /**
+   * A snipper that has snipped and may not snip again yet (Insect.snipWait > 0): it carries a piece of
+   * leaf in its jaws. Open jaws, empty, mean it is ready. Only the Leafcutter's sprite shows it.
+   */
+  carrying: boolean
 }
 
 export interface ApplePose {

@@ -21,7 +21,7 @@ import {
   refKey,
 } from './format.ts'
 import { glyph, trailSvg } from './icons.ts'
-import { refIcon, starSlot, type StarSlot } from './marks.ts'
+import { refIcon, starSlot, traitBadge, type StarSlot } from './marks.ts'
 import { soundButton } from './topbar.ts'
 import type { AreaCard, HudHandlers, LevelCard, MenuView } from './types.ts'
 
@@ -91,12 +91,23 @@ function levelCard(id: string, handlers: HudHandlers): CardView {
   const status = el('span', 'mb-num')
   const best = el('span', 'mb-level__best', apple, lock, status)
   const brings = el('span', 'mb-level__brings')
+  // a boss walks on this level: the trait's badge, its glyph and its word
+  const boss = traitBadge('boss', 16)
+  boss.classList.add('mb-level__boss')
   const upNext = el('span', 'mb-level__next', 'Up next')
   const press = button(
     'mb-level',
     decorative(number),
     decorative(
-      el('span', 'mb-level__body', upNext, name, blurb, goalRow, el('span', 'mb-level__foot', best, brings)),
+      el(
+        'span',
+        'mb-level__body',
+        upNext,
+        name,
+        blurb,
+        goalRow,
+        el('span', 'mb-level__foot', best, brings, boss),
+      ),
     ),
   )
   press.dataset.level = id
@@ -118,6 +129,7 @@ function levelCard(id: string, handlers: HudHandlers): CardView {
   const setGoalsHidden = hiddenSetter(goalRow)
   const goalHidden = goals.map((g) => hiddenSetter(g.root))
   const setBringsHidden = hiddenSetter(brings)
+  const setBossHidden = hiddenSetter(boss)
   let bringsKey = '\u0000'
   return {
     root,
@@ -153,6 +165,7 @@ function levelCard(id: string, handlers: HudHandlers): CardView {
         brings.replaceChildren(...card.arrivals.map((ref) => el('span', 'mb-level__thing', refIcon(ref, 22))))
       }
       setBringsHidden(card.arrivals.length === 0)
+      setBossHidden(!card.boss)
     },
   }
 }

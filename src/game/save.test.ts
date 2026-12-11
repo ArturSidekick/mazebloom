@@ -296,6 +296,19 @@ describe('sanitizeV2 rebuilds a save field by field', () => {
     expect(sanitize({ seen: features }).seen).toEqual(features)
   })
 
+  it('keeps the keys of the insects and bonuses of slice 2, which no save of an older game held', () => {
+    const keys = [
+      'insect:leafcutter',
+      'insect:nurse',
+      'insect:stink',
+      'insect:rhino',
+      'bonus:can',
+      'bonus:tea',
+      'bonus:whistle',
+    ]
+    expect(sanitize({ seen: keys }).seen).toEqual(keys)
+  })
+
   it('drops a seen list that is not an array', () => {
     for (const seen of ['plant:bramblet', { 0: 'plant:bramblet' }, 3, null]) {
       expect(sanitize({ seen }).seen).toEqual([])

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { TEST_DEFS } from '../sim/fixtures.ts'
-import type { GameDefs, PlantAttack, PlantId, SimEvent } from '../sim/types.ts'
+import type { BonusId, GameDefs, InsectId, PlantAttack, PlantId, SimEvent } from '../sim/types.ts'
 import {
   BATCH_CAP,
   createEventSoundState,
@@ -9,7 +9,9 @@ import {
   RATE_LIMIT_S,
   rateLimitOf,
   soundForEvent,
+  soundsForEvent,
   STREAK_MAX,
+  trackDashers,
   upgradePitch,
   VOLLEY_GAP_S,
   type EventSoundState,
@@ -94,7 +96,7 @@ describe('soundForEvent', () => {
     expect(soundForEvent(hit(1, 4), TEST_DEFS)).toBe('hitArmour')
     expect(soundForEvent(died, TEST_DEFS)).toBe('pop')
     expect(soundForEvent(bite, TEST_DEFS)).toBe('bite')
-    const zone = { zone: 1, x: 0, y: 0, radius: 1, cells: [] }
+    const zone = { zone: 1, x: 0, y: 0, radius: 1, cells: [], plants: [], cured: [] }
     expect(soundForEvent({ type: 'bonusUsed', bonus: 'spray', ...zone }, TEST_DEFS)).toBe('spray')
     expect(soundForEvent({ type: 'bonusUsed', bonus: 'fire', ...zone }, TEST_DEFS)).toBe('fire')
     expect(soundForEvent({ type: 'waveStarted', wave: 0, rush: false, bonus: 0 }, TEST_DEFS)).toBe(
@@ -133,6 +135,8 @@ describe('sounds follow the definitions of the world they come from', () => {
     y: 0,
     radius: 0,
     cells: [],
+    plants: [],
+    cured: [],
   })
 
   it('a plant is placed with the wall sound only where it is a wall', () => {
@@ -516,5 +520,234 @@ describe('the shot and burr plants', () => {
       'hit',
       'pop',
     ])
+  })
+})
+
+describe('the ground insects and the three bonuses of slice 2', () => {
+  const used = (bonus: BonusId, plants: number[] = [], cured: number[] = []): SimEvent => ({
+    type: 'bonusUsed',
+    bonus,
+    zone: -1,
+    x: 2,
+    y: 2,
+    radius: 1,
+    cells: [],
+    plants,
+    cured,
+  })
+  const wilted = (cause: 'snip' | 'stench', plant = 1): SimEvent => ({
+    type: 'wilted',
+    plant,
+    cell: plant,
+    ticks: 240,
+    cause,
+    insect: 3,
+  })
+  const stench: SimEvent = { type: 'stench', insect: 3, x: 2, y: 2, radius: 1.5, plants: [1, 2] }
+  const dashStarted = (insect: number): SimEvent => ({
+    type: 'dashStarted',
+    insect,
+    x: 1.5,
+    y: 2.5,
+    heading: 1,
+    cells: 6,
+  })
+  const dashEnded = (insect: number): SimEvent => ({ type: 'dashEnded', insect, x: 7.5, y: 2.5 })
+  const strike: SimEvent = {
+    type: 'strike',
+    bonus: 'whistle',
+    insect: 4,
+    kind: 'rhino',
+    x: 3,
+    y: 2,
+    damage: 250,
+  }
+  const diedOf = (insect: number, kind: InsectId): SimEvent => ({
+    type: 'died',
+    insect,
+    kind,
+    x: 0,
+    y: 0,
+    bounty: 1,
+    source: 'plant',
+  })
+  const spawned = (kind: InsectId): SimEvent => ({ type: 'spawned', insect: 4, kind, entrance: 0 })
+  const bitBy = (insect: number): SimEvent => ({
+    type: 'bite',
+    insect,
+    kind: 'rhino',
+    bites: 10,
+    bitesLeft: 5,
+  })
+
+  it('each new event speaks with its sound, as presentation.md maps it', () => {
+    expect(soundForEvent(wilted('snip'), TEST_DEFS)).toBe('snip')
+    expect(soundForEvent(stench, TEST_DEFS)).toBe('stench')
+    expect(soundForEvent(dashStarted(4), TEST_DEFS)).toBe('dash')
+    expect(soundForEvent(dashEnded(4), TEST_DEFS)).toBe('dashEnd')
+    expect(soundForEvent(strike, TEST_DEFS)).toBe('peck')
+    expect(soundForEvent(used('can'), TEST_DEFS)).toBe('can')
+    expect(soundForEvent(used('tea'), TEST_DEFS)).toBe('tea')
+    expect(soundForEvent(used('whistle'), TEST_DEFS)).toBe('whistle')
+    // the MVP bonuses keep theirs
+    expect(soundForEvent(used('spray'), TEST_DEFS)).toBe('spray')
+    expect(soundForEvent(used('fire'), TEST_DEFS)).toBe('fire')
+  })
+
+  it('a plant wilted by a stench is silent: the stench speaks once for every plant it wilts', () => {
+    expect(soundForEvent(wilted('stench'), TEST_DEFS)).toBeNull()
+    expect(ids([diedOf(3, 'stink'), stench, wilted('stench', 1), wilted('stench', 2)])).toEqual([
+      'pop',
+      'stench',
+    ])
+  })
+
+  it('a bonus sounds like its effect on the world it is dropped in, whatever it is called', () => {
+    const swapped = structuredClone(TEST_DEFS) as GameDefs
+    const can = swapped.bonuses.can.effect
+    swapped.bonuses.can.effect = swapped.bonuses.whistle.effect
+    swapped.bonuses.whistle.effect = swapped.bonuses.tea.effect
+    swapped.bonuses.tea.effect = can
+    expect(soundForEvent(used('can'), swapped)).toBe('whistle')
+    expect(soundForEvent(used('whistle'), swapped)).toBe('tea')
+    expect(soundForEvent(used('tea'), swapped)).toBe('can')
+  })
+
+  it('Compost Tea that ends a wilt is poured, then perks up: once, however many plants it cured', () => {
+    expect(soundsForEvent(used('tea', [1, 2, 3]), TEST_DEFS)).toEqual(['tea'])
+    expect(soundsForEvent(used('tea', [1, 2, 3], [2]), TEST_DEFS)).toEqual(['tea', 'perkUp'])
+    expect(soundsForEvent(used('tea', [1, 2, 3], [1, 2, 3]), TEST_DEFS)).toEqual(['tea', 'perkUp'])
+    expect(ids([used('tea', [1, 2], [1, 2])])).toEqual(['tea', 'perkUp'])
+    // only a haste cures: another bonus that somehow lists cured plants is heard as itself alone
+    expect(soundsForEvent(used('can', [], [1]), TEST_DEFS)).toEqual(['can'])
+    // an event from an older log, without the field, cured nothing
+    const { cured: _cured, ...old } = used('tea', [1]) as Extract<SimEvent, { type: 'bonusUsed' }>
+    expect(soundsForEvent(old as SimEvent, TEST_DEFS)).toEqual(['tea'])
+  })
+
+  it('a boss is announced as it walks on and falls with its own sound; other bugs walk on silently and pop', () => {
+    expect(TEST_DEFS.insects.rhino.boss).toBe(true)
+    expect(soundForEvent(spawned('rhino'), TEST_DEFS)).toBe('bossArrive')
+    expect(soundForEvent(diedOf(4, 'rhino'), TEST_DEFS)).toBe('bossFall')
+    for (const kind of ['ant', 'leafcutter', 'nurse', 'stink'] as const) {
+      expect(TEST_DEFS.insects[kind].boss, kind).toBe(false)
+      expect(soundForEvent(spawned(kind), TEST_DEFS), kind).toBeNull()
+      expect(soundForEvent(diedOf(4, kind), TEST_DEFS), kind).toBe('pop')
+    }
+    // by the world's definitions: an ant made a boss is announced, the beetle made plain is not
+    const swapped = structuredClone(TEST_DEFS) as GameDefs
+    swapped.insects.ant.boss = true
+    swapped.insects.rhino.boss = false
+    expect(soundForEvent(spawned('ant'), swapped)).toBe('bossArrive')
+    expect(soundForEvent(diedOf(4, 'rhino'), swapped)).toBe('pop')
+    // a name every object carries is no boss, and never a throw
+    const odd = { ...spawned('rhino'), kind: 'constructor' } as unknown as SimEvent
+    expect(soundForEvent(odd, TEST_DEFS)).toBeNull()
+  })
+
+  it('a boss falling does not climb the kill streak or take a pop away', () => {
+    const first = eventsToSounds([died], createEventSoundState(), 1, TEST_DEFS)
+    const boss = eventsToSounds([diedOf(4, 'rhino'), died], first.state, 1.1, TEST_DEFS)
+    expect(boss.requests).toEqual([
+      { id: 'bossFall', pitch: 1, volume: 1 },
+      { id: 'pop', pitch: stepRatio(1), volume: 1 },
+    ])
+  })
+
+  it('the boss sounds and the whistle are never rate-limited or cut', () => {
+    const swarm = Array.from({ length: 8 }, () => [hit(3, 0), died, { ...hit(1, 2) }]).flat()
+    const batch = [spawned('rhino'), ...swarm, used('whistle'), diedOf(4, 'rhino'), diedOf(5, 'rhino')]
+    const heard = ids(batch)
+    expect(heard.filter((id) => id === 'bossArrive')).toHaveLength(1)
+    expect(heard.filter((id) => id === 'whistle')).toHaveLength(1)
+    // two bosses falling on one tick are two falls
+    expect(heard.filter((id) => id === 'bossFall')).toHaveLength(2)
+    // and a frame later the same sounds are heard again, with no gap
+    const state = eventsToSounds(
+      [spawned('rhino'), used('whistle')],
+      createEventSoundState(),
+      1,
+      TEST_DEFS,
+    ).state
+    expect(
+      eventsToSounds([spawned('rhino'), used('whistle')], state, 1.001, TEST_DEFS).requests.map((r) => r.id),
+    ).toEqual(['bossArrive', 'whistle'])
+  })
+
+  it('the whistle and its peck are heard at once, with the bug it kills: the blow lands on the tick', () => {
+    // A strike that kills is paid for in step h of the same tick, so its 'died' comes in this batch.
+    const batch = [used('whistle'), strike, diedOf(4, 'ant')]
+    expect(eventsToSounds(batch, createEventSoundState(), 1, TEST_DEFS).requests).toEqual([
+      { id: 'whistle', pitch: 1, volume: 1 },
+      { id: 'peck', pitch: 1, volume: 1 },
+      { id: 'pop', pitch: 1, volume: 1 },
+    ])
+    expect(ids([used('whistle'), strike, diedOf(4, 'rhino')])).toEqual(['whistle', 'peck', 'bossFall'])
+  })
+
+  it('the new sounds keep the common rate limit, and none is a volley sound', () => {
+    for (const id of ['snip', 'stench', 'dash', 'dashEnd', 'can', 'tea', 'perkUp', 'peck'] as const) {
+      expect(rateLimitOf(id), id).toBe(RATE_LIMIT_S)
+      expect(VOLLEY_GAP_S[id], id).toBeUndefined()
+    }
+    // two snips 30 ms apart are one sound, 50 ms apart two
+    const once = eventsToSounds([wilted('snip')], createEventSoundState(), 1, TEST_DEFS)
+    expect(eventsToSounds([wilted('snip')], once.state, 1.03, TEST_DEFS).requests).toEqual([])
+    expect(eventsToSounds([wilted('snip')], once.state, 1.05, TEST_DEFS).requests.map((r) => r.id)).toEqual([
+      'snip',
+    ])
+  })
+
+  describe('trackDashers: who is dashing, so the rumble runs from a dash to its end', () => {
+    it('a dash starts on dashStarted and ends on dashEnded', () => {
+      expect(trackDashers([], [dashStarted(4)])).toEqual([4])
+      expect(trackDashers([4], [dashEnded(4)])).toEqual([])
+      // a start and its end in one batch: nothing left running
+      expect(trackDashers([], [dashStarted(4), dashEnded(4)])).toEqual([])
+      // an end and a new start in one batch: still running
+      expect(trackDashers([4], [dashEnded(4), dashStarted(4)])).toEqual([4])
+    })
+
+    it('ends with the dasher when it dies or bites, which send no dashEnded (rules.md row 96)', () => {
+      expect(trackDashers([4], [diedOf(4, 'rhino')])).toEqual([])
+      expect(trackDashers([4], [bitBy(4)])).toEqual([])
+      // another insect dying or biting ends nobody's dash
+      expect(trackDashers([4], [diedOf(5, 'ant'), bitBy(6)])).toEqual([4])
+    })
+
+    it('every dash ends when the level is won or lost', () => {
+      expect(trackDashers([4, 7], [{ type: 'won', bitesLeft: 3 }])).toEqual([])
+      expect(trackDashers([4, 7], [{ type: 'lost', wave: 2 }])).toEqual([])
+    })
+
+    it('two dashers are followed apart; one dashStarted twice is one dash', () => {
+      let now = trackDashers([], [dashStarted(4), dashStarted(7), dashStarted(4)])
+      expect(now).toEqual([4, 7])
+      now = trackDashers(now, [dashEnded(4)])
+      expect(now).toEqual([7])
+      expect(trackDashers(now, [dashEnded(7)])).toEqual([])
+    })
+
+    it('does not change the list it is given, and ignores every other event', () => {
+      const before = [4]
+      const others: SimEvent[] = [
+        hit(3, 0),
+        stench,
+        wilted('snip'),
+        strike,
+        used('whistle'),
+        spawned('rhino'),
+      ]
+      expect(trackDashers(before, others)).toEqual([4])
+      trackDashers(before, [dashEnded(4)])
+      expect(before).toEqual([4])
+    })
+
+    it('is followed apart from the rate limit: a dash that ends under a muted dashEnd still ends', () => {
+      // the second dashEnded is rate-limited as a sound, but the dash it ends is over all the same
+      const first = eventsToSounds([dashEnded(4)], createEventSoundState(), 1, TEST_DEFS)
+      expect(eventsToSounds([dashEnded(7)], first.state, 1.01, TEST_DEFS).requests).toEqual([])
+      expect(trackDashers([7], [dashEnded(7)])).toEqual([])
+    })
   })
 })

@@ -281,8 +281,9 @@ export function createWorld(level: LevelDef, seed = 1, defs: GameDefs = DEFS): W
       // One entry per offered bonus and per offered plant, in tray order.
       bonusUses: level.bonuses.map(() => 0),
       // Every key of DamageSource, always.
-      damageBySource: { plant: 0, spray: 0, fire: 0, burr: 0 },
+      damageBySource: { plant: 0, spray: 0, fire: 0, burr: 0, strike: 0 },
       damageByPlant: level.plants.map(() => 0),
+      healed: 0,
       hpLeaked: 0,
       shotsWasted: 0,
       peakInsects: 0,
@@ -412,7 +413,10 @@ export function cloneWorld(world: World): World {
 
 function cloneEvent(event: SimEvent): SimEvent {
   if (event.type === 'attack' || event.type === 'burst') return { ...event, targets: event.targets.slice() }
-  if (event.type === 'bonusUsed') return { ...event, cells: event.cells.slice() }
+  if (event.type === 'bonusUsed') {
+    return { ...event, cells: event.cells.slice(), plants: event.plants.slice(), cured: event.cured.slice() }
+  }
+  if (event.type === 'stench') return { ...event, plants: event.plants.slice() }
   return { ...event }
 }
 
@@ -431,8 +435,17 @@ const PLANT_ORDER: readonly PlantId[] = [
   'arrowleaf',
   'duskbloom',
 ]
-const INSECT_ORDER: readonly InsectId[] = ['ant', 'rove', 'shield', 'aphid']
-const BONUS_ORDER: readonly BonusId[] = ['spray', 'fire']
+const INSECT_ORDER: readonly InsectId[] = [
+  'ant',
+  'rove',
+  'shield',
+  'aphid',
+  'leafcutter',
+  'nurse',
+  'stink',
+  'rhino',
+]
+const BONUS_ORDER: readonly BonusId[] = ['spray', 'fire', 'can', 'tea', 'whistle']
 
 const floatBits = new DataView(new ArrayBuffer(8))
 let acc = 0
@@ -456,10 +469,11 @@ function mixFloat(n: number): void {
 
 /**
  * A 32-bit hash of all gameplay state of one level, the grid the insects walk on included: the shots in
- * the air and every burr an insect carries too. Left out: the level itself (terrain, apple, entrances,
- * seed), the defs, routes (they follow from flow), events, the insect fields nothing reads across a tick
- * (inSpray, inFire, and deathBy, which is null between ticks on every insect but the dead of a lost
- * world), burrTotal (drawing only), and the three money and sale tallies of stats (dewEarned, dewSpent,
+ * the air, every burr an insect carries, every plant's wilt and haste, and every insect's dash and snip
+ * count too. Left out: the level itself (terrain, apple, entrances, seed), the defs, routes (they follow
+ * from flow), events, the insect fields nothing reads across a tick (inSpray, inFire, healedBy, and
+ * deathBy, which is null between ticks on every insect but the dead of a lost world), the drawing totals
+ * (burrTotal, wiltTotal, hasteTotal), and the three money and sale tallies of stats (dewEarned, dewSpent,
  * plantsSold). The sight memo of shots.ts is not world state at all. Two worlds on the same level that
  * hash alike on every tick have played the same game, earn the same stars and report the same tuning
  * totals; this is how determinism is proven.
@@ -501,7 +515,9 @@ export function hashWorld(world: World): number {
   mixFloat(stats.damageBySource.spray)
   mixFloat(stats.damageBySource.fire)
   mixFloat(stats.damageBySource.burr)
+  mixFloat(stats.damageBySource.strike)
   for (const n of stats.damageByPlant) mixFloat(n)
+  mixFloat(stats.healed)
   mixFloat(stats.hpLeaked)
   mixInt(stats.shotsWasted)
   mixInt(stats.peakInsects)
@@ -516,9 +532,13 @@ export function hashWorld(world: World): number {
     mixInt(p.cell)
     mixInt(p.x)
     mixInt(p.y)
-    mixInt(p.cooldown)
+    // A float: a haste whose rate is not whole leaves a fraction in it, which mixInt would cut off.
+    mixFloat(p.cooldown)
     mixInt(p.rooting)
     mixInt(p.rootingTotal)
+    mixInt(p.wilt)
+    mixInt(p.haste)
+    mixFloat(p.hasteRate)
     mixFloat(p.spentNow)
     mixFloat(p.spentBefore)
     mixInt(PLANT_ORDER.indexOf(p.kindBefore))
@@ -553,6 +573,9 @@ export function hashWorld(world: World): number {
     mixInt(i.burrHops)
     mixFloat(i.burrLeft)
     mixInt(i.burrKind === null ? -1 : PLANT_ORDER.indexOf(i.burrKind))
+    // The dash test reads dashing at the next cell centre; a snipper's count runs across many ticks.
+    mixInt(i.dashing ? 1 : 0)
+    mixInt(i.snipWait)
   }
 
   mixInt(world.shots.length)

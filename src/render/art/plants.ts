@@ -22,6 +22,7 @@
  */
 import type { PlantId } from '../../sim/types.ts'
 import { PALETTE } from '../palette.ts'
+import { drawWiltMark } from './props.ts'
 import type { PlantPose } from './types.ts'
 import {
   TAU,
@@ -43,18 +44,82 @@ import {
 
 /** A plant that is still rooting is drawn this small, inside its timer ring. */
 const ROOTING_SCALE = 0.6
-const TIMER_RADIUS = 0.4
+export const TIMER_RADIUS = 0.4
+
+/**
+ * The greens a sprite is drawn in. A wilted plant is drawn in the dry straw-green of PALETTE.wilt with
+ * no highlight (its light and mid greens are the same shade, its buds and its sap's glint go dull):
+ * that supports the droop and the dry leaf mark, which are what say it, in grey as well.
+ */
+interface Tones {
+  leaf: string
+  leafLight: string
+  leafDark: string
+  sprout: string
+  gum: string
+  gumLight: string
+}
+const FRESH: Tones = {
+  leaf: PALETTE.leaf,
+  leafLight: PALETTE.leafLight,
+  leafDark: PALETTE.leafDark,
+  sprout: PALETTE.sprout,
+  gum: PALETTE.gum,
+  gumLight: PALETTE.gumLight,
+}
+const WILTED: Tones = {
+  leaf: PALETTE.wilt,
+  leafLight: PALETTE.wilt,
+  leafDark: PALETTE.leafDark,
+  sprout: PALETTE.wilt,
+  gum: PALETTE.gum,
+  gumLight: PALETTE.gum,
+}
+/** The tones of the sprite being drawn; FRESH outside drawPlant (podShape is shared with the pod in flight). */
+let tone: Tones = FRESH
+/** A wilted Gumweed slows nobody, so it shows no halo. */
+let wilting = false
+
+/** How far a wilted plant droops: all the way while it is wilted, standing up over its last tenth. */
+export function droopOf(wilt: number): number {
+  return smoothstep(0, 0.1, clamp01(wilt))
+}
 
 export function drawPlant(ctx: Ctx, kind: PlantId, pose: PlantPose): void {
   const rooting = clamp01(pose.rooting)
+  const wilt = clamp01(pose.wilt)
   // Grows from the rooting size to full over the last stretch, so nothing jumps when the timer ends.
   const scale = popScale(pose.pop) * lerp(1, ROOTING_SCALE, smoothstep(0, 0.12, rooting))
   ctx.save()
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
+  // One timer ring per plant, for what stops it fighting: rooting if it roots, else the wilt.
   if (rooting > 0) rootTimer(ctx, pose.px, rooting)
+  if (wilt > 0) drawWiltMark(ctx, pose.px, wilt, rooting <= 0)
+  // A hasted plant sways twice as fast: its clock runs double.
+  const t = pose.t
+  if (pose.haste > 0) pose.t = t * 2
+  const droop = wilt > 0 ? droopOf(wilt) : 0
+  if (droop > 0) {
+    // Drooped: flattened and sagging toward the bottom of its cell, the leaves splayed and lying low.
+    ctx.translate(0, 0.05 * droop)
+    ctx.scale(1 + 0.06 * droop, 1 - 0.26 * droop)
+    tone = WILTED
+    wilting = true
+  }
   ctx.scale(scale, scale)
   const tier = tierOf(pose)
+  try {
+    drawKind(ctx, kind, pose, scale, tier)
+  } finally {
+    pose.t = t
+    tone = FRESH
+    wilting = false
+  }
+  ctx.restore()
+}
+
+function drawKind(ctx: Ctx, kind: PlantId, pose: PlantPose, scale: number, tier: 1 | 2 | 3): void {
   switch (kind) {
     case 'bramblet':
       bramblet(ctx, pose, scale)
@@ -86,7 +151,6 @@ export function drawPlant(ctx: Ctx, kind: PlantId, pose: PlantPose): void {
       throw new Error(`no sprite for plant ${String(unknown)}`)
     }
   }
-  ctx.restore()
 }
 
 /** Where an attack is in its strike, 0..1, or -1 when the plant is not striking. */
@@ -139,13 +203,13 @@ function bramblet(ctx: Ctx, pose: PlantPose, scale: number): void {
   stroke(ctx, PALETTE.ink, detailW(pose.px, scale * breathe))
 
   traceScallop(ctx, BRAMBLE_EDGE)
-  fillInk(ctx, PALETTE.leaf, w)
+  fillInk(ctx, tone.leaf, w)
 
   // The lit crown of the clump: the single highlight.
   ctx.rotate(0.05 * Math.sin(pose.t * 1.1))
   ctx.translate(-0.025, -0.03)
   traceScallop(ctx, BRAMBLE_TOP)
-  fill(ctx, PALETTE.leafLight)
+  fill(ctx, tone.leafLight)
 
   // Small thorn ticks in the foliage, one per side, so it still says "prickly" at 32 px.
   ctx.beginPath()
@@ -222,7 +286,7 @@ function lancegrass(ctx: Ctx, pose: PlantPose, scale: number, tier: number): voi
     blade(ctx, tier >= 3 ? 0.32 : 0.27, tier >= 2 ? 0.115 : 0.095, -sway)
     ctx.rotate(quarter)
   }
-  fillInk(ctx, PALETTE.leaf, w)
+  fillInk(ctx, tone.leaf, w)
   ctx.rotate(-Math.PI / 4)
 
   // The four blades, then their midribs, each as one path.
@@ -231,7 +295,7 @@ function lancegrass(ctx: Ctx, pose: PlantPose, scale: number, tier: number): voi
     if (i !== strikeIndex) blade(ctx, rest, half, sway)
     ctx.rotate(quarter)
   }
-  fillInk(ctx, PALETTE.leafLight, w)
+  fillInk(ctx, tone.leafLight, w)
   ctx.beginPath()
   for (let i = 0; i < 4; i++) {
     if (i !== strikeIndex) {
@@ -240,7 +304,7 @@ function lancegrass(ctx: Ctx, pose: PlantPose, scale: number, tier: number): voi
     }
     ctx.rotate(quarter)
   }
-  stroke(ctx, PALETTE.leafDark, thin)
+  stroke(ctx, tone.leafDark, thin)
 
   if (striking) {
     // Reach is in cells, so undo the plant's own scale for the thrusting blade.
@@ -251,18 +315,18 @@ function lancegrass(ctx: Ctx, pose: PlantPose, scale: number, tier: number): voi
     ctx.rotate(pose.attackAngle)
     ctx.beginPath()
     blade(ctx, len, half * (flash ? 0.9 : 1), 0)
-    fillInk(ctx, flash ? PALETTE.sprout : PALETTE.leafLight, w)
+    fillInk(ctx, flash ? tone.sprout : tone.leafLight, w)
     ctx.beginPath()
     ctx.moveTo(0.14, 0)
     ctx.lineTo(len * 0.8, 0)
-    stroke(ctx, PALETTE.leafDark, thin)
+    stroke(ctx, tone.leafDark, thin)
     ctx.restore()
   }
 
   // The crown squeezes as the blade leaves it.
   const squeeze = striking ? 1 - 0.18 * Math.sin(Math.min(1, attack / (LANCE_HOLD + 0.1)) * Math.PI) : 1
   circle(ctx, 0, 0, (tier >= 2 ? 0.105 : 0.09) * squeeze)
-  fillInk(ctx, PALETTE.sprout, w)
+  fillInk(ctx, tone.sprout, w)
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -340,7 +404,7 @@ function coilEnd(ctx: Ctx, out: number, s: number, w: number, bud: string): void
     ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r)
   }
   ctx.closePath()
-  fillInk(ctx, PALETTE.leafLight, w)
+  fillInk(ctx, tone.leafLight, w)
   const tip = lashRadius(1, out, s)
   circle(ctx, Math.cos(span) * tip, Math.sin(span) * tip, 0.07)
   fillInk(ctx, bud, w)
@@ -393,14 +457,14 @@ function coilvine(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void 
       sn * 0.28 - c * 0.12,
     )
   }
-  fillInk(ctx, PALETTE.leafLight, w)
+  fillInk(ctx, tone.leafLight, w)
 
   // The lash: a tapering tail that continues the coil outward, drawn as one filled ribbon. At tier 3
   // there are two, half a turn apart, and neither ever draws fully in.
   const two = tier >= 3
   const flung = two ? Math.max(out, COIL_ENDS_REST) : out
   if (flung > 0) {
-    const bud = out > 0 ? PALETTE.sprout : PALETTE.leafLight
+    const bud = out > 0 ? tone.sprout : tone.leafLight
     // The pair is turned back by its resting span, so that at rest the two buds sit level, to the left
     // and right of the coil and clear of the base where the pips are counted.
     const lead = two ? -LASH_SPAN * COIL_ENDS_REST : 0
@@ -419,15 +483,15 @@ function coilvine(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void 
   // One path, stroked twice: ink underneath, leaf on top, which leaves an ink line between the turns.
   coilPath(ctx)
   stroke(ctx, PALETTE.ink, tube + 2 * w)
-  stroke(ctx, PALETTE.leaf, tube)
+  stroke(ctx, tone.leaf, tube)
 
   // Highlight along the outer turn.
   ctx.beginPath()
   ctx.arc(COIL_STEP / 2, 0, COIL_START + COIL_STEP * 3 + 0.012, Math.PI * 1.08, Math.PI * 1.5)
-  stroke(ctx, PALETTE.leafLight, 0.03)
+  stroke(ctx, tone.leafLight, 0.03)
 
   circle(ctx, 0, 0, 0.1)
-  fillInk(ctx, PALETTE.sprout, w)
+  fillInk(ctx, tone.sprout, w)
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -457,13 +521,13 @@ function gumweed(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
   const pulse = 0.5 + 0.5 * Math.sin(pose.t * 2.2)
   const wide = tier >= 3 ? GUM_HALO_WIDE : 1
 
-  // The halo: two flat discs of sap, breathing out and in.
-  ctx.globalAlpha = 0.16 + 0.06 * pulse
+  // The halo: two flat discs of sap, breathing out and in. A wilted Gumweed slows nobody: no halo.
+  ctx.globalAlpha = wilting ? 0 : 0.16 + 0.06 * pulse
   circle(ctx, 0, 0, (0.47 + 0.03 * pulse) * wide)
-  fill(ctx, PALETTE.gum)
-  ctx.globalAlpha = 0.22
+  fill(ctx, tone.gum)
+  ctx.globalAlpha = wilting ? 0 : 0.22
   circle(ctx, 0, 0, (0.41 + 0.02 * pulse) * wide)
-  fill(ctx, PALETTE.gum)
+  fill(ctx, tone.gum)
   ctx.globalAlpha = 1
   if (tier >= 3) {
     // Droplets on the rim of the wide halo: a wider tint alone would be told by colour only.
@@ -473,15 +537,15 @@ function gumweed(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
       ctx.moveTo(x + drop, y)
       ctx.arc(x, y, drop, 0, TAU)
     }
-    fillInk(ctx, PALETTE.gum, detailW(pose.px, scale))
+    fillInk(ctx, tone.gum, detailW(pose.px, scale))
   }
 
   ctx.rotate(0.06 * Math.sin(pose.t * 0.9))
   traceScallop(ctx, GUM_BRACTS)
-  fillInk(ctx, PALETTE.leafLight, w)
+  fillInk(ctx, tone.leafLight, w)
 
   circle(ctx, 0, 0, 0.235)
-  fillInk(ctx, PALETTE.leafDark, w)
+  fillInk(ctx, tone.leafDark, w)
 
   // Sap beads: six round the disc and one in the middle, swelling in a slow wave. From tier 2 the
   // middle one is a single large bead and the six make room for it.
@@ -499,12 +563,12 @@ function gumweed(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void {
   }
   ctx.moveTo(middle, 0)
   ctx.arc(0, 0, middle, 0, TAU)
-  fill(ctx, PALETTE.gum)
+  fill(ctx, tone.gum)
 
   // The one highlight: a glint on the upper-left bead, or on the large one.
   if (large) circle(ctx, -0.04, -0.045, 0.034)
   else circle(ctx, -0.085, -0.135, 0.02)
-  fill(ctx, PALETTE.gumLight)
+  fill(ctx, tone.gumLight)
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -532,7 +596,7 @@ export function podShape(ctx: Ctx, r: number, w: number, thin: number): void {
       ctx.quadraticCurveTo(Math.cos(b - TAU / ridges) * r * 1.16, Math.sin(b - TAU / ridges) * r * 1.16, x, y)
   }
   ctx.closePath()
-  fillInk(ctx, PALETTE.leafLight, w)
+  fillInk(ctx, tone.leafLight, w)
   // The seams run from the lid to the rim between two ridges.
   ctx.beginPath()
   for (let i = 0; i < ridges; i++) {
@@ -540,9 +604,9 @@ export function podShape(ctx: Ctx, r: number, w: number, thin: number): void {
     ctx.moveTo(Math.cos(a) * r * 0.42, Math.sin(a) * r * 0.42)
     ctx.lineTo(Math.cos(a) * r * 0.86, Math.sin(a) * r * 0.86)
   }
-  stroke(ctx, PALETTE.leafDark, thin)
+  stroke(ctx, tone.leafDark, thin)
   circle(ctx, 0, 0, r * 0.4)
-  fillInk(ctx, PALETTE.leaf, thin)
+  fillInk(ctx, tone.leaf, thin)
 }
 
 /** One seed: a small dark grain, never under a pixel and a half across. */
@@ -580,7 +644,7 @@ function scatterpod(ctx: Ctx, pose: PlantPose, scale: number, tier: number): voi
     ctx.moveTo(x + 0.13, y)
     ctx.ellipse(x, y, 0.13, 0.09, a, 0, TAU)
   }
-  fillInk(ctx, PALETTE.leaf, w)
+  fillInk(ctx, tone.leaf, w)
   ctx.restore()
 
   // The fling: the pod squashes toward its target and springs back on the frame the pod leaves.
@@ -646,9 +710,9 @@ function hitchburr(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void
   ctx.save()
   ctx.rotate(sway * 0.5)
   traceScallop(ctx, BURR_ROSETTE)
-  fillInk(ctx, PALETTE.leaf, w)
+  fillInk(ctx, tone.leaf, w)
   traceScallop(ctx, BURR_ROSETTE_TOP)
-  fill(ctx, PALETTE.leafLight)
+  fill(ctx, tone.leafLight)
   ctx.restore()
 
   // Burr i (or, `rider`, the one it carries): where it sits, its size, and how much of it has grown back.
@@ -733,19 +797,19 @@ function arrowleaf(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void
     ctx.lineTo(Math.cos(a) * to, Math.sin(a) * to)
   }
   stroke(ctx, PALETTE.ink, ARROW_STALK + 2 * thin)
-  stroke(ctx, PALETTE.leaf, ARROW_STALK)
+  stroke(ctx, tone.leaf, ARROW_STALK)
   ctx.beginPath()
   for (let i = 0; i < 8; i++) {
     arrowHead(ctx, length(i), half)
     ctx.rotate(TAU / 8)
   }
-  fillInk(ctx, PALETTE.leafLight, thin)
+  fillInk(ctx, tone.leafLight, thin)
   ctx.restore()
 
   // The bare collar: a ring, with the straw showing through it.
   circle(ctx, 0, 0, ARROW_COLLAR)
   stroke(ctx, PALETTE.ink, 0.045 + 2 * thin)
-  stroke(ctx, PALETTE.leaf, 0.045)
+  stroke(ctx, tone.leaf, 0.045)
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -793,10 +857,10 @@ function duskbloom(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void
     ctx.moveTo(x + dot, y)
     ctx.arc(x, y, dot, 0, TAU)
   }
-  fill(ctx, PALETTE.leafDark)
+  fill(ctx, tone.leafDark)
 
   traceScallop(ctx, DUSK_LEAVES)
-  fillInk(ctx, PALETTE.leaf, w)
+  fillInk(ctx, tone.leaf, w)
 
   ctx.save()
   ctx.rotate(0.03 * Math.sin(pose.t * 0.8) + 0.12 * flare)
@@ -806,12 +870,12 @@ function duskbloom(ctx: Ctx, pose: PlantPose, scale: number, tier: number): void
     const [count, from, to, half, spin] = DUSK_ROWS[r]!
     petals(ctx, count, from, to, half, spin)
     // The inner rows are smaller, fewer and of another shade, so a tier reads as rows, not as clutter.
-    fillInk(ctx, r === 1 ? PALETTE.gumLight : PALETTE.cream, thin * (r === 0 ? 1 : 0.8))
+    fillInk(ctx, r === 1 ? tone.gumLight : PALETTE.cream, thin * (r === 0 ? 1 : 0.8))
   }
   ctx.restore()
 
   circle(ctx, 0, 0, 0.065)
-  fillInk(ctx, PALETTE.leafDark, thin)
+  fillInk(ctx, tone.leafDark, thin)
   circle(ctx, -0.018, -0.02, 0.022)
-  fill(ctx, PALETTE.sprout)
+  fill(ctx, tone.sprout)
 }

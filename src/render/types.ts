@@ -16,6 +16,8 @@ export type Armed = { kind: 'plant'; plant: PlantId } | { kind: 'bonus'; bonus: 
  * - bonus: `check` carries the centre, radius and burning cells to light up.
  * NEW: `breaksDare` on both kinds; a plant ghost is always tier 1 (coverage = plantCoverage(..., 1)).
  * NEW: `blinds` on a plant ghost.
+ * NEW: a bonus ghost's `check` also carries the plants a haste would help and the insect a strike
+ * would take (BonusCheck.plants, cured, insect).
  */
 export type Ghost =
   | {
@@ -77,6 +79,15 @@ export interface ViewState {
    * before it is paid for. HudHandlers.previewUpgrade only brightens it.
    */
   upgradePreview: number[] | null
+  /**
+   * NEW. Id of the insect to ring, or -1. Two sources, the first that applies: while a strike bonus is
+   * aimed, the insect it would take right now (ghost.check.insect, refreshed every frame: the bird takes
+   * the insect nearest the drop cell's centre, so the ring is how the player aims); otherwise the boss
+   * the HUD last named through HudHandlers.markBoss (the pointer is over its bar, or the keyboard focus
+   * is on it: a desktop extra, on a phone the bars are not touch targets). The shell sets it back to -1
+   * when markBoss(null) arrives, and by itself when that insect is no longer alive.
+   */
+  markedInsect: number
   /** Cells to pulse as a hint (the tutorial points at them). */
   hintCells: number[]
   /** Draw the route trail from each entrance and its step count. */

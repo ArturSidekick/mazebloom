@@ -14,8 +14,23 @@ import {
   insectIcon,
   starIcon,
 } from '../render/art/index.ts'
-import { attrSetter, button, decorative, el, fluid, hiddenSetter, reducedMotion, textSetter } from './dom.ts'
 import {
+  attrSetter,
+  button,
+  decorative,
+  el,
+  fluid,
+  hiddenSetter,
+  reducedMotion,
+  styleSetter,
+  textSetter,
+} from './dom.ts'
+import {
+  BOSSES_TITLE,
+  bossAria,
+  bossBarTraits,
+  bossesMoreLabel,
+  bossPercent,
   chipLabel,
   chipsKey,
   crispGoalText,
@@ -23,6 +38,7 @@ import {
   dareLook,
   fraction,
   goalsAria,
+  listKey,
   NO_WAVE_TEXT,
   openedText,
   resultKillsLine,
@@ -38,7 +54,7 @@ import {
 } from './format.ts'
 import { starSlot, traitBadge } from './marks.ts'
 import { dialog, scroller } from './sheet.ts'
-import type { Goals, HudHandlers, PlayingHud, ResultInfo, WaveChip } from './types.ts'
+import type { BossBar, Goals, HudHandlers, PlayingHud, ResultInfo, WaveChip } from './types.ts'
 
 export interface PausedSheet {
   root: HTMLElement
@@ -112,6 +128,45 @@ function waveRow(chip: WaveChip): HTMLElement {
   return row
 }
 
+/** One boss alive: its icon, name, every trait with its word, its state, and its health. */
+function bossRow(bar: BossBar): { root: HTMLElement; update(bar: BossBar): void } {
+  const state = el('span', 'mb-bossrow__state')
+  const percentText = el('span', 'mb-bossrow__pct mb-num')
+  const fill = el('span', 'mb-boss__fill')
+  const root = el(
+    'li',
+    'mb-waverow mb-bossrow',
+    decorative(el('span', 'mb-waverow__icon', insectIcon(bar.kind, 30))),
+    decorative(
+      el(
+        'span',
+        'mb-waverow__main',
+        el('span', 'mb-waverow__what', el('span', 'mb-waverow__name', bar.name)),
+        // every trait in words but `boss`, which the list's head says
+        el('span', 'mb-waverow__traits', ...bossBarTraits(bar.traits).map((t) => traitBadge(t, 15)), state),
+      ),
+    ),
+    decorative(el('span', 'mb-bossrow__health', percentText, el('span', 'mb-boss__track', fill))),
+  )
+  root.dataset.insect = String(bar.insectId)
+  const setState = textSetter(state)
+  const setStateHidden = hiddenSetter(state)
+  const setPercent = textSetter(percentText)
+  const setFill = styleSetter(fill, 'width')
+  const setLabel = attrSetter(root, 'aria-label')
+  return {
+    root,
+    update(b) {
+      setState(b.state)
+      setStateHidden(b.state === '')
+      setPercent(`${bossPercent(b.hp)}%`)
+      setFill(`${bossPercent(b.hp)}%`)
+      // the row is read as one sentence: "Rhinoceros Beetle (boss, charges), 60% health, charging"
+      setLabel(bossAria(b))
+    },
+  }
+}
+
 export function createPaused(handlers: HudHandlers): PausedSheet {
   const where = el('p', 'mb-sheet__sub')
   const crisp = aimRow('crisp', null)
@@ -123,7 +178,12 @@ export function createPaused(handlers: HudHandlers): PausedSheet {
   const head = el('h3', 'mb-wavelist__head', el('span', 'mb-wavelist__title', 'Next wave'), total)
   const rows = el('ul', 'mb-wavelist__rows')
   const none = el('p', 'mb-wavelist__none', NO_WAVE_TEXT)
-  const list = scroller('mb-wavelist', head, rows, none)
+  // the bosses alive, above the next wave: what the bars on the Call button abbreviate
+  const bossHead = el('h3', 'mb-wavelist__head', el('span', 'mb-wavelist__title', BOSSES_TITLE))
+  const bossRows = el('ul', 'mb-wavelist__rows mb-bossrows')
+  const bossMore = el('p', 'mb-bossrows__more')
+  const bossList = el('div', 'mb-bosslist', bossHead, bossRows, bossMore)
+  const list = scroller('mb-wavelist', bossList, head, rows, none)
 
   const resume = button('mb-btn mb-btn--go', 'Resume')
   resume.addEventListener('click', () => handlers.togglePause())
@@ -155,7 +215,12 @@ export function createPaused(handlers: HudHandlers): PausedSheet {
   const setTotal = textSetter(total)
   const setHeadHidden = hiddenSetter(head)
   const setNoneHidden = hiddenSetter(none)
+  const setBossesHidden = hiddenSetter(bossList)
+  const setBossMore = textSetter(bossMore)
+  const setBossMoreHidden = hiddenSetter(bossMore)
   let waveKey = '\u0000'
+  let bossKey = '\u0000'
+  let bossViews: ReturnType<typeof bossRow>[] = []
   let dareKind = ''
 
   function updateGoals(goals: Goals | null): void {
@@ -182,6 +247,17 @@ export function createPaused(handlers: HudHandlers): PausedSheet {
         waveKey = key
         rows.replaceChildren(...chips.map(waveRow))
       }
+      const bosses = hud.bosses
+      const nextBosses = listKey(bosses.map((b) => `${b.insectId}:${b.kind}:${b.name}:${b.traits.join('+')}`))
+      if (nextBosses !== bossKey) {
+        bossKey = nextBosses
+        bossViews = bosses.map(bossRow)
+        bossRows.replaceChildren(...bossViews.map((view) => view.root))
+      }
+      bosses.forEach((bar, i) => bossViews[i]?.update(bar))
+      setBossesHidden(bosses.length === 0)
+      setBossMore(hud.bossesMore > 0 ? bossesMoreLabel(hud.bossesMore) : '')
+      setBossMoreHidden(hud.bossesMore <= 0)
       setTotal(chips.length > 0 ? waveTotalText(chips) : '')
       setHeadHidden(chips.length === 0)
       setNoneHidden(chips.length > 0)
